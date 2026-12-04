@@ -34,6 +34,8 @@ OS_EVENT = "device_os_issue"
 SOFTWARE_EVENT = "device_software_issue"
 KEV_EVENT = "cisa_kev_match"  # shared with network scans
 ACCOUNT_EVENT = "directory_account_issue"
+LEAK_EVENT = "account_leak"  # data leaks and infostealers (app.identity.audit.leak_rules)
+LEAK_RULES = frozenset({"infostealer_credentials", "account_in_breach", "leaked_addresses_without_account"})
 _EVENT_BY_RULE = {
     "os_vulnerable": VULNERABILITY_EVENT,
     "app_vulnerable": VULNERABILITY_EVENT,
@@ -118,7 +120,9 @@ class KnownIssue:
     def events(self) -> list[str]:
         """Notification preference events this issue belongs to."""
         if self.is_account_issue:
-            return [] if self.is_note else [ACCOUNT_EVENT]
+            if self.is_note:
+                return []
+            return [LEAK_EVENT] if self.rule in LEAK_RULES else [ACCOUNT_EVENT]
         event = _EVENT_BY_RULE.get(self.rule)
         if event is None:
             return []

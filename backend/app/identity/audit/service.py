@@ -5,7 +5,9 @@ each linked to its account (directory-wide ones to none).
 Findings then take the usual path (risk score, SLA, suppression, storage)
 and the inventory alerts (new detections only). An audit that could not
 check everything, or ran on accounts from an older collection because the
-last one failed, says so with an informational finding.
+last one failed, says so with an informational finding. When the client
+monitors leaks, the stored exposures of its domains are audited too, with
+each user's Intune devices.
 """
 from __future__ import annotations
 
@@ -15,8 +17,9 @@ from datetime import datetime
 from typing import Protocol
 
 from app.identity.audit.auditor import IdentityAuditor
-from app.identity.audit.base import AccountIssue, IdentityAuditPolicy
+from app.identity.audit.base import AccountIssue, IdentityAuditPolicy, UserDevice
 from app.identity.domain import DirectoryAccount
+from app.identity.leaks.domain import LeakExposure
 from app.scanner.context import stable_fingerprint
 from app.scanner.plugins.base import Finding
 
@@ -40,6 +43,17 @@ class DirectoryState:
     message: str | None = None
 
 
+@dataclass(frozen=True)
+class LeakState:
+    """The leak monitoring of the connection: its last check and every
+    exposure found so far."""
+
+    checked_at: datetime | None = None  # last check that ran
+    status: str | None = None  # ok | partial | error
+    message: str | None = None
+    exposures: tuple[LeakExposure, ...] = ()
+
+
 class IdentityAuditStore(Protocol):
     def accounts_to_audit(self, connection_id: int) -> list[AuditedAccount]:
         """Accounts still in the directory."""
@@ -47,6 +61,12 @@ class IdentityAuditStore(Protocol):
     def directory_state(self, connection_id: int) -> DirectoryState: ...
 
     def audit_policy(self, workspace_id: int) -> IdentityAuditPolicy: ...
+
+    def leak_state(self, connection_id: int) -> LeakState | None:
+        """None when the connection does not monitor leaks."""
+
+    def user_devices(self, workspace_id: int) -> dict[str, tuple[UserDevice, ...]]:
+        """The client's Intune devices, by lowercased UPN of their user."""
 
 
 class IdentityAudit:
@@ -60,7 +80,15 @@ class IdentityAudit:
         notes = list(_collection_notes(state, bool(audited)))
         if not audited:
             return [incomplete_audit_finding(connection_id, notes)] if notes else []
-        outcome = self._auditor.audit([entry.account for entry in audited], self._store.audit_policy(workspace_id))
+        leaks = self._store.leak_state(connection_id)
+        if leaks is not None:
+            notes += _leak_notes(leaks)
+        outcome = self._auditor.audit(
+            [entry.account for entry in audited],
+            self._store.audit_policy(workspace_id),
+            leaks.exposures if leaks else (),
+            self._store.user_devices(workspace_id) if leaks and leaks.exposures else {},
+        )
         ids = {entry.account.external_id: entry.id for entry in audited}
         findings = [account_finding(issue, connection_id, ids) for issue in outcome.issues]
         notes += outcome.notes
@@ -98,6 +126,7 @@ def account_finding(issue: AccountIssue, connection_id: int, ids: dict[str, int]
         references=list(issue.references),
         affected=account.user_principal_name,
         directory_account_id=ids.get(account.external_id),
+        device_id=issue.device_id,
     )
 
 
@@ -122,6 +151,18 @@ def _collection_notes(state: DirectoryState, has_accounts: bool) -> list[str]:
         return [f"The last directory collection failed ({reason}): accounts were audited as collected on "
                 f"{state.collected_at.date().isoformat()}."]
     return [f"The directory could not be collected ({reason}): no account was audited."]
+
+
+def _leak_notes(state: LeakState) -> list[str]:
+    reason = state.message or "unknown error"
+    if state.status == "error":
+        if state.checked_at is None:
+            return [f"Data leaks were not checked ({reason})."]
+        return [f"The last data leak check failed ({reason}): the leaks found until "
+                f"{state.checked_at.date().isoformat()} are still reported."]
+    if state.status == "partial":
+        return [f"Data leak check incomplete: {reason}"]
+    return []
 
 
 def _identity(account: DirectoryAccount) -> list[tuple[str, str]]:

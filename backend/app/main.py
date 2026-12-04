@@ -31,6 +31,7 @@ from app.api.routes_events import router as events_router
 from app.api.routes_analytics import router as analytics_router
 from app.api.routes_inventory import router as inventory_router
 from app.api.routes_identities import router as identities_router
+from app.api.routes_leak_sources import router as leak_sources_router
 from app.api.routes_access import router as access_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
@@ -323,6 +324,15 @@ def _run_migrations(db: Session) -> None:
         """
         ALTER TABLE directory_accounts
             ADD COLUMN IF NOT EXISTS sign_ins_known BOOLEAN NOT NULL DEFAULT TRUE;
+        """,
+        # Data leak monitoring of the directory's domains (app.identity.leaks;
+        # the leak_exposures table comes from create_all).
+        """
+        ALTER TABLE inventory_connections
+            ADD COLUMN IF NOT EXISTS check_leaks BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS leak_check_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS leak_check_status VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS leak_check_message TEXT;
         """,
         # Directory account audit findings link to their account.
         """
@@ -1150,6 +1160,7 @@ app.include_router(reports_router)
 app.include_router(events_router)
 app.include_router(analytics_router)
 app.include_router(identities_router)
+app.include_router(leak_sources_router)
 app.include_router(inventory_router)
 app.include_router(access_router)
 app.include_router(probes_router)

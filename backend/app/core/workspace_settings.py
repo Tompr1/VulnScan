@@ -38,6 +38,8 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, dict[str, bool]] = {
     "device_software_issue": {"email": False, "slack": True,  "webhook": True},
     # Directory account audits (MFA, admins, inactive accounts…), same policy
     "directory_account_issue": {"email": True, "slack": True,  "webhook": True},
+    # Account addresses in data leaks, credentials stolen by infostealers
+    "account_leak":          {"email": True,  "slack": True,  "webhook": True},
     # A scan probe of the client went offline or came back (app/probes/watch.py)
     "probe_status":          {"email": True,  "slack": True,  "webhook": True},
 }

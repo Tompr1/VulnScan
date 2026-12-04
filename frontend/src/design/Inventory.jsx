@@ -427,26 +427,42 @@ function ChangeList({ changes }) {
 
 // ── Intune connections ───────────────────────────────────────────────────
 
-const EMPTY_CONNECTION = { name: "", tenant_id: "", client_id: "", client_secret: "", sync_frequency: "daily", collect_identities: false };
-// Outcome of the directory accounts collection (Entra ID users).
+const EMPTY_CONNECTION = { name: "", tenant_id: "", client_id: "", client_secret: "", sync_frequency: "daily", collect_identities: false, check_leaks: false };
+// Outcome of the directory accounts collection (Entra ID users) and of the
+// data leak check of their mail domains.
 const IDENTITY_STATUS = {
   ok: { text: "collected", color: "var(--ok)" },
   partial: { text: "partly collected", color: "var(--warn)" },
   error: { text: "failed", color: "var(--err)" },
 };
+const LEAK_STATUS = {
+  ok: { text: "checked", color: "var(--ok)" },
+  partial: { text: "partly checked", color: "var(--warn)" },
+  error: { text: "failed", color: "var(--err)" },
+};
 
-function IdentityToggle({ connection: c, editable, disabled, onChange }) {
-  const status = c.collect_identities && IDENTITY_STATUS[c.identity_sync_status];
+function ConnectionOption({ label, hint, checked, status, at, message, editable, disabled, onChange }) {
   return (
-    <div style={{marginTop: 4, fontSize: 11, color: "var(--text-3)"}}
-         title={c.identity_sync_message || "Users, MFA methods, admin roles and last sign-ins of the Entra ID tenant"}>
+    <div style={{marginTop: 4, fontSize: 11, color: "var(--text-3)"}} title={message || hint}>
       <label style={{display: "flex", alignItems: "center", gap: 6}}>
-        <input type="checkbox" checked={!!c.collect_identities} disabled={!editable || disabled} onChange={e => onChange(e.target.checked)}/>
-        Directory accounts
+        <input type="checkbox" checked={!!checked} disabled={!editable || disabled} onChange={e => onChange(e.target.checked)}/>
+        {label}
       </label>
-      {status && <div style={{color: status.color, paddingLeft: 19}}>{status.text}{c.identity_sync_at ? ` ${ageText(c.identity_sync_at)}` : ""}</div>}
+      {checked && status && <div style={{color: status.color, paddingLeft: 19}}>{status.text}{at ? ` ${ageText(at)}` : ""}</div>}
     </div>
   );
+}
+
+function IdentityToggle({ connection: c, editable, disabled, onChange }) {
+  return <ConnectionOption label="Directory accounts" hint="Users, MFA methods, admin roles and last sign-ins of the Entra ID tenant"
+                           checked={c.collect_identities} status={IDENTITY_STATUS[c.identity_sync_status]} at={c.identity_sync_at}
+                           message={c.identity_sync_message} editable={editable} disabled={disabled} onChange={onChange}/>;
+}
+
+function LeakToggle({ connection: c, editable, disabled, onChange }) {
+  return <ConnectionOption label="Data leaks" hint="Search the mail domains of the directory in data leaks and infostealer logs (providers set in Root)"
+                           checked={c.check_leaks} status={LEAK_STATUS[c.leak_check_status]} at={c.leak_check_at}
+                           message={c.leak_check_message} editable={editable && c.collect_identities} disabled={disabled} onChange={onChange}/>;
 }
 
 function DirectoryChecks({ checks }) {
@@ -505,6 +521,8 @@ function ConnectionsModal({ close }) {
   });
   const toggleIdentities = (c, on) => run(`ident-${c.id}`, () => inventoryApi.updateConnection(c.id, { collect_identities: on }),
     on ? "Directory accounts will be collected at the next sync. Use Test to check the permissions." : "Directory accounts are no longer collected.");
+  const toggleLeaks = (c, on) => run(`leaks-${c.id}`, () => inventoryApi.updateConnection(c.id, { check_leaks: on }),
+    on ? "The mail domains of the directory will be checked for data leaks at the next sync." : "Data leaks are no longer checked.");
 
   return (
     <>
@@ -529,6 +547,7 @@ function ConnectionsModal({ close }) {
                       <div style={{color: "var(--text-0)", fontWeight: 500}}>{c.name}</div>
                       <div className="muted mono" style={{fontSize: 11}}>tenant {c.tenant_id}</div>
                       <IdentityToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleIdentities(c, on)}/>
+                      <LeakToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleLeaks(c, on)}/>
                     </td>
                     <td>
                       {admin ? (
@@ -590,6 +609,15 @@ function ConnectionsModal({ close }) {
                   Add the application permissions <span className="mono">User.Read.All</span> (required),
                   <span className="mono"> AuditLog.Read.All</span>, <span className="mono">UserAuthenticationMethod.Read.All</span> and
                   <span className="mono"> Directory.Read.All</span>. Last sign-ins and the MFA report need Microsoft Entra ID P1.
+                </span>
+              </label>
+              <label style={{display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: form.collect_identities ? "var(--text-2)" : "var(--text-3)", lineHeight: 1.6}}>
+                <input type="checkbox" checked={form.check_leaks && form.collect_identities} disabled={!form.collect_identities}
+                       onChange={e => update("check_leaks", e.target.checked)} style={{marginTop: 4}}/>
+                <span>
+                  Also check the <strong>mail domains</strong> of these accounts for <strong>data leaks</strong> and infostealer logs,
+                  with the providers set in Root (Have I Been Pwned, h8mail). The domains are sent to these providers;
+                  with HIBP, each domain must be verified in the HIBP dashboard.
                 </span>
               </label>
               <div style={{display: "flex", justifyContent: "flex-end"}}>

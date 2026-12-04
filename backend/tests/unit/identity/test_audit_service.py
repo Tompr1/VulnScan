@@ -16,10 +16,12 @@ COLLECTED = DirectoryState(NOW - timedelta(hours=1), "ok", "3 accounts")
 
 
 class InMemoryIdentityStore:
-    def __init__(self, *accounts: AuditedAccount, state=COLLECTED, policy=IdentityAuditPolicy()):
+    def __init__(self, *accounts: AuditedAccount, state=COLLECTED, policy=IdentityAuditPolicy(), leaks=None, devices=None):
         self.accounts = list(accounts)
         self.state = state
         self.policy = policy
+        self.leaks = leaks
+        self.devices = devices or {}
         self.asked_policy_of = None
 
     def accounts_to_audit(self, connection_id):
@@ -31,6 +33,12 @@ class InMemoryIdentityStore:
     def audit_policy(self, workspace_id):
         self.asked_policy_of = workspace_id
         return self.policy
+
+    def leak_state(self, connection_id):
+        return self.leaks
+
+    def user_devices(self, workspace_id):
+        return self.devices
 
 
 def stored(account_id, upn, **values):
@@ -187,3 +195,60 @@ def test_un_probleme_sans_compte_garde_sa_preuve():
                          evidence=(("Global Administrators", "a@x, b@x"),))
 
     assert account_finding(issue, 3, {}).evidence == "Global Administrators: a@x, b@x"
+
+
+# ── Leaks ─────────────────────────────────────────────────────────────────────
+
+from app.identity.audit.base import UserDevice  # noqa: E402
+from app.identity.audit.service import LeakState  # noqa: E402
+from app.identity.leaks.domain import ExposureKind, LeakExposure  # noqa: E402
+
+STOLEN = LeakExposure("j.martin@contoso.com", "hibp", "stealer_logs", "Infostealer logs (HIBP)",
+                      kind=ExposureKind.STEALER_LOG, password_exposed=True, websites=("netflix.com",))
+JMARTIN = stored(5, "j.martin@contoso.com", mail="j.martin@contoso.com")
+
+
+def leak_findings(leaks, devices=None):
+    store = InMemoryIdentityStore(BREAKGLASS, JMARTIN, leaks=leaks, devices=devices)
+    return audit(store).run(3, 7, 42)
+
+
+def test_un_infostealer_devient_un_constat_lie_au_compte_et_a_son_appareil():
+    devices = {"j.martin@contoso.com": (UserDevice(70, "PC-COMPTA-04"),)}
+
+    [finding] = leak_findings(LeakState(NOW, "ok", "1 domain checked", (STOLEN,)), devices)
+
+    assert (finding.plugin_id, finding.severity) == ("identity.infostealer_credentials", "critical")
+    assert (finding.directory_account_id, finding.device_id) == (5, 70)
+    assert "Intune devices of the user: PC-COMPTA-04" in finding.evidence
+
+
+def test_sans_surveillance_des_fuites_rien_n_est_dit_des_fuites():
+    assert leak_findings(None) == []
+
+
+def test_sans_exposition_les_appareils_ne_sont_pas_lus():
+    class NoDevices(InMemoryIdentityStore):
+        def user_devices(self, workspace_id):
+            raise AssertionError("devices read for nothing")
+
+    assert audit(NoDevices(BREAKGLASS, JMARTIN, leaks=LeakState(NOW, "ok", "", ()))).run(3, 7, 42) == []
+
+
+def test_une_verification_des_fuites_incomplete_ou_en_echec_est_dite():
+    partial = LeakState(NOW, "partial", "1 domain checked. Not checked: hibp — fabrikam.com: not verified", ())
+    failed = LeakState(NOW, "error", "HIBP refused the API key", (STOLEN,))
+    never = LeakState(None, "error", "No leak provider is configured", ())
+
+    notes = {name: next(f for f in leak_findings(state) if f.severity == "info").description
+             for name, state in (("partial", partial), ("failed", failed), ("never", never))}
+
+    assert "Data leak check incomplete: 1 domain checked. Not checked: hibp — fabrikam.com" in notes["partial"]
+    assert "last data leak check failed (HIBP refused the API key): the leaks found until 2026-12-04" in notes["failed"]
+    assert "Data leaks were not checked (No leak provider is configured)." in notes["never"]
+
+
+def test_les_fuites_deja_connues_restent_signalees_quand_la_verification_echoue():
+    findings = leak_findings(LeakState(NOW, "error", "HIBP down", (STOLEN,)))
+
+    assert "identity.infostealer_credentials" in {f.plugin_id for f in findings}

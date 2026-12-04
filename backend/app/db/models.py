@@ -489,6 +489,12 @@ class InventoryConnection(Base):
     identity_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     identity_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | partial | error
     identity_sync_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Data leak monitoring of the directory's mail domains (app.identity.leaks):
+    # opt-in too, it sends the client's domains to the leak providers.
+    check_leaks: Mapped[bool] = mapped_column(Boolean, default=False)
+    leak_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    leak_check_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | partial | error
+    leak_check_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class InventoryDevice(Base):
@@ -591,6 +597,31 @@ class DirectoryAccount(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     # Set when the account disappears from the directory; history is kept.
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LeakExposure(Base):
+    """An address of a client's mail domains found in leaked data by a leak
+    provider. Never removed when a later check does not return it: leaks do
+    not go away, and a provider failing silently must not "resolve" them.
+    No password is ever stored, only whether one was exposed."""
+
+    __tablename__ = "leak_exposures"
+    __table_args__ = (UniqueConstraint("connection_id", "source", "leak", "email", name="uq_leak_exposure"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("inventory_connections.id", ondelete="CASCADE"), index=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    source: Mapped[str] = mapped_column(String(32))  # hibp, snusbase, dehashed…
+    leak: Mapped[str] = mapped_column(String(255))  # the provider's id of the leak
+    title: Mapped[str] = mapped_column(String(512))
+    kind: Mapped[str] = mapped_column(String(16), default="breach")  # breach | stealer_log
+    leaked_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    data_classes_json: Mapped[str] = mapped_column(Text, default="[]")
+    password_exposed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # NULL: not said
+    websites_json: Mapped[str] = mapped_column(Text, default="[]")
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class DirectoryAccountChange(Base):

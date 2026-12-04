@@ -5,17 +5,22 @@ audit policy (thresholds, emergency accounts) and the context it reads.
 Rules come in two shapes: an AccountRule looks at one account at a time, a
 DirectoryRule at the directory as a whole (how many Global Administrators,
 is there an emergency access account). Both only report what they know: a
-datum that could not be read (None) never produces an issue.
+datum that could not be read (None) never produces an issue. The context
+also holds the leak exposures of the directory's domains and the Intune
+devices of each user, for the leak rules.
 """
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from typing import Any, Protocol
 
 from app.identity.domain import DirectoryAccount
+from app.identity.leaks.domain import LeakExposure
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,7 @@ class AccountIssue:
     subject: str = ""
     evidence: tuple[tuple[str, str], ...] = ()
     references: tuple[str, ...] = ()
+    device_id: int | None = None  # the device it is about too (an infostealer on the user's only device)
 
 
 # How an emergency access ("break glass") account is usually named, when the
@@ -100,13 +106,37 @@ _DURATIONS = ("inactive_days", "password_max_age_days", "guest_inactive_days", "
 
 
 @dataclass(frozen=True)
+class UserDevice:
+    """An Intune device of a user (stored id, for the device page)."""
+
+    id: int
+    name: str
+
+
+@dataclass(frozen=True)
 class AuditContext:
     now: datetime
     policy: IdentityAuditPolicy = field(default_factory=IdentityAuditPolicy)
     accounts: tuple[DirectoryAccount, ...] = ()  # the whole directory
+    exposures: tuple[LeakExposure, ...] = ()  # leaks of the directory's domains
+    devices: Mapping[str, tuple[UserDevice, ...]] = field(default_factory=dict)  # by lowercased UPN
 
     def days_since(self, moment: datetime) -> int:
         return (self.now - moment).days
+
+    def exposures_of(self, account: DirectoryAccount) -> list[LeakExposure]:
+        """The leaks of every address of the account (mail, aliases, UPN)."""
+        return [exposure for address in account.email_addresses for exposure in self._exposures_by_email.get(address, ())]
+
+    def devices_of(self, account: DirectoryAccount) -> tuple[UserDevice, ...]:
+        return tuple(self.devices.get(account.user_principal_name.lower(), ()))
+
+    @cached_property
+    def _exposures_by_email(self) -> dict[str, list[LeakExposure]]:
+        index: dict[str, list[LeakExposure]] = defaultdict(list)
+        for exposure in self.exposures:
+            index[exposure.email].append(exposure)
+        return index
 
 
 class AccountRule(Protocol):

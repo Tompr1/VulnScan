@@ -259,6 +259,9 @@ def account_issue(fingerprint="acc", rule="admin_without_mfa", severity="critica
 
 @pytest.mark.parametrize(("rule", "events"), [("admin_without_mfa", ["directory_account_issue"]),
                                              ("too_many_global_admins", ["directory_account_issue"]),
+                                             ("infostealer_credentials", ["account_leak"]),
+                                             ("account_in_breach", ["account_leak"]),
+                                             ("leaked_addresses_without_account", ["account_leak"]),
                                              ("audit_incomplete", [])])
 def test_un_probleme_de_compte_a_son_propre_evenement_de_notification(rule, events):
     assert account_issue(rule=rule).events == events

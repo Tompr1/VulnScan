@@ -19,10 +19,11 @@ from sqlalchemy.orm import Session
 
 from app.core.workspace_settings import IDENTITY_AUDIT_KEY, get_workspace_setting
 from app.db import models
-from app.identity.audit.base import IdentityAuditPolicy
-from app.identity.audit.service import AuditedAccount, DirectoryState
+from app.identity.audit.base import IdentityAuditPolicy, UserDevice
+from app.identity.audit.service import AuditedAccount, DirectoryState, LeakState
 from app.identity.changes import AccountChange
 from app.identity.domain import AccountType, AuthMethod, DirectoryAccount, DirectoryRole, DirectorySnapshot
+from app.identity.leaks.repository import SqlLeakRepository
 from app.inventory.repository import issue_summaries, issues_of, latest_audit, latest_audit_jobs
 
 SessionFactory = Callable[[], Session]
@@ -108,6 +109,28 @@ class SqlIdentityAuditStore:
         with self._session_factory() as db:
             return IdentityAuditPolicy.from_stored(get_workspace_setting(db, workspace_id, IDENTITY_AUDIT_KEY, {}))
 
+    def leak_state(self, connection_id: int) -> LeakState | None:
+        with self._session_factory() as db:
+            row = db.get(models.InventoryConnection, connection_id)
+            if row is None or not row.check_leaks:
+                return None
+            state = (_utc(row.leak_check_at), row.leak_check_status, row.leak_check_message)
+        return LeakState(*state, tuple(SqlLeakRepository(self._session_factory).exposures(connection_id)))
+
+    def user_devices(self, workspace_id: int) -> dict[str, tuple[UserDevice, ...]]:
+        with self._session_factory() as db:
+            rows = db.query(
+                models.InventoryDevice.id, models.InventoryDevice.name, models.InventoryDevice.user_principal_name
+            ).filter(
+                models.InventoryDevice.workspace_id == workspace_id,
+                models.InventoryDevice.removed_at.is_(None),
+                models.InventoryDevice.user_principal_name.isnot(None),
+            ).order_by(models.InventoryDevice.name)
+            devices: dict[str, list[UserDevice]] = {}
+            for device_id, name, upn in rows:
+                devices.setdefault(upn.lower(), []).append(UserDevice(device_id, name))
+            return {upn: tuple(found) for upn, found in devices.items()}
+
 
 class SqlDirectoryReadModel:
     def __init__(self, session_factory: SessionFactory) -> None:
@@ -168,6 +191,12 @@ class SqlDirectoryReadModel:
             )
             audit = latest_audit(db, row.connection_id)
             issues = issues_of(db, _ACCOUNT_LINK, row.id, audit.job_id) if audit else []
+            leaks = (
+                db.query(models.LeakExposure)
+                .filter(models.LeakExposure.connection_id == row.connection_id,
+                        models.LeakExposure.email.in_(_account_of(row).email_addresses))
+                .order_by(models.LeakExposure.leaked_on.desc(), models.LeakExposure.id)
+            )
             return {
                 **_account_summary(row),
                 "first_seen_at": _iso(row.first_seen_at),
@@ -178,6 +207,7 @@ class SqlDirectoryReadModel:
                     for c in changes
                 ],
                 "devices": [{"id": d.id, "name": d.name, "platform": d.platform} for d in devices],
+                "leaks": [_leak_summary(leak) for leak in leaks],
             }
 
 
@@ -239,6 +269,16 @@ def _account_summary(row: models.DirectoryAccount) -> dict[str, Any]:
         "roles": None if roles is None else [{"name": r.name, "template_id": r.template_id} for r in roles],
         "is_admin": None if roles is None else bool(roles),
         "last_seen_at": _iso(row.last_seen_at),
+    }
+
+
+def _leak_summary(row: models.LeakExposure) -> dict[str, Any]:
+    """No secret here: the store never had any."""
+    return {
+        "email": row.email, "source": row.source, "leak": row.leak, "title": row.title, "kind": row.kind,
+        "leaked_on": row.leaked_on.isoformat() if row.leaked_on else None, "published_at": _iso(row.published_at),
+        "data_classes": _json_list(row.data_classes_json) or [], "password_exposed": row.password_exposed,
+        "websites": _json_list(row.websites_json) or [], "first_seen_at": _iso(row.first_seen_at),
     }
 
 

@@ -203,3 +203,60 @@ async def test_sans_option_annuaire_les_comptes_ne_sont_pas_audites():
 
     assert all(call[0] != "account_audit" for call in calls)
     assert {e[1] for e in events} == {2}
+
+
+class StubLeaks:
+    def __init__(self, calls, enabled=True, error=None):
+        self.calls = calls
+        self.enabled = enabled
+        self.error = error
+
+    def is_enabled(self, connection_id, workspace_id):
+        return self.enabled
+
+    def check(self, connection_id, workspace_id):
+        self.calls.append(("leaks", connection_id, workspace_id))
+        if self.error:
+            raise self.error
+
+
+async def run_with_leaks(directory, leaks):
+    calls, events = directory.calls, []
+
+    async def progress(*args):
+        events.append((args[0], args[1], args[2], args[-1]))
+
+    inventory = InventoryScanExecutor(lambda: SpyCollector(calls), lambda: StubAudit(calls, [DEVICE_ISSUE]),
+                                      lambda: directory, lambda: StubAccountAudit(calls, [ACCOUNT_ISSUE]), lambda: leaks)
+    findings = await inventory.execute(job({"inventory_connection_id": 3}), ScanResources.none(), progress)
+    return calls, events, findings
+
+
+async def test_les_fuites_sont_verifiees_apres_la_collecte_des_comptes_et_avant_leur_audit():
+    calls = []
+
+    calls, events, _ = await run_with_leaks(StubDirectory(calls), StubLeaks(calls))
+
+    assert calls == [("collect", 3, 1), ("directory", 3, 1), ("leaks", 3, 1), ("audit", 3, 1, 9), ("account_audit", 3, 1, 9)]
+    assert [(e[0], e[1], e[2]) for e in events if e[3] == "done"] == [
+        (0, 5, "inventory.collect"), (1, 5, "identity.collect"), (2, 5, "identity.leaks"),
+        (3, 5, "inventory.audit"), (4, 5, "identity.audit"),
+    ]
+
+
+async def test_une_verification_des_fuites_en_echec_n_empeche_pas_l_audit_des_comptes():
+    calls = []
+
+    calls, events, findings = await run_with_leaks(StubDirectory(calls), StubLeaks(calls, error=RuntimeError("HIBP down")))
+
+    assert (2, 5, "identity.leaks", "error") in events
+    assert findings == [DEVICE_ISSUE, ACCOUNT_ISSUE]
+
+
+async def test_sans_option_fuites_ou_sans_annuaire_les_fuites_ne_sont_pas_verifiees():
+    for directory_enabled, leaks_enabled in ((True, False), (False, True)):
+        calls = []
+
+        calls, _, _ = await run_with_leaks(StubDirectory(calls, enabled=directory_enabled), StubLeaks(calls, enabled=leaks_enabled))
+
+        assert all(call[0] != "leaks" for call in calls)

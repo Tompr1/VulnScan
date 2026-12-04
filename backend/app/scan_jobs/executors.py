@@ -87,13 +87,20 @@ class DirectoryCollector(Protocol):
     def collect(self, connection_id: int, workspace_id: int) -> Any: ...
 
 
+class LeakMonitor(Protocol):
+    def is_enabled(self, connection_id: int, workspace_id: int) -> bool: ...
+
+    def check(self, connection_id: int, workspace_id: int) -> Any: ...
+
+
 class InventoryScanExecutor:
     """Collects a fleet manager inventory (devices, apps, versions), stores
     it, then audits it (support, versions, known CVEs): the findings are the
     issues of each device. When the connection opted in, the accounts of
     the same tenant's directory are collected and audited too (MFA, admins,
-    inactivity…). Their collection failing is recorded on the connection
-    and the accounts collected before are audited; neither directory step
+    inactivity…), and its mail domains checked for data leaks before the
+    account audit. A collection or leak check failing is recorded on the
+    connection and what was stored before is audited; no directory step
     fails the job."""
 
     # Inventory findings name users and devices, and validating outdated
@@ -102,6 +109,7 @@ class InventoryScanExecutor:
     COLLECT_ID = "inventory.collect"
     AUDIT_ID = "inventory.audit"
     DIRECTORY_ID = "identity.collect"
+    LEAKS_ID = "identity.leaks"
     ACCOUNT_AUDIT_ID = "identity.audit"
 
     def __init__(
@@ -110,11 +118,13 @@ class InventoryScanExecutor:
         audit_factory: Callable[[], InventoryAuditor],
         directory_factory: Callable[[], DirectoryCollector] | None = None,
         account_audit_factory: Callable[[], InventoryAuditor] | None = None,
+        leak_monitor_factory: Callable[[], LeakMonitor] | None = None,
     ) -> None:
         self._collector_factory = collector_factory
         self._audit_factory = audit_factory
         self._directory_factory = directory_factory
         self._account_audit_factory = account_audit_factory
+        self._leak_monitor_factory = leak_monitor_factory
 
     async def execute(
         self, assignment: ScanAssignment, resources: ScanResources, progress: ProgressCallback
@@ -127,11 +137,15 @@ class InventoryScanExecutor:
         directory = self._directory_factory() if self._directory_factory else None
         with_directory = directory is not None and await asyncio.to_thread(directory.is_enabled, connection_id, workspace_id)
         with_account_audit = with_directory and self._account_audit_factory is not None
-        steps = _Steps(progress, 2 + with_directory + with_account_audit)
+        leaks = self._leak_monitor_factory() if with_directory and self._leak_monitor_factory else None
+        with_leaks = leaks is not None and await asyncio.to_thread(leaks.is_enabled, connection_id, workspace_id)
+        steps = _Steps(progress, 2 + with_directory + with_leaks + with_account_audit)
 
         await steps.run(self.COLLECT_ID, "Device inventory", self._collector_factory().collect, connection_id, workspace_id)
         if with_directory:
             await steps.run_optional(self.DIRECTORY_ID, "Directory accounts", directory.collect, connection_id, workspace_id)
+        if with_leaks:
+            await steps.run_optional(self.LEAKS_ID, "Data leaks", leaks.check, connection_id, workspace_id)
         findings = await steps.run(self.AUDIT_ID, "OS and software audit", self._audit_factory().run,
                                    connection_id, workspace_id, assignment.job_id)
         if with_account_audit:
@@ -185,6 +199,7 @@ def default_executors(
     inventory_audit_factory: Callable[[], InventoryAuditor],
     directory_collector_factory: Callable[[], DirectoryCollector] | None = None,
     account_audit_factory: Callable[[], InventoryAuditor] | None = None,
+    leak_monitor_factory: Callable[[], LeakMonitor] | None = None,
 ) -> dict[ScanType, ScanExecutor]:
     network = EngineScanExecutor(engine_factory)
     return {
@@ -193,6 +208,7 @@ def default_executors(
         ScanType.API: StandaloneScanExecutor("api_scanner_config", new_api_scanner),
         ScanType.IAC: StandaloneScanExecutor("iac_scanner_config", new_iac_scanner),
         ScanType.INVENTORY: InventoryScanExecutor(
-            inventory_collector_factory, inventory_audit_factory, directory_collector_factory, account_audit_factory
+            inventory_collector_factory, inventory_audit_factory, directory_collector_factory, account_audit_factory,
+            leak_monitor_factory,
         ),
     }

@@ -73,6 +73,7 @@ def create_connection(
         client_secret_enc=encrypt_str(body.client_secret.get_secret_value()),
         sync_frequency=body.sync_frequency,
         collect_identities=body.collect_identities,
+        check_leaks=body.check_leaks,
     )
     db.add(row)
     db.commit()
@@ -118,6 +119,7 @@ def delete_connection(connection_id: int, user=Depends(require_role("admin")), d
     db.query(models.DirectoryAccountChange).filter(models.DirectoryAccountChange.account_id.in_(accounts)).delete(
         synchronize_session=False
     )
+    db.query(models.LeakExposure).filter(models.LeakExposure.connection_id == row.id).delete(synchronize_session=False)
     removed_accounts = db.query(models.DirectoryAccount).filter(models.DirectoryAccount.connection_id == row.id).delete(
         synchronize_session=False
     )
@@ -245,4 +247,8 @@ def _public(row: models.InventoryConnection) -> dict[str, Any]:
         "identity_sync_at": row.identity_sync_at.isoformat() if row.identity_sync_at else None,
         "identity_sync_status": row.identity_sync_status,
         "identity_sync_message": row.identity_sync_message,
+        "check_leaks": bool(row.check_leaks),
+        "leak_check_at": row.leak_check_at.isoformat() if row.leak_check_at else None,
+        "leak_check_status": row.leak_check_status,
+        "leak_check_message": row.leak_check_message,
     }

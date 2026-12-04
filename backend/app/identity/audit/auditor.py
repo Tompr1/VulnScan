@@ -10,12 +10,20 @@ clear" when the check could not run.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from app.identity.audit.base import AccountIssue, AccountRule, AuditContext, DirectoryRule, IdentityAuditPolicy
+from app.identity.audit.base import (
+    AccountIssue,
+    AccountRule,
+    AuditContext,
+    DirectoryRule,
+    IdentityAuditPolicy,
+    UserDevice,
+)
 from app.identity.domain import DirectoryAccount
+from app.identity.leaks.domain import LeakExposure
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +46,14 @@ class IdentityAuditor:
         self._directory_rules = list(directory_rules)
         self._clock = clock
 
-    def audit(self, accounts: Sequence[DirectoryAccount], policy: IdentityAuditPolicy) -> IdentityAuditOutcome:
-        context = AuditContext(self._clock(), policy, tuple(accounts))
+    def audit(
+        self,
+        accounts: Sequence[DirectoryAccount],
+        policy: IdentityAuditPolicy,
+        exposures: Sequence[LeakExposure] = (),
+        devices: Mapping[str, tuple[UserDevice, ...]] | None = None,
+    ) -> IdentityAuditOutcome:
+        context = AuditContext(self._clock(), policy, tuple(accounts), tuple(exposures), devices or {})
         issues: list[AccountIssue] = []
         errors = 0
         for account in accounts:
