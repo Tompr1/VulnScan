@@ -1,9 +1,11 @@
 """
 SQLAlchemy persistence of the directory accounts.
 
-Write side (SqlDirectoryRepository) for the sync, read side
-(SqlDirectoryReadModel) for the account pages: the API never builds domain
-objects just to serialise them.
+Write side (SqlDirectoryRepository) for the sync, audit side
+(SqlIdentityAuditStore), read side (SqlDirectoryReadModel) for the account
+pages: the API never builds domain objects just to serialise them. An
+account's issues are the findings of the latest completed audit of its
+connection.
 """
 from __future__ import annotations
 
@@ -15,19 +17,25 @@ from typing import Any
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.core.workspace_settings import IDENTITY_AUDIT_KEY, get_workspace_setting
 from app.db import models
+from app.identity.audit.base import IdentityAuditPolicy
+from app.identity.audit.service import AuditedAccount, DirectoryState
 from app.identity.changes import AccountChange
 from app.identity.domain import AccountType, AuthMethod, DirectoryAccount, DirectoryRole, DirectorySnapshot
+from app.inventory.repository import issue_summaries, issues_of, latest_audit, latest_audit_jobs
 
 SessionFactory = Callable[[], Session]
 
 # Columns copied as they are between the domain object and the row.
 _PLAIN_FIELDS = (
     "user_principal_name", "display_name", "mail", "enabled", "department", "job_title",
-    "last_sign_in_at", "last_non_interactive_sign_in_at", "last_successful_sign_in_at",
+    "last_sign_in_at", "last_non_interactive_sign_in_at", "last_successful_sign_in_at", "sign_ins_known",
     "password_changed_at", "password_never_expires", "synced_from_on_premises", "mfa_registered",
 )
 _MAX_CHANGES_ON_DETAIL = 200
+_NO_ISSUES = {"issue_count": 0, "highest_severity": None}
+_ACCOUNT_LINK = models.Finding.directory_account_id
 
 
 class SqlDirectoryRepository:
@@ -76,6 +84,31 @@ class SqlDirectoryRepository:
             db.commit()
 
 
+class SqlIdentityAuditStore:
+    """What the account audit reads (IdentityAuditStore)."""
+
+    def __init__(self, session_factory: SessionFactory) -> None:
+        self._session_factory = session_factory
+
+    def accounts_to_audit(self, connection_id: int) -> list[AuditedAccount]:
+        with self._session_factory() as db:
+            rows = db.query(models.DirectoryAccount).filter(
+                models.DirectoryAccount.connection_id == connection_id, models.DirectoryAccount.removed_at.is_(None)
+            ).order_by(models.DirectoryAccount.id)
+            return [AuditedAccount(row.id, _account_of(row)) for row in rows]
+
+    def directory_state(self, connection_id: int) -> DirectoryState:
+        with self._session_factory() as db:
+            row = db.get(models.InventoryConnection, connection_id)
+            if row is None:
+                return DirectoryState()
+            return DirectoryState(_utc(row.identity_sync_at), row.identity_sync_status, row.identity_sync_message)
+
+    def audit_policy(self, workspace_id: int) -> IdentityAuditPolicy:
+        with self._session_factory() as db:
+            return IdentityAuditPolicy.from_stored(get_workspace_setting(db, workspace_id, IDENTITY_AUDIT_KEY, {}))
+
+
 class SqlDirectoryReadModel:
     def __init__(self, session_factory: SessionFactory) -> None:
         self._session_factory = session_factory
@@ -104,7 +137,9 @@ class SqlDirectoryReadModel:
                     func.lower(models.DirectoryAccount.aliases_json).like(pattern),
                 ))
             rows = query.order_by(func.lower(models.DirectoryAccount.user_principal_name)).all()
-            return [_account_summary(row) for row in rows]
+            jobs = latest_audit_jobs(db, {row.connection_id for row in rows})
+            issues = issue_summaries(db, jobs.values(), _ACCOUNT_LINK)
+            return [{**_account_summary(row), **issues.get(row.id, _NO_ISSUES)} for row in rows]
 
     def account_detail(self, workspace_id: int, account_id: int) -> dict[str, Any] | None:
         with self._session_factory() as db:
@@ -131,10 +166,13 @@ class SqlDirectoryReadModel:
                 )
                 .order_by(models.InventoryDevice.name)
             )
+            audit = latest_audit(db, row.connection_id)
+            issues = issues_of(db, _ACCOUNT_LINK, row.id, audit.job_id) if audit else []
             return {
                 **_account_summary(row),
                 "first_seen_at": _iso(row.first_seen_at),
                 "removed_at": _iso(row.removed_at),
+                "issues": issues,
                 "changes": [
                     {"kind": c.kind, "subject": c.subject, "before": c.before, "after": c.after, "detected_at": _iso(c.detected_at)}
                     for c in changes
@@ -192,6 +230,7 @@ def _account_summary(row: models.DirectoryAccount) -> dict[str, Any]:
         "last_sign_in_at": _iso(row.last_sign_in_at),
         "last_non_interactive_sign_in_at": _iso(row.last_non_interactive_sign_in_at),
         "last_successful_sign_in_at": _iso(row.last_successful_sign_in_at),
+        "sign_ins_known": row.sign_ins_known,
         "password_changed_at": _iso(row.password_changed_at),
         "password_never_expires": row.password_never_expires,
         "synced_from_on_premises": row.synced_from_on_premises,

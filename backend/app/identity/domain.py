@@ -49,10 +49,41 @@ class AuthMethod(StrEnum):
         return self in _SECOND_FACTORS
 
 
+    @property
+    def is_phishing_resistant(self) -> bool:
+        """A method bound to a hardware key or a certificate: what an
+        emergency access account should sign in with."""
+        return self in _PHISHING_RESISTANT
+
+
 _SECOND_FACTORS = frozenset({
     AuthMethod.AUTHENTICATOR_APP, AuthMethod.PHONE, AuthMethod.SOFTWARE_OTP, AuthMethod.HARDWARE_OTP,
     AuthMethod.FIDO2, AuthMethod.WINDOWS_HELLO, AuthMethod.PLATFORM_CREDENTIAL, AuthMethod.CERTIFICATE,
     AuthMethod.EXTERNAL,
+})
+_PHISHING_RESISTANT = frozenset({AuthMethod.FIDO2, AuthMethod.CERTIFICATE})
+
+GLOBAL_ADMINISTRATOR = "62e90394-69f5-4237-9190-012177145e10"
+# Roles that can take over the tenant or its users, by template id: those of
+# Microsoft's "Require MFA for administrators" policy template, plus Intune
+# and Hybrid Identity administrators. A reader role is not one.
+PRIVILEGED_ROLES = frozenset({
+    GLOBAL_ADMINISTRATOR,
+    "e8611ab8-c189-46e8-94e1-60213ab1f814",  # Privileged Role Administrator
+    "7be44c8a-adaf-4e2a-84d6-ab2649e08a13",  # Privileged Authentication Administrator
+    "194ae4cb-b126-40b2-bd5b-6091b380977d",  # Security Administrator
+    "b1be1c3e-b65d-4f19-8427-f6fa0d97feb9",  # Conditional Access Administrator
+    "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3",  # Application Administrator
+    "158c047a-c907-4556-b7ef-446551a6b5f7",  # Cloud Application Administrator
+    "c4e39bd9-1100-46d3-8c65-fb160da0071f",  # Authentication Administrator
+    "fe930be7-5e62-47db-91af-98c3a49a38b1",  # User Administrator
+    "729827e3-9c14-49f7-bb1b-9608f156bbb8",  # Helpdesk Administrator
+    "966707d0-3269-4727-9be2-8c3a10f19b9d",  # Password Administrator
+    "29232cdf-9323-42fd-ade2-1d097af3e4de",  # Exchange Administrator
+    "f28a1f50-f6e7-4571-818b-6a12f2af6b6c",  # SharePoint Administrator
+    "b0f54661-2d74-4c50-afa3-1ec803f12efe",  # Billing Administrator
+    "3a2c62db-5318-420d-8d74-23affee5d9d5",  # Intune Administrator
+    "8ac3fc64-6eca-42ea-9e69-59f4c7b60eb2",  # Hybrid Identity Administrator
 })
 
 
@@ -70,6 +101,14 @@ class DirectoryRole:
             raise ValueError("a directory role needs its template id")
         if not (self.name or "").strip():
             raise ValueError(f"directory role {self.template_id} has no name")
+
+    @property
+    def is_privileged(self) -> bool:
+        return self.template_id.lower() in PRIVILEGED_ROLES
+
+    @property
+    def is_global_admin(self) -> bool:
+        return self.template_id.lower() == GLOBAL_ADMINISTRATOR
 
 
 @dataclass(frozen=True)
@@ -89,6 +128,9 @@ class DirectoryAccount:
     last_sign_in_at: datetime | None = None  # interactive
     last_non_interactive_sign_in_at: datetime | None = None  # apps and services on the user's behalf
     last_successful_sign_in_at: datetime | None = None
+    # False when the directory did not say (no licence): the three dates above
+    # are then unknown, not "never signed in".
+    sign_ins_known: bool = True
     password_changed_at: datetime | None = None
     password_never_expires: bool = False
     synced_from_on_premises: bool = False
@@ -105,6 +147,8 @@ class DirectoryAccount:
             moment = getattr(self, name)
             if moment is not None and moment.tzinfo is None:
                 raise ValueError(f"{name} must be timezone-aware")
+        if not self.sign_ins_known and self.last_activity_at is not None:
+            raise ValueError(f"account {self.external_id} has sign-in dates although they are unknown")
         mail = _address(self.mail)
         object.__setattr__(self, "mail", mail)
         object.__setattr__(self, "aliases", tuple(sorted({a for a in map(_address, self.aliases) if a and a != mail})))
@@ -127,6 +171,42 @@ class DirectoryAccount:
     @property
     def is_admin(self) -> bool | None:
         return None if self.roles is None else bool(self.roles)
+
+    @property
+    def is_privileged(self) -> bool | None:
+        """Whether a role lets the account take over the tenant or its users."""
+        return None if self.roles is None else any(role.is_privileged for role in self.roles)
+
+    @property
+    def is_global_admin(self) -> bool | None:
+        return None if self.roles is None else any(role.is_global_admin for role in self.roles)
+
+    @property
+    def is_guest(self) -> bool:
+        return self.account_type is AccountType.GUEST
+
+    @property
+    def second_factors(self) -> tuple[AuthMethod, ...] | None:
+        return None if self.auth_methods is None else tuple(m for m in self.auth_methods if m.is_second_factor)
+
+    @property
+    def has_mfa(self) -> bool | None:
+        """Whether a second factor is registered; None when unknown."""
+        if self.mfa_registered is not None:
+            return self.mfa_registered
+        factors = self.second_factors
+        return None if factors is None else bool(factors)
+
+    @property
+    def last_activity_at(self) -> datetime | None:
+        """The last time the account was used: its last successful sign-in,
+        else the latest interactive or non-interactive one (a failed attempt
+        by someone else also counts there). None: never, or unknown — see
+        ``sign_ins_known``."""
+        if self.last_successful_sign_in_at is not None:
+            return self.last_successful_sign_in_at
+        moments = [m for m in (self.last_sign_in_at, self.last_non_interactive_sign_in_at) if m is not None]
+        return max(moments, default=None)
 
 
 _MOMENTS = (

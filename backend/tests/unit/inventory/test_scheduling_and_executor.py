@@ -137,3 +137,69 @@ async def test_un_echec_de_l_annuaire_n_empeche_pas_l_audit_des_appareils():
 
     assert calls[-1] == ("audit", 3, 1, 9)
     assert (1, 3, "identity.collect", "error") in events
+
+
+class StubAccountAudit:
+    def __init__(self, calls, findings=(), error=None):
+        self.calls = calls
+        self.findings = list(findings)
+        self.error = error
+
+    def run(self, connection_id, workspace_id, job_id):
+        self.calls.append(("account_audit", connection_id, workspace_id, job_id))
+        if self.error:
+            raise self.error
+        return self.findings
+
+
+DEVICE_ISSUE = Finding("inventory.os_unsupported", "Windows 11 23H2 (W) is no longer supported — PC-04", device_id=7)
+ACCOUNT_ISSUE = Finding("identity.admin_without_mfa", "Administrator without MFA — admin@contoso.com", directory_account_id=5)
+
+
+async def run_with_account_audit(directory, account_audit):
+    calls, events = directory.calls, []
+
+    async def progress(*args):
+        events.append((args[0], args[1], args[2], args[-1]))
+
+    inventory = InventoryScanExecutor(lambda: SpyCollector(calls), lambda: StubAudit(calls, [DEVICE_ISSUE]),
+                                      lambda: directory, lambda: account_audit)
+    findings = await inventory.execute(job({"inventory_connection_id": 3}), ScanResources.none(), progress)
+    return calls, events, findings
+
+
+async def test_les_comptes_collectes_sont_audites_apres_les_appareils_et_leurs_constats_s_ajoutent():
+    calls = []
+
+    calls, events, findings = await run_with_account_audit(StubDirectory(calls), StubAccountAudit(calls, [ACCOUNT_ISSUE]))
+
+    assert calls == [("collect", 3, 1), ("directory", 3, 1), ("audit", 3, 1, 9), ("account_audit", 3, 1, 9)]
+    assert findings == [DEVICE_ISSUE, ACCOUNT_ISSUE]
+    assert [(e[0], e[1], e[2]) for e in events[-2:]] == [(3, 4, "identity.audit")] * 2
+
+
+async def test_une_collecte_de_l_annuaire_en_echec_n_empeche_pas_d_auditer_les_comptes_deja_connus():
+    calls = []
+
+    calls, _, findings = await run_with_account_audit(
+        StubDirectory(calls, error=RuntimeError("Graph down")), StubAccountAudit(calls, [ACCOUNT_ISSUE]))
+
+    assert calls[-1] == ("account_audit", 3, 1, 9) and ACCOUNT_ISSUE in findings
+
+
+async def test_un_audit_des_comptes_en_echec_garde_les_constats_des_appareils():
+    calls = []
+
+    _, events, findings = await run_with_account_audit(StubDirectory(calls), StubAccountAudit(calls, error=KeyError("odd")))
+
+    assert findings == [DEVICE_ISSUE]
+    assert events[-1] == (3, 4, "identity.audit", "error")
+
+
+async def test_sans_option_annuaire_les_comptes_ne_sont_pas_audites():
+    calls = []
+
+    calls, events, _ = await run_with_account_audit(StubDirectory(calls, enabled=False), StubAccountAudit(calls))
+
+    assert all(call[0] != "account_audit" for call in calls)
+    assert {e[1] for e in events} == {2}

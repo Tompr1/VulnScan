@@ -112,6 +112,9 @@ def delete_connection(connection_id: int, user=Depends(require_role("admin")), d
     db.query(models.InventoryDeviceApp).filter(models.InventoryDeviceApp.device_id.in_(devices)).delete(synchronize_session=False)
     removed = db.query(models.InventoryDevice).filter(models.InventoryDevice.connection_id == row.id).delete(synchronize_session=False)
     accounts = db.query(models.DirectoryAccount.id).filter(models.DirectoryAccount.connection_id == row.id)
+    db.query(models.Finding).filter(models.Finding.directory_account_id.in_(accounts)).update(
+        {models.Finding.directory_account_id: None}, synchronize_session=False
+    )
     db.query(models.DirectoryAccountChange).filter(models.DirectoryAccountChange.account_id.in_(accounts)).delete(
         synchronize_session=False
     )

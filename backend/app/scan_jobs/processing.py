@@ -53,6 +53,7 @@ class ProcessedFinding:
     is_kev: bool
     cve: str | None
     device_id: int | None = None
+    directory_account_id: int | None = None
     # Every CVE the finding names (app.cve.ids): links it to Threat Intel.
     cve_ids: tuple[str, ...] = ()
 
@@ -153,6 +154,7 @@ class FindingProcessor:
             is_kev=finding.is_kev,
             cve=finding.cve if finding.cve and finding.cve.startswith("CVE-") else None,
             device_id=finding.device_id,
+            directory_account_id=finding.directory_account_id,
             cve_ids=finding_cve_ids(
                 cve=finding.cve, cves=finding.cves, title=finding.title, description=finding.description,
                 evidence=finding.evidence, references=finding.references or (),

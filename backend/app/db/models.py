@@ -280,6 +280,10 @@ class Finding(Base):
     device_id: Mapped[int | None] = mapped_column(
         ForeignKey("inventory_devices.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # Set on directory account audit findings: the account they are about.
+    directory_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("directory_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
 
 class FindingCve(Base):
@@ -575,6 +579,8 @@ class DirectoryAccount(Base):
     last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_non_interactive_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_successful_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # False: the tenant did not give sign-ins (no licence), the dates are unknown.
+    sign_ins_known: Mapped[bool] = mapped_column(Boolean, default=True)
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     password_never_expires: Mapped[bool] = mapped_column(Boolean, default=False)
     synced_from_on_premises: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -216,7 +216,7 @@ def test_le_webhook_recoit_tous_les_problemes_sans_limite():
     assert payload["event"] == "inventory_alert"
     assert len(payload["data"]["issues"]) == 30
     assert payload["data"]["issues"][0] == {
-        "device_id": 7, "device": "PC-COMPTA-04", "rule": "app_vulnerable",
+        "device_id": 7, "device": "PC-COMPTA-04", "account_id": None, "affected": "PC-COMPTA-04", "rule": "app_vulnerable",
         "title": "Google Chrome 131 has 1 known vulnerabilities", "severity": "critical", "is_kev": False,
         "fingerprint": "fp-1-app_vulnerable", "url": "https://vs.example/#/inventory/devices/7",
     }

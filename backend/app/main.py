@@ -320,6 +320,18 @@ def _run_migrations(db: Session) -> None:
             ADD COLUMN IF NOT EXISTS identity_sync_status VARCHAR(16),
             ADD COLUMN IF NOT EXISTS identity_sync_message TEXT;
         """,
+        """
+        ALTER TABLE directory_accounts
+            ADD COLUMN IF NOT EXISTS sign_ins_known BOOLEAN NOT NULL DEFAULT TRUE;
+        """,
+        # Directory account audit findings link to their account.
+        """
+        ALTER TABLE findings
+            ADD COLUMN IF NOT EXISTS directory_account_id INTEGER REFERENCES directory_accounts(id) ON DELETE SET NULL;
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_findings_directory_account_id ON findings (directory_account_id);
+        """,
         # Discovered hosts go into a folder as targets, with an alias.
         """
         ALTER TABLE asset_targets

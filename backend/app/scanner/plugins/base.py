@@ -63,6 +63,7 @@ class Finding:
     confidence: float = 1.0
     affected: str = ""
     device_id: int | None = None  # inventory audit: the device the finding is about
+    directory_account_id: int | None = None  # account audit: the directory account it is about
 
 
 @dataclass

@@ -1,6 +1,7 @@
 """
 Directory accounts on a real database: the sync (storage + journal), the
-read model, the collection use case and the /inventory/identities API. Only
+read model, the collection use case, the account audit inside a real
+inventory job (findings, alerts) and the /inventory/identities API. Only
 Microsoft Graph and authentication are replaced.
 """
 from datetime import datetime, timedelta, timezone
@@ -13,15 +14,34 @@ from app.api.deps import get_db
 from app.api.routes_identities import get_directory_read_model, router as identities_router
 from app.core.auth import require_auth
 from app.db import models
+from app.core.workspace_settings import IDENTITY_AUDIT_KEY, set_workspace_setting
+from app.identity.audit.auditor import IdentityAuditor
+from app.identity.audit.base import IdentityAuditPolicy
+from app.identity.audit.rules import default_account_rules, default_directory_rules
+from app.identity.audit.service import DirectoryState, IdentityAudit
 from app.identity.collector import DirectoryCollector
 from app.identity.domain import AccountType, AuthMethod, DirectoryAccount, DirectoryRole, DirectorySnapshot
 from app.identity.entra.source import EntraDirectorySource
-from app.identity.repository import SqlDirectoryReadModel, SqlDirectoryRepository
+from app.identity.repository import SqlDirectoryReadModel, SqlDirectoryRepository, SqlIdentityAuditStore
+from app.inventory.alerts import DeviceLinks, InventoryAlerter
+from app.inventory.audit.auditor import DeviceAuditor
+from app.inventory.audit.rules import default_rules
+from app.inventory.audit.service import InventoryAudit
 from app.identity.sync import DirectorySync
 from app.inventory.domain import Device, InventorySnapshot, Platform
-from app.inventory.repository import SqlInventoryRepository
+from app.inventory.repository import SqlAlertHistory, SqlInventoryRepository
 from app.inventory.sync import InventorySync
+from app.scan_jobs.executors import InventoryScanExecutor
+from app.scan_jobs.filtering import FindingFilterPolicy
+from app.scan_jobs.processing import FindingProcessor
+from app.scan_jobs.repository import SqlScanJobRepository
+from app.scan_jobs.runner import ScanJobRunner
+from app.scanner.target import ScanType
+from tests.fakes import SpyGraph, SpyNotifier, StubAiTrigger, no_compliance
+from tests.integration.test_inventory_audit import AlreadyCollected, add_inventory_job
+from tests.unit.identity import entra_fixtures as fx
 from tests.unit.identity.test_entra_source import fake_entra
+from tests.unit.inventory.eol_fixtures import reference_data
 
 pytestmark = pytest.mark.integration
 
@@ -225,3 +245,183 @@ def test_un_compte_d_un_autre_client_est_introuvable(api, session_factory, conne
 
 def test_un_type_de_compte_inconnu_est_refuse(api, connection):
     assert api.get("/inventory/identities", params={"account_type": "robot"}).status_code == 422
+
+
+def test_des_connexions_inconnues_restent_inconnues_apres_enregistrement(session_factory, connection):
+    sync(session_factory, connection[0], [jeanne(last_sign_in_at=None, sign_ins_known=False)], DAY1)
+
+    assert SqlDirectoryRepository(session_factory).active_accounts(connection[0])["u-jm"].sign_ins_known is False
+
+
+# ── Account audit ─────────────────────────────────────────────────────────────
+
+def test_le_magasin_d_audit_donne_les_comptes_presents_l_etat_de_la_collecte_et_la_politique(session_factory, connection, db):
+    sync(session_factory, connection[0], [jeanne(), DirectoryAccount("u-old", "old@contoso.com")], DAY1)
+    sync(session_factory, connection[0], [jeanne()], DAY2)
+    row = db.get(models.InventoryConnection, connection[0])
+    row.identity_sync_at, row.identity_sync_status, row.identity_sync_message = DAY2, "error", "Graph API 503"
+    db.commit()
+    set_workspace_setting(db, 1, IDENTITY_AUDIT_KEY, {"inactive_days": 30})
+    store = SqlIdentityAuditStore(session_factory)
+
+    [audited] = store.accounts_to_audit(connection[0])
+
+    assert (audited.account, audited.id) == (jeanne(), db.query(models.DirectoryAccount).filter_by(external_id="u-jm").one().id)
+    assert store.directory_state(connection[0]) == DirectoryState(DAY2, "error", "Graph API 503")
+    assert (store.audit_policy(1).inactive_days, store.audit_policy(2).inactive_days) == (30, 90)
+
+
+def run_inventory_job(session_factory, job_id, graph, notifier):
+    """A real inventory job: no device, the directory collected from a fake
+    Entra tenant, then audited; findings stored and alerted."""
+    device_audit = InventoryAudit(SqlInventoryRepository(session_factory), DeviceAuditor(default_rules()),
+                                  lambda: reference_data(None))
+    account_audit = IdentityAudit(SqlIdentityAuditStore(session_factory),
+                                  IdentityAuditor(default_account_rules(), default_directory_rules(), clock=lambda: DAY2))
+    ScanJobRunner(
+        repository=SqlScanJobRepository(session_factory),
+        executors={ScanType.INVENTORY: InventoryScanExecutor(
+            AlreadyCollected, lambda: device_audit, lambda: collector(session_factory, graph), lambda: account_audit,
+        )},
+        processor_factory=lambda job, profile: FindingProcessor(FindingFilterPolicy(), no_compliance),
+        notifier=notifier,
+        graph_factory=SpyGraph,
+        ai_trigger=StubAiTrigger(),
+        announcers={ScanType.INVENTORY: InventoryAlerter(SqlAlertHistory(session_factory), notifier, DeviceLinks("https://vs.example"))},
+    ).run(job_id)
+
+
+@pytest.fixture
+def audited_tenant(session_factory, connection, db):
+    notifier = SpyNotifier()
+    add_inventory_job(db, connection[0], job_id=100)
+    run_inventory_job(session_factory, 100, fake_entra(), notifier)
+    db.expire_all()
+    return notifier
+
+
+def account_id(db, external_id):
+    return db.query(models.DirectoryAccount).filter_by(external_id=external_id).one().id
+
+
+def test_le_job_d_inventaire_enregistre_les_constats_de_comptes_lies_a_leur_compte(audited_tenant, db):
+    rows = db.query(models.Finding).filter_by(job_id=100).all()
+
+    assert db.get(models.ScanJob, 100).status == "done"
+    assert {(f.plugin_id, f.directory_account_id, f.severity) for f in rows} == {
+        # Helpdesk Administrator (through a group), no MFA, never signed in, old password.
+        ("identity.admin_without_mfa", account_id(db, "u-jmartin"), "critical"),
+        ("identity.account_inactive", account_id(db, "u-jmartin"), "high"),
+        ("identity.password_not_changed", account_id(db, "u-jmartin"), "medium"),
+        ("identity.password_never_expires", account_id(db, "u-admin"), "low"),
+        ("identity.emergency_account_missing", None, "low"),
+    }
+    assert all(f.device_id is None for f in rows)
+
+
+def test_le_premier_audit_des_comptes_envoie_un_bilan_de_ce_qui_passe_le_seuil(audited_tenant, db):
+    [(workspace, alert)] = audited_tenant.alerts
+
+    assert (workspace, alert.baseline) == (1, True)
+    assert alert.subject == "v0cday: first account audit of intune:Tenant de test, 2 open issues on 1 account"
+    jmartin = account_id(db, "u-jmartin")
+    assert [(i.issue.rule, i.affected, i.link) for i in alert.items] == [
+        ("admin_without_mfa", "j.martin@contoso.com", f"https://vs.example/#/c/1/inventory/identities/{jmartin}"),
+        ("account_inactive", "j.martin@contoso.com", f"https://vs.example/#/c/1/inventory/identities/{jmartin}"),
+    ]
+
+
+def test_un_nouvel_audit_n_alerte_que_les_nouveaux_problemes_de_comptes(audited_tenant, session_factory, connection, db):
+    unchanged, worse = SpyNotifier(), SpyNotifier()
+    add_inventory_job(db, connection[0], job_id=101)
+    run_inventory_job(session_factory, 101, fake_entra(), unchanged)
+    admin_lost_mfa = [{**r, "isMfaRegistered": False, "methodsRegistered": []} if r["id"] == "u-admin" else r for r in fx.REGISTRATIONS]
+    add_inventory_job(db, connection[0], job_id=102)
+    run_inventory_job(session_factory, 102, fake_entra(report=admin_lost_mfa), worse)
+
+    assert unchanged.alerts == []
+    [(_, alert)] = worse.alerts
+    assert (alert.baseline, [(i.issue.rule, i.affected) for i in alert.items]) == (
+        False, [("admin_without_mfa", "admin@contoso.onmicrosoft.com")])
+
+
+def test_la_liste_et_la_fiche_des_comptes_montrent_leurs_problemes(audited_tenant, api, db):
+    accounts = {a["external_id"]: a for a in api.get("/inventory/identities").json()}
+    detail = api.get(f"/inventory/identities/{account_id(db, 'u-jmartin')}").json()
+
+    assert (accounts["u-jmartin"]["issue_count"], accounts["u-jmartin"]["highest_severity"]) == (3, "critical")
+    assert (accounts["u-guest"]["issue_count"], accounts["u-guest"]["highest_severity"]) == (0, None)
+    assert [i["rule"] for i in detail["issues"]][0] == "admin_without_mfa"
+    assert {i["job_id"] for i in detail["issues"]} == {100}
+
+
+def test_un_audit_en_cours_ne_remplace_pas_les_problemes_du_dernier_audit_termine(audited_tenant, api, db):
+    add_inventory_job(db, 1, job_id=101, status="running")
+    db.add(models.InventoryAuditRun(connection_id=1, job_id=101, audited_at=DAY2, devices=0, issues=0))
+    db.commit()
+
+    detail = api.get(f"/inventory/identities/{account_id(db, 'u-jmartin')}").json()
+
+    assert {i["job_id"] for i in detail["issues"]} == {100}
+
+
+def test_supprimer_la_connexion_garde_les_constats_de_comptes_sans_leur_lien(audited_tenant, session_factory, connection, db, session_de):
+    from app.api.routes_inventory import router as inventory_router
+
+    app = FastAPI()
+    app.include_router(inventory_router)
+
+    def test_db():
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides.update({get_db: test_db, require_auth: lambda: session_de(1, "admin")})
+
+    assert TestClient(app).delete(f"/inventory/connections/{connection[0]}").status_code == 200
+    db.expire_all()
+    rows = db.query(models.Finding).filter_by(job_id=100).all()
+    assert len(rows) == 5 and all(f.directory_account_id is None for f in rows)
+
+
+# ── Audit policy API ──────────────────────────────────────────────────────────
+
+def test_la_politique_d_audit_a_des_valeurs_par_defaut(api):
+    assert api.get("/inventory/identities/audit-policy").json() == {
+        "inactive_days": 90, "password_max_age_days": 365, "guest_inactive_days": 90, "guest_unused_days": 30,
+        "max_global_admins": 5, "emergency_accounts": [],
+    }
+
+
+@pytest.fixture
+def admin_api(session_factory, session_de, workspace):
+    app = FastAPI()
+    app.include_router(identities_router)
+
+    def test_db():
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides.update({get_db: test_db, require_auth: lambda: session_de(1, "admin")})
+    return TestClient(app)
+
+
+def test_un_admin_regle_la_politique_d_audit_de_son_client(admin_api, api, session_factory):
+    body = {"inactive_days": 60, "password_max_age_days": 180, "guest_inactive_days": 45, "guest_unused_days": 14,
+            "max_global_admins": 3, "emergency_accounts": [" BG1@contoso.onmicrosoft.com ", ""]}
+
+    saved = admin_api.put("/inventory/identities/audit-policy", json=body)
+
+    assert saved.status_code == 200
+    assert saved.json()["emergency_accounts"] == ["bg1@contoso.onmicrosoft.com"]
+    assert api.get("/inventory/identities/audit-policy").json() == saved.json()
+    assert SqlIdentityAuditStore(session_factory).audit_policy(2) == IdentityAuditPolicy(), "other clients keep theirs"
+
+
+def test_un_lecteur_ne_peut_pas_changer_la_politique_d_audit(api):
+    assert api.put("/inventory/identities/audit-policy", json={"inactive_days": 30}).status_code == 403
+
+
+@pytest.mark.parametrize("body", [{"inactive_days": 0}, {"max_global_admins": 1000}, {"emergency_accounts": ["bg"]},
+                                  {"inactive_days": 30, "extra": 1}])
+def test_une_politique_d_audit_invalide_est_refusee(admin_api, body):
+    assert admin_api.put("/inventory/identities/audit-policy", json=body).status_code == 422

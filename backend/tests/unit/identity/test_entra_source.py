@@ -36,7 +36,9 @@ def users_route(users, sign_ins=True):
 
 def fake_entra(users=fx.USERS, sign_ins=True, report=True, methods=True, roles=True):
     routes = {("GET", USERS): users_route(users, sign_ins)}
-    routes[("GET", REPORT)] = graph_page(fx.REGISTRATIONS) if report else forbidden()
+    # report: True (the fixtures), False (refused) or the rows to answer.
+    rows = report if isinstance(report, list) else fx.REGISTRATIONS
+    routes[("GET", REPORT)] = graph_page(rows) if report is not False else forbidden()
     for user_id, items in fx.METHODS.items():
         routes[("GET", f"{USERS}/{user_id}/authentication/methods")] = graph_page(items) if methods else forbidden()
     if roles:
@@ -86,6 +88,7 @@ def test_une_connexion_jamais_faite_n_a_pas_de_date():
     jmartin = by_id(source(fake_entra()).collect())["u-jmartin"]
 
     assert (jmartin.last_sign_in_at, jmartin.last_non_interactive_sign_in_at, jmartin.synced_from_on_premises) == (None, None, True)
+    assert jmartin.sign_ins_known, "never signed in is known, not unknown"
 
 
 def test_les_methodes_mfa_viennent_du_rapport_d_enregistrement_en_une_requete():
@@ -135,7 +138,7 @@ def test_sans_licence_p1_les_comptes_sont_relus_sans_les_dernieres_connexions():
     snapshot = source(graph).collect()
 
     assert len(snapshot.accounts) == 3
-    assert all(a.last_sign_in_at is None for a in snapshot.accounts)
+    assert all(a.last_sign_in_at is None and not a.sign_ins_known for a in snapshot.accounts)
     assert any("last sign-ins" in n and "Entra ID P1" in n for n in snapshot.unavailable)
 
 

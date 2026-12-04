@@ -229,13 +229,13 @@ class EntraDirectorySource:
     def collect(self) -> DirectorySnapshot:
         collected_at = self._clock()
         unavailable: list[str] = []
-        users, skipped = self._users(unavailable)
+        users, skipped, sign_ins_known = self._users(unavailable)
         methods = self._methods.read(users)
         roles = self._roles.read()
         unavailable += [r.unavailable for r in (methods, roles) if r.unavailable]
         accounts = []
         for user in users:
-            account = _account(user, methods.by_user, roles.by_user)
+            account = _account(user, methods.by_user, roles.by_user, sign_ins_known)
             if account is None:
                 skipped += 1
             else:
@@ -243,12 +243,15 @@ class EntraDirectorySource:
         logger.info("Entra ID: %d accounts (%d skipped as invalid, %d data unavailable)", len(accounts), skipped, len(unavailable))
         return DirectorySnapshot.of(SOURCE_NAME, accounts, collected_at, skipped, unavailable)
 
-    def _users(self, unavailable: list[str]) -> tuple[list[GraphUser], int]:
+    def _users(self, unavailable: list[str]) -> tuple[list[GraphUser], int, bool]:
+        """(valid users, invalid ones, whether their last sign-ins were read)."""
+        sign_ins_known = True
         try:
             raw = list(self._client.get_all(
                 USERS_PATH, {"$select": f"{USER_FIELDS},{SIGN_IN_FIELD}"}, permission=AUDIT_PERMISSION
             ))
         except GraphPermissionError as exc:
+            sign_ins_known = False
             if isinstance(exc, GraphLicenseError):
                 unavailable.append(f"last sign-ins: they need {_P1}")
             else:
@@ -256,7 +259,7 @@ class EntraDirectorySource:
             raw = list(self._client.get_all(USERS_PATH, {"$select": USER_FIELDS}, permission=USERS_PERMISSION))
         parsed = [_parse(GraphUser, item) for item in raw]
         users = [user for user in parsed if user is not None]
-        return users, len(parsed) - len(users)
+        return users, len(parsed) - len(users), sign_ins_known
 
 
 def _check(name: str, required: bool, label: str, probe: Callable[[], Any]) -> DirectoryCheck:
@@ -271,9 +274,10 @@ def _account(
     user: GraphUser,
     registrations: dict[str, Registration] | None,
     roles: dict[str, tuple[DirectoryRole, ...]] | None,
+    sign_ins_known: bool = True,
 ) -> DirectoryAccount | None:
     registration = (registrations or {}).get(user.id)
-    activity = user.sign_in_activity
+    activity = user.sign_in_activity if sign_ins_known else None
     try:
         return DirectoryAccount(
             external_id=user.id,
@@ -289,6 +293,7 @@ def _account(
             last_sign_in_at=activity.last_sign_in if activity else None,
             last_non_interactive_sign_in_at=activity.last_non_interactive_sign_in if activity else None,
             last_successful_sign_in_at=activity.last_successful_sign_in if activity else None,
+            sign_ins_known=sign_ins_known,
             password_changed_at=user.password_changed,
             password_never_expires=user.password_never_expires,
             synced_from_on_premises=bool(user.on_premises_sync_enabled),

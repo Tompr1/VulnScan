@@ -91,8 +91,10 @@ class InventoryScanExecutor:
     """Collects a fleet manager inventory (devices, apps, versions), stores
     it, then audits it (support, versions, known CVEs): the findings are the
     issues of each device. When the connection opted in, the accounts of
-    the same tenant's directory are collected too, between the two; their
-    failure is recorded on the connection and does not fail the job."""
+    the same tenant's directory are collected and audited too (MFA, admins,
+    inactivity…). Their collection failing is recorded on the connection
+    and the accounts collected before are audited; neither directory step
+    fails the job."""
 
     # Inventory findings name users and devices, and validating outdated
     # software needs no AI: never send them to an AI provider automatically.
@@ -100,16 +102,19 @@ class InventoryScanExecutor:
     COLLECT_ID = "inventory.collect"
     AUDIT_ID = "inventory.audit"
     DIRECTORY_ID = "identity.collect"
+    ACCOUNT_AUDIT_ID = "identity.audit"
 
     def __init__(
         self,
         collector_factory: Callable[[], InventoryCollector],
         audit_factory: Callable[[], InventoryAuditor],
         directory_factory: Callable[[], DirectoryCollector] | None = None,
+        account_audit_factory: Callable[[], InventoryAuditor] | None = None,
     ) -> None:
         self._collector_factory = collector_factory
         self._audit_factory = audit_factory
         self._directory_factory = directory_factory
+        self._account_audit_factory = account_audit_factory
 
     async def execute(
         self, assignment: ScanAssignment, resources: ScanResources, progress: ProgressCallback
@@ -121,23 +126,45 @@ class InventoryScanExecutor:
         # Graph and endoflife.date clients are synchronous: keep them off the event loop.
         directory = self._directory_factory() if self._directory_factory else None
         with_directory = directory is not None and await asyncio.to_thread(directory.is_enabled, connection_id, workspace_id)
-        total = 3 if with_directory else 2
-        await progress(0, total, self.COLLECT_ID, "Device inventory", "running")
-        await asyncio.to_thread(self._collector_factory().collect, connection_id, workspace_id)
-        await progress(0, total, self.COLLECT_ID, "Device inventory", "done")
+        with_account_audit = with_directory and self._account_audit_factory is not None
+        steps = _Steps(progress, 2 + with_directory + with_account_audit)
+
+        await steps.run(self.COLLECT_ID, "Device inventory", self._collector_factory().collect, connection_id, workspace_id)
         if with_directory:
-            await progress(1, total, self.DIRECTORY_ID, "Directory accounts", "running")
-            try:
-                await asyncio.to_thread(directory.collect, connection_id, workspace_id)
-            except Exception as exc:  # recorded on the connection by the collector
-                logger.warning("Directory of connection #%d not collected: %s", connection_id, exc)
-                await progress(1, total, self.DIRECTORY_ID, "Directory accounts", "error")
-            else:
-                await progress(1, total, self.DIRECTORY_ID, "Directory accounts", "done")
-        await progress(total - 1, total, self.AUDIT_ID, "OS and software audit", "running")
-        findings = await asyncio.to_thread(self._audit_factory().run, connection_id, workspace_id, assignment.job_id)
-        await progress(total - 1, total, self.AUDIT_ID, "OS and software audit", "done")
+            await steps.run_optional(self.DIRECTORY_ID, "Directory accounts", directory.collect, connection_id, workspace_id)
+        findings = await steps.run(self.AUDIT_ID, "OS and software audit", self._audit_factory().run,
+                                   connection_id, workspace_id, assignment.job_id)
+        if with_account_audit:
+            accounts = await steps.run_optional(self.ACCOUNT_AUDIT_ID, "Account audit", self._account_audit_factory().run,
+                                                connection_id, workspace_id, assignment.job_id)
+            findings += accounts or []
         return findings
+
+
+class _Steps:
+    """Runs the steps of a job one after the other, reporting their progress."""
+
+    def __init__(self, progress: ProgressCallback, total: int) -> None:
+        self._progress = progress
+        self._total = total
+        self._index = 0
+
+    async def run(self, step_id: str, label: str, work: Callable[..., Any], *args: Any) -> Any:
+        await self._progress(self._index, self._total, step_id, label, "running")
+        result = await asyncio.to_thread(work, *args)
+        await self._progress(self._index, self._total, step_id, label, "done")
+        self._index += 1
+        return result
+
+    async def run_optional(self, step_id: str, label: str, work: Callable[..., Any], *args: Any) -> Any:
+        """A step whose failure is logged and shown, the job going on; None then."""
+        try:
+            return await self.run(step_id, label, work, *args)
+        except Exception as exc:
+            logger.warning("Inventory step %s failed: %s", step_id, exc, exc_info=True)
+            await self._progress(self._index, self._total, step_id, label, "error")
+            self._index += 1
+            return None
 
 
 def new_api_scanner() -> StandaloneScanner:
@@ -157,6 +184,7 @@ def default_executors(
     inventory_collector_factory: Callable[[], InventoryCollector],
     inventory_audit_factory: Callable[[], InventoryAuditor],
     directory_collector_factory: Callable[[], DirectoryCollector] | None = None,
+    account_audit_factory: Callable[[], InventoryAuditor] | None = None,
 ) -> dict[ScanType, ScanExecutor]:
     network = EngineScanExecutor(engine_factory)
     return {
@@ -165,6 +193,6 @@ def default_executors(
         ScanType.API: StandaloneScanExecutor("api_scanner_config", new_api_scanner),
         ScanType.IAC: StandaloneScanExecutor("iac_scanner_config", new_iac_scanner),
         ScanType.INVENTORY: InventoryScanExecutor(
-            inventory_collector_factory, inventory_audit_factory, directory_collector_factory
+            inventory_collector_factory, inventory_audit_factory, directory_collector_factory, account_audit_factory
         ),
     }

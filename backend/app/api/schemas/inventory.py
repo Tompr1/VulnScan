@@ -69,3 +69,26 @@ class AlertSettingsRequest(BaseModel):
 
     min_severity: Literal["critical", "high", "medium", "low", "info"] = "high"
     always_kev: bool = True
+
+
+class IdentityAuditPolicyRequest(BaseModel):
+    """Thresholds of the directory account audit, and the emergency access
+    accounts (UPNs; empty: recognised by their name)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    inactive_days: int = Field(default=90, ge=1, le=3650)
+    password_max_age_days: int = Field(default=365, ge=1, le=3650)
+    guest_inactive_days: int = Field(default=90, ge=1, le=3650)
+    guest_unused_days: int = Field(default=30, ge=1, le=3650)
+    max_global_admins: int = Field(default=5, ge=1, le=100)
+    emergency_accounts: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("emergency_accounts")
+    @classmethod
+    def _upns(cls, value: list[str]) -> list[str]:
+        upns = [upn.strip() for upn in value if upn and upn.strip()]
+        for upn in upns:
+            if "@" not in upn or len(upn) > 255:
+                raise ValueError(f"{upn[:60]!r} is not a user principal name (name@domain)")
+        return upns
