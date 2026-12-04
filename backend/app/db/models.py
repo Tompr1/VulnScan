@@ -478,6 +478,13 @@ class InventoryConnection(Base):
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # queued | ok | error
     last_sync_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Directory accounts of the same Entra tenant (app.identity): opt-in, as
+    # they are personal data and need more Graph permissions. Their outcome
+    # is kept apart: a directory failure does not fail the device sync.
+    collect_identities: Mapped[bool] = mapped_column(Boolean, default=False)
+    identity_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    identity_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | partial | error
+    identity_sync_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class InventoryDevice(Base):
@@ -542,6 +549,55 @@ class InventoryAuditRun(Base):
     issues: Mapped[int] = mapped_column(Integer, default=0)
     # Lifecycle sources that could not be read, rule failures… empty when complete.
     warnings: Mapped[str] = mapped_column(Text, default="")
+
+
+# ── Directory accounts (identity providers: Entra ID, later Google / AD) ─────
+
+class DirectoryAccount(Base):
+    """A user account of a client's directory. Lists (aliases, MFA methods,
+    roles) are JSON; a NULL list means it could not be read, unlike []."""
+
+    __tablename__ = "directory_accounts"
+    __table_args__ = (UniqueConstraint("connection_id", "external_id", name="uq_directory_account_source_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("inventory_connections.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str] = mapped_column(String(128))
+    user_principal_name: Mapped[str] = mapped_column(String(255), index=True)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    mail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    aliases_json: Mapped[str] = mapped_column(Text, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    account_type: Mapped[str] = mapped_column(String(16), default="member")  # member | guest
+    department: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    job_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_in_directory_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_non_interactive_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_successful_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    password_never_expires: Mapped[bool] = mapped_column(Boolean, default=False)
+    synced_from_on_premises: Mapped[bool] = mapped_column(Boolean, default=False)
+    auth_methods_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mfa_registered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    roles_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Set when the account disappears from the directory; history is kept.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DirectoryAccountChange(Base):
+    """Journal of what changed on an account between two collections."""
+
+    __tablename__ = "directory_account_changes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("directory_accounts.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    subject: Mapped[str] = mapped_column(String(512))
+    before: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    after: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Probe(Base):

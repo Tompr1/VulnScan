@@ -24,6 +24,7 @@ from app.cve.sql_catalog import SqlCveCatalog, SqlSyncStateStore
 from app.cve.enricher import CveSeverityEnricher
 from app.db import models
 from app.db.session import SessionLocal
+from app.identity.collector import DirectoryCollector
 from app.inventory.alerts import DeviceLinks, InventoryAlerter
 from app.inventory.audit.auditor import DeviceAuditor
 from app.inventory.audit.reference import load_reference_data
@@ -133,7 +134,10 @@ def build_scan_job_runner() -> ScanJobRunner:
     notifier = ScanNotifier(SqlIntegrationSource(SessionLocal))
     return ScanJobRunner(
         repository=repository,
-        executors=default_executors(build_scan_engine, lambda: InventoryCollector(SessionLocal), build_inventory_audit),
+        executors=default_executors(
+            build_scan_engine, lambda: InventoryCollector(SessionLocal), build_inventory_audit,
+            lambda: DirectoryCollector(SessionLocal),
+        ),
         processor_factory=partial(_build_finding_processor, repository, _open_cvss_enricher()),
         notifier=notifier,
         graph_factory=open_finding_graph,

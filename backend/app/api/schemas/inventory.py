@@ -22,7 +22,9 @@ def _stripped_name(value: str | None) -> str | None:
 
 class CreateIntuneConnectionRequest(BaseModel):
     """An Entra ID application with the Graph application permission
-    DeviceManagementManagedDevices.Read.All (read-only)."""
+    DeviceManagementManagedDevices.Read.All (read-only). With
+    ``collect_identities``, the tenant's directory accounts are collected
+    too (User.Read.All at least; see app.identity.entra.source)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -32,6 +34,7 @@ class CreateIntuneConnectionRequest(BaseModel):
     # SecretStr: never printed in logs, reprs or validation errors.
     client_secret: SecretStr = Field(min_length=8, max_length=512)
     sync_frequency: SyncFrequency = "daily"
+    collect_identities: bool = False
 
     @field_validator("name")
     @classmethod
@@ -50,6 +53,7 @@ class UpdateIntuneConnectionRequest(BaseModel):
     client_secret: SecretStr | None = Field(default=None, min_length=8, max_length=512)
     sync_frequency: SyncFrequency | None = None
     enabled: bool | None = None
+    collect_identities: bool | None = None
 
     @field_validator("name")
     @classmethod

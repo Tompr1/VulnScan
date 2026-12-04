@@ -86,3 +86,54 @@ def test_un_job_d_inventaire_n_a_pas_besoin_de_profil_ni_d_analyse_ia():
     inventory = executor([])
 
     assert (ScanType.INVENTORY.requires_profile, inventory.ai_analysis) == (False, False)
+
+
+class StubDirectory:
+    def __init__(self, calls, enabled=True, error=None):
+        self.calls = calls
+        self.enabled = enabled
+        self.error = error
+
+    def is_enabled(self, connection_id, workspace_id):
+        return self.enabled
+
+    def collect(self, connection_id, workspace_id):
+        self.calls.append(("directory", connection_id, workspace_id))
+        if self.error:
+            raise self.error
+
+
+async def run_with_directory(directory):
+    calls, events = directory.calls, []
+
+    async def progress(*args):
+        events.append((args[0], args[1], args[2], args[-1]))
+
+    inventory = InventoryScanExecutor(lambda: SpyCollector(calls), lambda: StubAudit(calls), lambda: directory)
+    await inventory.execute(job({"inventory_connection_id": 3}), ScanResources.none(), progress)
+    return calls, events
+
+
+async def test_les_comptes_de_l_annuaire_sont_collectes_entre_les_appareils_et_l_audit():
+    calls, events = await run_with_directory(StubDirectory([]))
+
+    assert calls == [("collect", 3, 1), ("directory", 3, 1), ("audit", 3, 1, 9)]
+    assert events == [
+        (0, 3, "inventory.collect", "running"), (0, 3, "inventory.collect", "done"),
+        (1, 3, "identity.collect", "running"), (1, 3, "identity.collect", "done"),
+        (2, 3, "inventory.audit", "running"), (2, 3, "inventory.audit", "done"),
+    ]
+
+
+async def test_sans_option_annuaire_le_job_garde_ses_deux_etapes():
+    calls, events = await run_with_directory(StubDirectory([], enabled=False))
+
+    assert calls == [("collect", 3, 1), ("audit", 3, 1, 9)]
+    assert [(e[1], e[2]) for e in events] == [(2, "inventory.collect")] * 2 + [(2, "inventory.audit")] * 2
+
+
+async def test_un_echec_de_l_annuaire_n_empeche_pas_l_audit_des_appareils():
+    calls, events = await run_with_directory(StubDirectory([], error=RuntimeError("Graph down")))
+
+    assert calls[-1] == ("audit", 3, 1, 9)
+    assert (1, 3, "identity.collect", "error") in events

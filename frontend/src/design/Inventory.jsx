@@ -427,7 +427,41 @@ function ChangeList({ changes }) {
 
 // ── Intune connections ───────────────────────────────────────────────────
 
-const EMPTY_CONNECTION = { name: "", tenant_id: "", client_id: "", client_secret: "", sync_frequency: "daily" };
+const EMPTY_CONNECTION = { name: "", tenant_id: "", client_id: "", client_secret: "", sync_frequency: "daily", collect_identities: false };
+// Outcome of the directory accounts collection (Entra ID users).
+const IDENTITY_STATUS = {
+  ok: { text: "collected", color: "var(--ok)" },
+  partial: { text: "partly collected", color: "var(--warn)" },
+  error: { text: "failed", color: "var(--err)" },
+};
+
+function IdentityToggle({ connection: c, editable, disabled, onChange }) {
+  const status = c.collect_identities && IDENTITY_STATUS[c.identity_sync_status];
+  return (
+    <div style={{marginTop: 4, fontSize: 11, color: "var(--text-3)"}}
+         title={c.identity_sync_message || "Users, MFA methods, admin roles and last sign-ins of the Entra ID tenant"}>
+      <label style={{display: "flex", alignItems: "center", gap: 6}}>
+        <input type="checkbox" checked={!!c.collect_identities} disabled={!editable || disabled} onChange={e => onChange(e.target.checked)}/>
+        Directory accounts
+      </label>
+      {status && <div style={{color: status.color, paddingLeft: 19}}>{status.text}{c.identity_sync_at ? ` ${ageText(c.identity_sync_at)}` : ""}</div>}
+    </div>
+  );
+}
+
+function DirectoryChecks({ checks }) {
+  return (
+    <div style={{fontSize: 12, border: "1px solid var(--line)", borderRadius: 6, padding: "10px 12px", display: "flex", flexDirection: "column", gap: 4}}>
+      <div style={{fontWeight: 600, color: "var(--text-0)", marginBottom: 2}}>Entra ID directory — {checks.name}</div>
+      {checks.list.map(c => (
+        <div key={c.name} style={{display: "flex", gap: 6, alignItems: "baseline", color: c.ok ? "var(--text-2)" : c.required ? "var(--err)" : "var(--warn)"}}>
+          {c.ok ? <Icons.Check size={11}/> : <Icons.AlertTriangle size={11}/>}
+          <span>{c.detail}{!c.ok && !c.required ? " — optional, left unknown" : ""}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function ConnectionsModal({ close }) {
   const [connections, setConnections] = useState([]);
@@ -435,6 +469,7 @@ function ConnectionsModal({ close }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [checks, setChecks] = useState(null);
   const admin = isAdmin();
 
   const refresh = useCallback(async () => {
@@ -463,6 +498,13 @@ function ConnectionsModal({ close }) {
     if (await run("create", () => inventoryApi.createConnection(form), "Connection saved. Use Test, then Sync now.")) setForm(EMPTY_CONNECTION);
   };
   const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const test = (c) => run(`test-${c.id}`, () => inventoryApi.testConnection(c.id), r => {
+    setChecks(r.directory_checks ? { name: c.name, list: r.directory_checks } : null);
+    if (r.ok === false) { setError(r.message); return ""; }
+    return r.message;
+  });
+  const toggleIdentities = (c, on) => run(`ident-${c.id}`, () => inventoryApi.updateConnection(c.id, { collect_identities: on }),
+    on ? "Directory accounts will be collected at the next sync. Use Test to check the permissions." : "Directory accounts are no longer collected.");
 
   return (
     <>
@@ -486,6 +528,7 @@ function ConnectionsModal({ close }) {
                     <td>
                       <div style={{color: "var(--text-0)", fontWeight: 500}}>{c.name}</div>
                       <div className="muted mono" style={{fontSize: 11}}>tenant {c.tenant_id}</div>
+                      <IdentityToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleIdentities(c, on)}/>
                     </td>
                     <td>
                       {admin ? (
@@ -501,7 +544,7 @@ function ConnectionsModal({ close }) {
                     </td>
                     <td style={{textAlign: "right", whiteSpace: "nowrap"}}>
                       {admin && <button className="btn btn-sm" disabled={busy != null}
-                                        onClick={() => run(`test-${c.id}`, () => inventoryApi.testConnection(c.id), r => r.message)}>
+                                        onClick={() => test(c)}>
                         {busy === `test-${c.id}` ? <Icons.Refresh size={12} className="spin"/> : <Icons.Check size={12}/>} Test
                       </button>}{" "}
                       {canEdit() && <button className="btn btn-sm" disabled={busy != null}
@@ -509,8 +552,8 @@ function ConnectionsModal({ close }) {
                         <Icons.Refresh size={12}/> Sync now
                       </button>}{" "}
                       {admin && <button className="btn btn-sm btn-ghost" disabled={busy != null} title="Delete"
-                                        onClick={() => window.confirm(`Delete "${c.name}" and its device inventory? Past findings are kept.`) &&
-                                          run(`delete-${c.id}`, () => inventoryApi.deleteConnection(c.id), r => `Connection deleted (${r.deleted_devices} devices).`)}>
+                                        onClick={() => window.confirm(`Delete "${c.name}", its device inventory and its directory accounts? Past findings are kept.`) &&
+                                          run(`delete-${c.id}`, () => inventoryApi.deleteConnection(c.id), r => `Connection deleted (${r.deleted_devices} devices, ${r.deleted_accounts} accounts).`)}>
                         <Icons.Trash size={12}/>
                       </button>}
                     </td>
@@ -519,6 +562,7 @@ function ConnectionsModal({ close }) {
               </tbody>
             </table>
           )}
+          {checks && <DirectoryChecks checks={checks}/>}
 
           {admin ? (
             <form onSubmit={create} style={{display: "flex", flexDirection: "column", gap: 12, borderTop: connections.length ? "1px solid var(--line)" : "none", paddingTop: connections.length ? 16 : 0}}>
@@ -539,6 +583,15 @@ function ConnectionsModal({ close }) {
                 <div><label className="form-label">Client ID</label><input className="form-input mono" value={form.client_id} onChange={e => update("client_id", e.target.value.trim())} placeholder="00000000-0000-0000-0000-000000000000" required/></div>
               </div>
               <div><label className="form-label">Client secret</label><input className="form-input" type="password" autoComplete="new-password" value={form.client_secret} onChange={e => update("client_secret", e.target.value)} required minLength={8}/></div>
+              <label style={{display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.6}}>
+                <input type="checkbox" checked={form.collect_identities} onChange={e => update("collect_identities", e.target.checked)} style={{marginTop: 4}}/>
+                <span>
+                  Also collect the <strong>directory accounts</strong> of this tenant (users, MFA methods, admin roles, last sign-ins).
+                  Add the application permissions <span className="mono">User.Read.All</span> (required),
+                  <span className="mono"> AuditLog.Read.All</span>, <span className="mono">UserAuthenticationMethod.Read.All</span> and
+                  <span className="mono"> Directory.Read.All</span>. Last sign-ins and the MFA report need Microsoft Entra ID P1.
+                </span>
+              </label>
               <div style={{display: "flex", justifyContent: "flex-end"}}>
                 <button type="submit" className="btn btn-primary" disabled={busy != null}>
                   {busy === "create" ? <><Icons.Refresh size={12} className="spin"/> Saving…</> : <><Icons.Plus size={12}/> Add connection</>}
