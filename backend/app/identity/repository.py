@@ -20,10 +20,11 @@ from sqlalchemy.orm import Session
 from app.core.workspace_settings import IDENTITY_AUDIT_KEY, get_workspace_setting
 from app.db import models
 from app.identity.audit.base import IdentityAuditPolicy, UserDevice
-from app.identity.audit.service import AuditedAccount, DirectoryState, LeakState
+from app.identity.audit.service import AuditedAccount, DirectoryState, LeakState, ProtectionState
 from app.identity.changes import AccountChange
 from app.identity.domain import AccountType, AuthMethod, DirectoryAccount, DirectoryRole, DirectorySnapshot
 from app.identity.leaks.repository import SqlLeakRepository
+from app.identity.protection.repository import SqlCredentialRiskRepository
 from app.inventory.repository import issue_summaries, issues_of, latest_audit, latest_audit_jobs
 
 SessionFactory = Callable[[], Session]
@@ -117,6 +118,14 @@ class SqlIdentityAuditStore:
             state = (_utc(row.leak_check_at), row.leak_check_status, row.leak_check_message)
         return LeakState(*state, tuple(SqlLeakRepository(self._session_factory).exposures(connection_id)))
 
+    def protection_state(self, connection_id: int) -> ProtectionState:
+        with self._session_factory() as db:
+            row = db.get(models.InventoryConnection, connection_id)
+            if row is None:
+                return ProtectionState()
+            state = (_utc(row.protection_check_at), row.protection_check_status, row.protection_check_message)
+        return ProtectionState(*state, tuple(SqlCredentialRiskRepository(self._session_factory).detections(connection_id)))
+
     def user_devices(self, workspace_id: int) -> dict[str, tuple[UserDevice, ...]]:
         with self._session_factory() as db:
             rows = db.query(
@@ -197,6 +206,12 @@ class SqlDirectoryReadModel:
                         models.LeakExposure.email.in_(_account_of(row).email_addresses))
                 .order_by(models.LeakExposure.leaked_on.desc(), models.LeakExposure.id)
             )
+            detections = (
+                db.query(models.CredentialRiskDetection)
+                .filter(models.CredentialRiskDetection.connection_id == row.connection_id,
+                        models.CredentialRiskDetection.user_external_id == row.external_id)
+                .order_by(models.CredentialRiskDetection.detected_at.desc(), models.CredentialRiskDetection.id)
+            )
             return {
                 **_account_summary(row),
                 "first_seen_at": _iso(row.first_seen_at),
@@ -208,6 +223,7 @@ class SqlDirectoryReadModel:
                 ],
                 "devices": [{"id": d.id, "name": d.name, "platform": d.platform} for d in devices],
                 "leaks": [_leak_summary(leak) for leak in leaks],
+                "credential_detections": [_detection_summary(d) for d in detections],
             }
 
 
@@ -279,6 +295,14 @@ def _leak_summary(row: models.LeakExposure) -> dict[str, Any]:
         "leaked_on": row.leaked_on.isoformat() if row.leaked_on else None, "published_at": _iso(row.published_at),
         "data_classes": _json_list(row.data_classes_json) or [], "password_exposed": row.password_exposed,
         "websites": _json_list(row.websites_json) or [], "first_seen_at": _iso(row.first_seen_at),
+    }
+
+
+def _detection_summary(row: models.CredentialRiskDetection) -> dict[str, Any]:
+    return {
+        "id": row.detection_id, "risk_state": row.risk_state, "risk_level": row.risk_level,
+        "risk_detail": row.risk_detail, "detected_at": _iso(row.detected_at), "activity_at": _iso(row.activity_at),
+        "last_updated_at": _iso(row.last_updated_at), "first_seen_at": _iso(row.first_seen_at),
     }
 
 

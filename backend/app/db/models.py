@@ -495,6 +495,13 @@ class InventoryConnection(Base):
     leak_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     leak_check_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | partial | error
     leak_check_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Leaked credentials detected by Microsoft Entra ID Protection
+    # (app.identity.protection): read with the directory, when the tenant has
+    # Entra ID P2 (entra_p2: NULL until known). Nothing leaves the tenant.
+    entra_p2: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    protection_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    protection_check_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | no_p2 | error
+    protection_check_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class InventoryDevice(Base):
@@ -620,6 +627,30 @@ class LeakExposure(Base):
     data_classes_json: Mapped[str] = mapped_column(Text, default="[]")
     password_exposed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # NULL: not said
     websites_json: Mapped[str] = mapped_column(Text, default="[]")
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CredentialRiskDetection(Base):
+    """A leakedCredentials risk detection of Entra ID Protection: Microsoft
+    found the account's valid password in a leak. Its state follows Entra's
+    (at risk, remediated, dismissed…); kept when Entra stops returning it
+    (detections are retained 90 days there)."""
+
+    __tablename__ = "credential_risk_detections"
+    __table_args__ = (UniqueConstraint("connection_id", "detection_id", name="uq_credential_risk_detection"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("inventory_connections.id", ondelete="CASCADE"), index=True)
+    detection_id: Mapped[str] = mapped_column(String(128))
+    user_external_id: Mapped[str] = mapped_column(String(128), index=True)
+    user_principal_name: Mapped[str] = mapped_column(String(255))
+    risk_state: Mapped[str] = mapped_column(String(32))
+    risk_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    risk_detail: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

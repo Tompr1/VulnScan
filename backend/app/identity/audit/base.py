@@ -6,8 +6,9 @@ Rules come in two shapes: an AccountRule looks at one account at a time, a
 DirectoryRule at the directory as a whole (how many Global Administrators,
 is there an emergency access account). Both only report what they know: a
 datum that could not be read (None) never produces an issue. The context
-also holds the leak exposures of the directory's domains and the Intune
-devices of each user, for the leak rules.
+also holds the leak exposures of the directory's domains, the leaked
+credentials Entra ID Protection detected and the Intune devices of each
+user, for the leak rules.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from typing import Any, Protocol
 
 from app.identity.domain import DirectoryAccount
 from app.identity.leaks.domain import LeakExposure
+from app.identity.protection.domain import LeakedCredentialDetection
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,7 @@ class AuditContext:
     accounts: tuple[DirectoryAccount, ...] = ()  # the whole directory
     exposures: tuple[LeakExposure, ...] = ()  # leaks of the directory's domains
     devices: Mapping[str, tuple[UserDevice, ...]] = field(default_factory=dict)  # by lowercased UPN
+    detections: tuple[LeakedCredentialDetection, ...] = ()  # Entra ID Protection's leaked credentials
 
     def days_since(self, moment: datetime) -> int:
         return (self.now - moment).days
@@ -130,6 +133,16 @@ class AuditContext:
 
     def devices_of(self, account: DirectoryAccount) -> tuple[UserDevice, ...]:
         return tuple(self.devices.get(account.user_principal_name.lower(), ()))
+
+    def detections_of(self, account: DirectoryAccount) -> list[LeakedCredentialDetection]:
+        return list(self._detections_by_user.get(account.external_id, ()))
+
+    @cached_property
+    def _detections_by_user(self) -> dict[str, list[LeakedCredentialDetection]]:
+        index: dict[str, list[LeakedCredentialDetection]] = defaultdict(list)
+        for detection in self.detections:
+            index[detection.user_id].append(detection)
+        return index
 
     @cached_property
     def _exposures_by_email(self) -> dict[str, list[LeakExposure]]:

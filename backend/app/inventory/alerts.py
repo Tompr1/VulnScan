@@ -35,7 +35,8 @@ SOFTWARE_EVENT = "device_software_issue"
 KEV_EVENT = "cisa_kev_match"  # shared with network scans
 ACCOUNT_EVENT = "directory_account_issue"
 LEAK_EVENT = "account_leak"  # data leaks and infostealers (app.identity.audit.leak_rules)
-LEAK_RULES = frozenset({"infostealer_credentials", "account_in_breach", "leaked_addresses_without_account"})
+LEAK_RULES = frozenset({"entra_leaked_credentials", "infostealer_credentials", "account_in_breach",
+                        "leaked_addresses_without_account"})
 _EVENT_BY_RULE = {
     "os_vulnerable": VULNERABILITY_EVENT,
     "app_vulnerable": VULNERABILITY_EVENT,

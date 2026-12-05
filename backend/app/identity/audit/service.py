@@ -7,7 +7,8 @@ and the inventory alerts (new detections only). An audit that could not
 check everything, or ran on accounts from an older collection because the
 last one failed, says so with an informational finding. When the client
 monitors leaks, the stored exposures of its domains are audited too, with
-each user's Intune devices.
+each user's Intune devices; so are the leaked credentials Entra ID
+Protection detected, when the tenant has Entra ID P2.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from app.identity.audit.auditor import IdentityAuditor
 from app.identity.audit.base import AccountIssue, IdentityAuditPolicy, UserDevice
 from app.identity.domain import DirectoryAccount
 from app.identity.leaks.domain import LeakExposure
+from app.identity.protection.domain import LeakedCredentialDetection
 from app.scanner.context import stable_fingerprint
 from app.scanner.plugins.base import Finding
 
@@ -54,6 +56,17 @@ class LeakState:
     exposures: tuple[LeakExposure, ...] = ()
 
 
+@dataclass(frozen=True)
+class ProtectionState:
+    """Entra ID Protection's leaked credentials: the last check and every
+    detection stored so far."""
+
+    checked_at: datetime | None = None  # last check that ran
+    status: str | None = None  # ok | no_p2 | error
+    message: str | None = None
+    detections: tuple[LeakedCredentialDetection, ...] = ()
+
+
 class IdentityAuditStore(Protocol):
     def accounts_to_audit(self, connection_id: int) -> list[AuditedAccount]:
         """Accounts still in the directory."""
@@ -67,6 +80,8 @@ class IdentityAuditStore(Protocol):
 
     def user_devices(self, workspace_id: int) -> dict[str, tuple[UserDevice, ...]]:
         """The client's Intune devices, by lowercased UPN of their user."""
+
+    def protection_state(self, connection_id: int) -> ProtectionState: ...
 
 
 class IdentityAudit:
@@ -83,11 +98,14 @@ class IdentityAudit:
         leaks = self._store.leak_state(connection_id)
         if leaks is not None:
             notes += _leak_notes(leaks)
+        protection = self._store.protection_state(connection_id)
+        notes += _protection_notes(protection)
         outcome = self._auditor.audit(
             [entry.account for entry in audited],
             self._store.audit_policy(workspace_id),
             leaks.exposures if leaks else (),
             self._store.user_devices(workspace_id) if leaks and leaks.exposures else {},
+            protection.detections,
         )
         ids = {entry.account.external_id: entry.id for entry in audited}
         findings = [account_finding(issue, connection_id, ids) for issue in outcome.issues]
@@ -163,6 +181,18 @@ def _leak_notes(state: LeakState) -> list[str]:
     if state.status == "partial":
         return [f"Data leak check incomplete: {reason}"]
     return []
+
+
+def _protection_notes(state: ProtectionState) -> list[str]:
+    """Only a failed check is a gap: a tenant without Entra ID P2 simply has
+    no such detection (said on the connection, not in every audit)."""
+    if state.status != "error":
+        return []
+    reason = state.message or "unknown error"
+    if state.checked_at is None:
+        return [f"Leaked credentials detected by Entra ID Protection were not checked ({reason})."]
+    return [f"The last Entra ID Protection check failed ({reason}): the detections read until "
+            f"{state.checked_at.date().isoformat()} are still reported."]
 
 
 def _identity(account: DirectoryAccount) -> list[tuple[str, str]]:

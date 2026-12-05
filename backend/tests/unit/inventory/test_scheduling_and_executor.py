@@ -260,3 +260,55 @@ async def test_sans_option_fuites_ou_sans_annuaire_les_fuites_ne_sont_pas_verifi
         calls, _, _ = await run_with_leaks(StubDirectory(calls, enabled=directory_enabled), StubLeaks(calls, enabled=leaks_enabled))
 
         assert all(call[0] != "leaks" for call in calls)
+
+
+class StubProtection:
+    def __init__(self, calls, error=None):
+        self.calls = calls
+        self.error = error
+
+    def check(self, connection_id, workspace_id):
+        self.calls.append(("protection", connection_id, workspace_id))
+        if self.error:
+            raise self.error
+
+
+async def run_with_protection(directory, protection, leaks=None):
+    calls, events = directory.calls, []
+
+    async def progress(*args):
+        events.append((args[0], args[1], args[2], args[-1]))
+
+    inventory = InventoryScanExecutor(lambda: SpyCollector(calls), lambda: StubAudit(calls, [DEVICE_ISSUE]),
+                                      lambda: directory, lambda: StubAccountAudit(calls, [ACCOUNT_ISSUE]),
+                                      (lambda: leaks) if leaks else None, lambda: protection)
+    findings = await inventory.execute(job({"inventory_connection_id": 3}), ScanResources.none(), progress)
+    return calls, events, findings
+
+
+async def test_entra_id_protection_est_lu_apres_les_comptes_et_avant_les_fuites_et_l_audit():
+    calls = []
+
+    calls, events, _ = await run_with_protection(StubDirectory(calls), StubProtection(calls), StubLeaks(calls))
+
+    assert [c[0] for c in calls] == ["collect", "directory", "protection", "leaks", "audit", "account_audit"]
+    assert [(e[0], e[1], e[2]) for e in events if e[3] == "done"][1:3] == [
+        (1, 6, "identity.collect"), (2, 6, "identity.protection")]
+
+
+async def test_entra_id_protection_en_echec_n_empeche_pas_l_audit_des_comptes():
+    calls = []
+
+    calls, events, findings = await run_with_protection(
+        StubDirectory(calls), StubProtection(calls, error=RuntimeError("IdentityRiskEvent.Read.All missing")))
+
+    assert (2, 5, "identity.protection", "error") in events
+    assert findings == [DEVICE_ISSUE, ACCOUNT_ISSUE]
+
+
+async def test_sans_annuaire_entra_id_protection_n_est_pas_lu():
+    calls = []
+
+    calls, events, _ = await run_with_protection(StubDirectory(calls, enabled=False), StubProtection(calls))
+
+    assert all(call[0] != "protection" for call in calls) and {e[1] for e in events} == {2}

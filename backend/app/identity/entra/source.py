@@ -13,6 +13,10 @@ what to grant:
 - admin roles: active directory roles and their members, groups expanded
   (Directory.Read.All). Roles only eligible through PIM are not listed.
 
+The access test also says whether the tenant has Entra ID P2 and whether
+the leaked credentials detected by Microsoft can be read
+(app.identity.entra.protection, read by its own job step).
+
 Readers are injected, so a strategy can change (e.g. PIM eligibility)
 without touching the source.
 """
@@ -29,6 +33,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.identity.domain import AccountType, AuthMethod, DirectoryAccount, DirectoryRole, DirectorySnapshot
+from app.identity.entra.protection import EntraProtectionReader
 from app.identity.entra.schemas import (
     ROLE_FIELDS,
     SIGN_IN_FIELD,
@@ -224,6 +229,7 @@ class EntraDirectorySource:
             _check("mfa_methods", False, f"MFA methods account by account ({METHODS_PERMISSION})", methods),
             _check("roles", False, f"Admin roles ({DIRECTORY_PERMISSION})",
                    lambda: self._client.get(ROLES_PATH, {"$select": "id"}, permission=DIRECTORY_PERMISSION)),
+            *EntraProtectionReader(self._client).checks(),
         ]
 
     def collect(self) -> DirectorySnapshot:

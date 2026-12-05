@@ -26,6 +26,7 @@ from app.db import models
 from app.db.session import SessionLocal
 from app.identity.collector import DirectoryCollector
 from app.identity.leaks.monitor import LeakMonitor
+from app.identity.protection.monitor import IdentityProtectionMonitor
 from app.identity.audit.auditor import IdentityAuditor
 from app.identity.audit.rules import default_account_rules, default_directory_rules
 from app.identity.audit.service import IdentityAudit
@@ -142,6 +143,7 @@ def build_scan_job_runner() -> ScanJobRunner:
         executors=default_executors(
             build_scan_engine, lambda: InventoryCollector(SessionLocal), build_inventory_audit,
             lambda: DirectoryCollector(SessionLocal), build_identity_audit, lambda: LeakMonitor(SessionLocal),
+            lambda: IdentityProtectionMonitor(SessionLocal),
         ),
         processor_factory=partial(_build_finding_processor, repository, _open_cvss_enricher()),
         notifier=notifier,

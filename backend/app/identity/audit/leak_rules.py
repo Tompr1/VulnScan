@@ -12,6 +12,11 @@ Leak rules: the exposures of the client's domains crossed with its accounts.
   compare, high. An address leaked without a password: low (phishing).
 - LeakedAddressWithoutAccountRule: leaked addresses no account has
   (former employees, shared mailboxes…), one directory-wide issue.
+- EntraLeakedCredentialsRule: Microsoft Entra ID Protection found the
+  account's VALID password in a leak (tenants with Entra ID P2) — critical
+  while the detection is open; high when the password was changed since but
+  Entra still marks the user at risk. A detection closed in Entra
+  (remediated, dismissed, confirmed safe) is no issue.
 
 Enabled member accounts only: a disabled account cannot sign in, a
 guest's address belongs to another organisation. One issue per account and
@@ -27,9 +32,12 @@ from dataclasses import dataclass
 from app.identity.audit.base import AccountIssue, AuditContext, UserDevice
 from app.identity.domain import DirectoryAccount
 from app.identity.leaks.domain import ExposureKind, LeakExposure
+from app.identity.protection.domain import CONFIRMED_COMPROMISED, SOURCE_NAME, LeakedCredentialDetection
 
 HIBP_REF = "https://haveibeenpwned.com"
 REVOKE_REF = "https://learn.microsoft.com/entra/identity/users/users-revoke-access"
+ENTRA_LEAK_REF = "https://learn.microsoft.com/entra/id-protection/concept-identity-protection-risks#leaked-credentials"
+ENTRA_REMEDIATE_REF = "https://learn.microsoft.com/entra/id-protection/howto-identity-protection-remediate-unblock"
 # Websites whose captured credentials are the Microsoft 365 account itself.
 MICROSOFT_SIGN_IN = ("login.microsoftonline.com", "login.live.com", "login.windows.net", "office.com",
                      "microsoft365.com", "outlook.office.com", "outlook.office365.com", "portal.azure.com")
@@ -193,3 +201,61 @@ class LeakedAddressWithoutAccountRule:
             "systems); disable what is no longer used.",
             evidence=(("Addresses", _listed(orphans)),),
         )
+
+
+class EntraLeakedCredentialsRule:
+    def evaluate(self, account: DirectoryAccount, context: AuditContext) -> Iterator[AccountIssue]:
+        if not _monitored(account):
+            return
+        for detection in sorted(context.detections_of(account), key=lambda d: (d.detected_at, d.id)):
+            if not detection.is_open:
+                continue
+            changed = account.password_changed_at
+            detected = detection.detected_at.date().isoformat()
+            if changed is not None and changed > detection.detected_at:
+                title, severity = "Leaked credentials still open in Entra ID Protection", "high"
+                description = (
+                    f"Microsoft found a valid password of this account in a leak (detected on {detected}). The "
+                    f"password was changed since ({changed.date().isoformat()}), but Entra ID Protection still marks "
+                    "the user at risk: the change did not remediate the risk (admin reset, on-premises change…), "
+                    "and the account may have been used with the leaked password before it."
+                )
+                remediation = (
+                    "Check the account's sign-ins between the detection and the password change. If nothing is "
+                    "suspicious, dismiss the user's risk in Entra ID Protection (Risky users); otherwise confirm the "
+                    "compromise, revoke the sessions and check the MFA methods registered since."
+                )
+            else:
+                title, severity = "Valid password found in a leak by Microsoft", "critical"
+                description = (
+                    f"Microsoft Entra ID Protection found this account's username and password in leaked data "
+                    f"(detected on {detected}) and checked that the password is valid: anyone holding the leak can "
+                    "sign in, MFA being the only barrier left."
+                )
+                remediation = (
+                    "Reset the password now and revoke the sessions (Revoke-MgUserSignInSession); a secure password "
+                    "change by the user also closes the risk. Then check the sign-ins since the leak and the MFA "
+                    "methods registered recently. A Conditional Access user risk policy requiring a password change "
+                    "at high risk does this automatically; for synchronised accounts, enable password hash sync and "
+                    "let on-premises password changes reset the user risk."
+                )
+            yield AccountIssue(
+                "entra_leaked_credentials", title, severity, description, remediation, account,
+                subject=f"{SOURCE_NAME}:{detection.id}", evidence=_detection_evidence(detection, account),
+                references=(ENTRA_LEAK_REF, ENTRA_REMEDIATE_REF, REVOKE_REF),
+            )
+
+
+def _detection_evidence(detection: LeakedCredentialDetection, account: DirectoryAccount) -> tuple[tuple[str, str], ...]:
+    state = "confirmed compromised by an admin" if detection.risk_state == CONFIRMED_COMPROMISED else "at risk"
+    lines = [("Detected by", "Microsoft Entra ID Protection (leaked credentials)"),
+             ("Detected on", detection.detected_at.date().isoformat())]
+    if detection.activity_at:
+        lines.append(("Leak found on", detection.activity_at.date().isoformat()))
+    lines.append(("Risk state", state))
+    if detection.risk_level:
+        lines.append(("Risk level", detection.risk_level))
+    changed = account.password_changed_at
+    lines.append(("Account password last changed", changed.date().isoformat() if changed else "unknown"))
+    lines.append(("Detection id", detection.id))
+    return tuple(lines)

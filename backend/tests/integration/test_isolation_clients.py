@@ -312,6 +312,9 @@ def donnees(db, workspace, tmp_path):
                                       detected_at=maintenant),
         models.LeakExposure(workspace_id=VOISIN, connection_id=V.connexion, email="compta@voisin.example",
                             source="hibp", leak="fuite-voisin", title="Fuite voisin", password_exposed=True),
+        models.CredentialRiskDetection(workspace_id=VOISIN, connection_id=V.connexion, detection_id="det-voisin",
+                                       user_external_id="u-1", user_principal_name="compta@voisin.example",
+                                       risk_state="atRisk", detected_at=maintenant),
     ])
     db.commit()
 

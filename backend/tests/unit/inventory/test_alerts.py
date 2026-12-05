@@ -259,6 +259,7 @@ def account_issue(fingerprint="acc", rule="admin_without_mfa", severity="critica
 
 @pytest.mark.parametrize(("rule", "events"), [("admin_without_mfa", ["directory_account_issue"]),
                                              ("too_many_global_admins", ["directory_account_issue"]),
+                                             ("entra_leaked_credentials", ["account_leak"]),
                                              ("infostealer_credentials", ["account_leak"]),
                                              ("account_in_breach", ["account_leak"]),
                                              ("leaked_addresses_without_account", ["account_leak"]),

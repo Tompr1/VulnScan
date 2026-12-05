@@ -454,7 +454,7 @@ function ConnectionOption({ label, hint, checked, status, at, message, editable,
 }
 
 function IdentityToggle({ connection: c, editable, disabled, onChange }) {
-  return <ConnectionOption label="Directory accounts" hint="Users, MFA methods, admin roles and last sign-ins of the Entra ID tenant"
+  return <ConnectionOption label="Directory accounts" hint="Users, MFA methods, admin roles and last sign-ins of the Entra ID tenant, and the leaked credentials Entra ID Protection detected (Entra ID P2)"
                            checked={c.collect_identities} status={IDENTITY_STATUS[c.identity_sync_status]} at={c.identity_sync_at}
                            message={c.identity_sync_message} editable={editable} disabled={disabled} onChange={onChange}/>;
 }
@@ -463,6 +463,24 @@ function LeakToggle({ connection: c, editable, disabled, onChange }) {
   return <ConnectionOption label="Data leaks" hint="Search the mail domains of the directory in data leaks and infostealer logs (providers set in Root)"
                            checked={c.check_leaks} status={LEAK_STATUS[c.leak_check_status]} at={c.leak_check_at}
                            message={c.leak_check_message} editable={editable && c.collect_identities} disabled={disabled} onChange={onChange}/>;
+}
+
+// Leaked credentials detected by Entra ID Protection: read with the directory
+// when the tenant has Entra ID P2, nothing to switch on.
+const PROTECTION_STATUS = {
+  ok: { text: "Entra ID P2: leaked credentials checked", color: "var(--ok)" },
+  no_p2: { text: "No Entra ID P2: Microsoft's leaked credentials not available", color: "var(--text-3)" },
+  error: { text: "Entra ID Protection check failed", color: "var(--err)" },
+};
+
+function ProtectionStatus({ connection: c }) {
+  const status = c.collect_identities && PROTECTION_STATUS[c.protection_check_status];
+  if (!status) return null;
+  return (
+    <div style={{marginTop: 4, paddingLeft: 19, fontSize: 11, color: status.color}} title={c.protection_check_message || ""}>
+      {status.text}{c.protection_check_at && c.protection_check_status !== "error" ? ` ${ageText(c.protection_check_at)}` : ""}
+    </div>
+  );
 }
 
 function DirectoryChecks({ checks }) {
@@ -547,6 +565,7 @@ function ConnectionsModal({ close }) {
                       <div style={{color: "var(--text-0)", fontWeight: 500}}>{c.name}</div>
                       <div className="muted mono" style={{fontSize: 11}}>tenant {c.tenant_id}</div>
                       <IdentityToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleIdentities(c, on)}/>
+                      <ProtectionStatus connection={c}/>
                       <LeakToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleLeaks(c, on)}/>
                     </td>
                     <td>

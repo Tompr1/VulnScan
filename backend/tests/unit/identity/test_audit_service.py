@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from app.identity.audit.auditor import IdentityAuditor
 from app.identity.audit.base import AccountIssue, IdentityAuditPolicy
 from app.identity.audit.rules import default_account_rules, default_directory_rules
-from app.identity.audit.service import AuditedAccount, DirectoryState, IdentityAudit
+from app.identity.audit.service import AuditedAccount, DirectoryState, IdentityAudit, ProtectionState
 from app.identity.domain import AccountType, AuthMethod, DirectoryAccount, DirectoryRole
 
 NOW = datetime(2026, 12, 4, 6, 0, tzinfo=timezone.utc)
@@ -16,12 +16,14 @@ COLLECTED = DirectoryState(NOW - timedelta(hours=1), "ok", "3 accounts")
 
 
 class InMemoryIdentityStore:
-    def __init__(self, *accounts: AuditedAccount, state=COLLECTED, policy=IdentityAuditPolicy(), leaks=None, devices=None):
+    def __init__(self, *accounts: AuditedAccount, state=COLLECTED, policy=IdentityAuditPolicy(), leaks=None, devices=None,
+                 protection=ProtectionState()):
         self.accounts = list(accounts)
         self.state = state
         self.policy = policy
         self.leaks = leaks
         self.devices = devices or {}
+        self.protection = protection
         self.asked_policy_of = None
 
     def accounts_to_audit(self, connection_id):
@@ -39,6 +41,9 @@ class InMemoryIdentityStore:
 
     def user_devices(self, workspace_id):
         return self.devices
+
+    def protection_state(self, connection_id):
+        return self.protection
 
 
 def stored(account_id, upn, **values):
@@ -252,3 +257,37 @@ def test_les_fuites_deja_connues_restent_signalees_quand_la_verification_echoue(
     findings = leak_findings(LeakState(NOW, "error", "HIBP down", (STOLEN,)))
 
     assert "identity.infostealer_credentials" in {f.plugin_id for f in findings}
+
+
+# ── Entra ID Protection ───────────────────────────────────────────────────────
+
+from app.identity.protection.domain import LeakedCredentialDetection  # noqa: E402
+
+DETECTION = LeakedCredentialDetection("det-1", "ext-5", "j.martin@contoso.com", NOW - timedelta(days=2), "atRisk", "high")
+
+
+def protection_findings(protection):
+    return audit(InMemoryIdentityStore(BREAKGLASS, JMARTIN, protection=protection)).run(3, 7, 42)
+
+
+def test_un_mot_de_passe_valide_detecte_par_microsoft_devient_un_constat_critique_du_compte():
+    [finding] = protection_findings(ProtectionState(NOW, "ok", "1 detection", (DETECTION,)))
+
+    assert (finding.plugin_id, finding.severity, finding.directory_account_id) == (
+        "identity.entra_leaked_credentials", "critical", 5)
+    assert finding.title == "Valid password found in a leak by Microsoft — j.martin@contoso.com"
+
+
+def test_sans_p2_l_audit_n_est_pas_dit_incomplet():
+    assert protection_findings(ProtectionState(NOW, "no_p2", "No Microsoft Entra ID P2", ())) == []
+
+
+def test_une_verification_entra_id_protection_en_echec_est_dite_et_garde_les_detections():
+    failed = protection_findings(ProtectionState(NOW, "error", "IdentityRiskEvent.Read.All missing", (DETECTION,)))
+    never = protection_findings(ProtectionState(None, "error", "IdentityRiskEvent.Read.All missing", ()))
+
+    assert "identity.entra_leaked_credentials" in {f.plugin_id for f in failed}
+    note = next(f for f in failed if f.severity == "info").description
+    assert "last Entra ID Protection check failed (IdentityRiskEvent.Read.All missing): the detections read until 2026-12-04" in note
+    assert "Leaked credentials detected by Entra ID Protection were not checked (IdentityRiskEvent.Read.All missing)." in (
+        next(f for f in never if f.severity == "info").description)

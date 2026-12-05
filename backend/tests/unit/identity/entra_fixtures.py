@@ -89,3 +89,39 @@ ROLE_MEMBERS = {
 }
 
 GROUP_USERS = {"g-helpdesk": [{"@odata.type": "#microsoft.graph.user", "id": "u-jmartin"}]}
+
+
+# ── Licences and Entra ID Protection ─────────────────────────────────────────
+# subscribedSku rows (GET /subscribedSkus): P2 comes as its own product or
+# inside a bundle; the service plan id is the same everywhere.
+P2_PLAN = {"servicePlanId": "eec0eb4f-6444-4f95-aba0-50c24d67f998", "servicePlanName": "AAD_PREMIUM_P2",
+           "provisioningStatus": "Success", "appliesTo": "User"}
+P1_PLAN = {"servicePlanId": "41781fb2-bc02-4b7c-bd55-b576c07bb09d", "servicePlanName": "AAD_PREMIUM",
+           "provisioningStatus": "Success", "appliesTo": "User"}
+EXCHANGE_PLAN = {"servicePlanId": "efb87545-963c-4e0d-99df-69c6916d9eb0", "servicePlanName": "EXCHANGE_S_ENTERPRISE",
+                 "provisioningStatus": "Success", "appliesTo": "User"}
+
+
+def sku(part_number, *plans, status="Enabled", enabled=25, warning=0):
+    return {"skuId": "00000000-0000-0000-0000-000000000000", "skuPartNumber": part_number, "appliesTo": "User",
+            "capabilityStatus": status, "consumedUnits": 3,
+            "prepaidUnits": {"enabled": enabled, "lockedOut": 0, "suspended": 0, "warning": warning},
+            "servicePlans": list(plans)}
+
+
+BUSINESS_PREMIUM = sku("SPB", P1_PLAN, EXCHANGE_PLAN)  # Microsoft 365 Business Premium: P1 only
+E5 = sku("SPE_E5", P1_PLAN, P2_PLAN, EXCHANGE_PLAN)
+
+
+def risk_detection(detection_id="det-1", user_id="u-jmartin", state="atRisk", event="leakedCredentials", **values):
+    """A riskDetection as Graph returns it."""
+    return {
+        "id": detection_id, "requestId": None, "correlationId": None, "riskEventType": event, "riskState": state,
+        "riskLevel": values.get("level", "high"), "riskDetail": values.get("detail", "none"), "source": "IdentityProtection",
+        "detectionTimingType": "offline", "activity": "user", "tokenIssuerType": "AzureAD", "ipAddress": None,
+        "location": None, "activityDateTime": values.get("activity", "2026-11-28T00:00:00Z"),
+        "detectedDateTime": values.get("detected", "2026-11-30T09:15:00Z"),
+        "lastUpdatedDateTime": values.get("updated", "2026-11-30T09:15:00Z"),
+        "userId": user_id, "userDisplayName": "Jeanne Martin", "userPrincipalName": "J.Martin@contoso.com",
+        "additionalInfo": "[]",
+    }

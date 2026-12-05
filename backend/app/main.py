@@ -334,6 +334,15 @@ def _run_migrations(db: Session) -> None:
             ADD COLUMN IF NOT EXISTS leak_check_status VARCHAR(16),
             ADD COLUMN IF NOT EXISTS leak_check_message TEXT;
         """,
+        # Leaked credentials detected by Entra ID Protection (app.identity.protection;
+        # the credential_risk_detections table comes from create_all).
+        """
+        ALTER TABLE inventory_connections
+            ADD COLUMN IF NOT EXISTS entra_p2 BOOLEAN,
+            ADD COLUMN IF NOT EXISTS protection_check_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS protection_check_status VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS protection_check_message TEXT;
+        """,
         # Directory account audit findings link to their account.
         """
         ALTER TABLE findings

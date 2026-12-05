@@ -120,6 +120,9 @@ def delete_connection(connection_id: int, user=Depends(require_role("admin")), d
         synchronize_session=False
     )
     db.query(models.LeakExposure).filter(models.LeakExposure.connection_id == row.id).delete(synchronize_session=False)
+    db.query(models.CredentialRiskDetection).filter(models.CredentialRiskDetection.connection_id == row.id).delete(
+        synchronize_session=False
+    )
     removed_accounts = db.query(models.DirectoryAccount).filter(models.DirectoryAccount.connection_id == row.id).delete(
         synchronize_session=False
     )
@@ -251,4 +254,8 @@ def _public(row: models.InventoryConnection) -> dict[str, Any]:
         "leak_check_at": row.leak_check_at.isoformat() if row.leak_check_at else None,
         "leak_check_status": row.leak_check_status,
         "leak_check_message": row.leak_check_message,
+        "entra_p2": row.entra_p2,
+        "protection_check_at": row.protection_check_at.isoformat() if row.protection_check_at else None,
+        "protection_check_status": row.protection_check_status,
+        "protection_check_message": row.protection_check_message,
     }

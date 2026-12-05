@@ -186,3 +186,80 @@ def test_les_appareils_sont_retrouves_quelle_que_soit_la_casse_de_l_upn():
     [issue] = issues(InfostealerRule(), a, stolen(), devices={"j.martin@contoso.com": (UserDevice(7, "PC-COMPTA-04"),)})
 
     assert issue.device_id == 7
+
+
+# ── Leaked credentials detected by Entra ID Protection ────────────────────────
+
+from datetime import timedelta  # noqa: E402
+
+from app.identity.audit.leak_rules import EntraLeakedCredentialsRule  # noqa: E402
+from app.identity.protection.domain import LeakedCredentialDetection  # noqa: E402
+
+DETECTED = datetime(2026, 11, 30, 9, 15, tzinfo=timezone.utc)
+
+
+def detection(state="atRisk", user_id="u1", detection_id="det-1", detected=DETECTED, **values):
+    return LeakedCredentialDetection(detection_id, user_id, "j.martin@contoso.com", detected, state, **values)
+
+
+def entra_issues(a, *detections):
+    return list(EntraLeakedCredentialsRule().evaluate(a, AuditContext(NOW, accounts=(a,), detections=detections)))
+
+
+@pytest.mark.parametrize("state", ["atRisk", "confirmedCompromised"])
+def test_un_mot_de_passe_valide_trouve_par_microsoft_est_critique(state):
+    [issue] = entra_issues(account(), detection(state, risk_level="high", activity_at=DETECTED - timedelta(days=2)))
+
+    assert (issue.rule, issue.severity, issue.subject) == ("entra_leaked_credentials", "critical", "entra_id_protection:det-1")
+    assert issue.title == "Valid password found in a leak by Microsoft"
+    evidence = dict(issue.evidence)
+    assert (evidence["Detected on"], evidence["Leak found on"], evidence["Risk level"]) == ("2026-11-30", "2026-11-28", "high")
+    assert evidence["Risk state"] == ("confirmed compromised by an admin" if state == "confirmedCompromised" else "at risk")
+    assert evidence["Account password last changed"] == "2026-06-01"
+
+
+@pytest.mark.parametrize("state", ["remediated", "dismissed", "confirmedSafe", "none", "unknownFutureValue"])
+def test_une_detection_fermee_dans_entra_n_est_pas_un_probleme(state):
+    assert entra_issues(account(), detection(state)) == []
+
+
+def test_un_mot_de_passe_change_depuis_la_detection_mais_risque_ouvert_est_eleve():
+    [issue] = entra_issues(account(password_changed_at=DETECTED + timedelta(hours=1)), detection())
+
+    assert (issue.title, issue.severity) == ("Leaked credentials still open in Entra ID Protection", "high")
+    assert "2026-11-30" in issue.description and "dismiss" in issue.remediation
+
+
+def test_un_mot_de_passe_change_avant_la_detection_reste_critique():
+    [issue] = entra_issues(account(password_changed_at=DETECTED - timedelta(seconds=1)), detection())
+
+    assert issue.severity == "critical"
+
+
+def test_sans_date_de_changement_connue_la_detection_reste_critique():
+    [issue] = entra_issues(account(password_changed_at=None), detection())
+
+    assert issue.severity == "critical" and dict(issue.evidence)["Account password last changed"] == "unknown"
+
+
+def test_chaque_detection_est_un_constat_distinct_dans_l_ordre_des_dates():
+    found = entra_issues(account(), detection(detection_id="det-a"),
+                         detection(detection_id="det-b", detected=DETECTED - timedelta(days=30)))
+
+    assert [i.subject for i in found] == ["entra_id_protection:det-b", "entra_id_protection:det-a"]
+
+
+def test_une_detection_est_rattachee_au_compte_par_son_identifiant_entra():
+    assert entra_issues(account(), detection(user_id="u-autre")) == []
+
+
+@pytest.mark.parametrize("a", [account(enabled=False), account(account_type=AccountType.GUEST)])
+def test_les_comptes_desactives_et_invites_ne_sont_pas_concernes_par_entra(a):
+    assert entra_issues(a, detection()) == []
+
+
+def test_une_detection_dit_ses_references_microsoft():
+    [issue] = entra_issues(account(), detection())
+
+    assert any("id-protection" in ref for ref in issue.references)
+    assert "Detection id" in dict(issue.evidence)

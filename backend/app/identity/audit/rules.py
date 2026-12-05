@@ -11,8 +11,8 @@ Per account (AccountRule):
 Directory-wide (DirectoryRule):
 - GlobalAdminCountRule: more Global Administrators than the policy allows;
 - EmergencyAccountRule: emergency access accounts missing or misconfigured.
-Leaks (app.identity.audit.leak_rules): infostealers, breaches, leaked
-addresses without an account.
+Leaks (app.identity.audit.leak_rules): leaked credentials detected by Entra
+ID Protection, infostealers, breaches, leaked addresses without an account.
 
 Disabled accounts cannot sign in: only the emergency rule looks at them.
 Emergency accounts are left to their own rule, which knows they must stay
@@ -23,7 +23,12 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 
 from app.identity.audit.base import AccountIssue, AccountRule, AuditContext, DirectoryRule
-from app.identity.audit.leak_rules import BreachRule, InfostealerRule, LeakedAddressWithoutAccountRule
+from app.identity.audit.leak_rules import (
+    BreachRule,
+    EntraLeakedCredentialsRule,
+    InfostealerRule,
+    LeakedAddressWithoutAccountRule,
+)
 from app.identity.domain import AuthMethod, DirectoryAccount
 
 LEARN = "https://learn.microsoft.com/entra/identity"
@@ -276,7 +281,7 @@ class EmergencyAccountRule:
 
 def default_account_rules() -> Sequence[AccountRule]:
     return (MfaRule(), InactiveAccountRule(), PasswordAgeRule(), PasswordNeverExpiresRule(), GuestRule(),
-            InfostealerRule(), BreachRule())
+            EntraLeakedCredentialsRule(), InfostealerRule(), BreachRule())
 
 
 def default_directory_rules() -> Sequence[DirectoryRule]:

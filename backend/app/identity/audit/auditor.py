@@ -24,6 +24,7 @@ from app.identity.audit.base import (
 )
 from app.identity.domain import DirectoryAccount
 from app.identity.leaks.domain import LeakExposure
+from app.identity.protection.domain import LeakedCredentialDetection
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +53,9 @@ class IdentityAuditor:
         policy: IdentityAuditPolicy,
         exposures: Sequence[LeakExposure] = (),
         devices: Mapping[str, tuple[UserDevice, ...]] | None = None,
+        detections: Sequence[LeakedCredentialDetection] = (),
     ) -> IdentityAuditOutcome:
-        context = AuditContext(self._clock(), policy, tuple(accounts), tuple(exposures), devices or {})
+        context = AuditContext(self._clock(), policy, tuple(accounts), tuple(exposures), devices or {}, tuple(detections))
         issues: list[AccountIssue] = []
         errors = 0
         for account in accounts:
