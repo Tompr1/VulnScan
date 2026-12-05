@@ -81,10 +81,14 @@ class H8mailRun:
 Runner = Callable[[str, Mapping[str, str]], H8mailRun]
 
 
+def h8mail_installed(install_path: str | None = None) -> bool:
+    return Path(install_path or H8MAIL_PATH, "h8mail").is_dir()
+
+
 def run_h8mail(domain: str, keys: Mapping[str, str], install_path: str | None = None) -> H8mailRun:
     """One domain search, in a throwaway directory."""
     install_path = install_path or H8MAIL_PATH
-    if not Path(install_path, "h8mail").is_dir():
+    if not h8mail_installed(install_path):
         raise LeakSourceError(f"h8mail is not installed in {install_path} (see the backend Dockerfile)")
     with tempfile.TemporaryDirectory(prefix="h8mail-") as workdir:
         config, output = Path(workdir) / "h8mail_config.ini", Path(workdir) / "results.json"

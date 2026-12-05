@@ -542,6 +542,7 @@ table { border-collapse: collapse; width: 100%; }
 .stat.low      .accent-bar { background: var(--sev-low); }
 .stat.brand    .accent-bar { background: var(--brand); }
 .stat.neutral  .accent-bar { background: var(--line-bright); }
+.stat.ok       .accent-bar { background: var(--ok); }
 
 /* SEVERITY */
 .sev {

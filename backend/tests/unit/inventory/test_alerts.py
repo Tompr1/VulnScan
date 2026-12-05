@@ -312,8 +312,8 @@ def test_le_titre_d_une_alerte_de_compte_retire_l_upn():
 def test_les_liens_de_compte_menent_a_sa_fiche_ou_a_la_liste_des_comptes():
     links = DeviceLinks("https://v0cday.example.com")
 
-    assert links.account(3, 31) == "https://v0cday.example.com/#/c/3/inventory/identities/31"
-    assert links.account(3, None) == "https://v0cday.example.com/#/c/3/inventory/identities"
+    assert links.account(3, 31) == "https://v0cday.example.com/#/c/3/identities/31"
+    assert links.account(3, None) == "https://v0cday.example.com/#/c/3/identities"
     assert DeviceLinks(None).account(3, 31) is None
 
 
@@ -334,9 +334,9 @@ def test_l_alerteur_nomme_les_comptes_et_les_relie_a_leur_fiche():
     ])
 
     assert [(i.issue.fingerprint, i.affected, i.link) for i in alert.items] == [
-        ("account", "j.martin@contoso.com", "https://v0cday.example.com/#/c/4/inventory/identities/31"),
-        ("unknown", "account #99", "https://v0cday.example.com/#/c/4/inventory/identities/99"),
-        ("tenant", "Directory", "https://v0cday.example.com/#/c/4/inventory/identities"),
+        ("account", "j.martin@contoso.com", "https://v0cday.example.com/#/c/4/identities/31"),
+        ("unknown", "account #99", "https://v0cday.example.com/#/c/4/identities/99"),
+        ("tenant", "Directory", "https://v0cday.example.com/#/c/4/identities"),
         ("device", "PC-COMPTA-04", "https://v0cday.example.com/#/c/4/inventory/devices/7"),
     ]  # most severe first, then by title
     assert (history.asked_names, history.asked_accounts, alert.open_issues) == ({7}, {31, 99}, 4), "a note is not an issue"

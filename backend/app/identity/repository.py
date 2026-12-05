@@ -22,9 +22,12 @@ from app.db import models
 from app.identity.audit.base import IdentityAuditPolicy, UserDevice
 from app.identity.audit.service import AuditedAccount, DirectoryState, LeakState, ProtectionState
 from app.identity.changes import AccountChange
+from app.identity.dashboard import summarize_directory
 from app.identity.domain import AccountType, AuthMethod, DirectoryAccount, DirectoryRole, DirectorySnapshot
-from app.identity.leaks.repository import SqlLeakRepository
-from app.identity.protection.repository import SqlCredentialRiskRepository
+from app.identity.leaks.domain import ExposureKind
+from app.identity.leaks.repository import SqlLeakRepository, exposure_of
+from app.identity.protection.domain import OPEN_STATES
+from app.identity.protection.repository import SqlCredentialRiskRepository, detection_of
 from app.inventory.repository import issue_summaries, issues_of, latest_audit, latest_audit_jobs
 
 SessionFactory = Callable[[], Session]
@@ -171,7 +174,33 @@ class SqlDirectoryReadModel:
             rows = query.order_by(func.lower(models.DirectoryAccount.user_principal_name)).all()
             jobs = latest_audit_jobs(db, {row.connection_id for row in rows})
             issues = issue_summaries(db, jobs.values(), _ACCOUNT_LINK)
-            return [{**_account_summary(row), **issues.get(row.id, _NO_ISSUES)} for row in rows]
+            exposures = _ExposureIndex.load(db, workspace_id)
+            return [{**_account_summary(row), **issues.get(row.id, _NO_ISSUES), **exposures.account(row)} for row in rows]
+
+    def summary(self, workspace_id: int) -> dict[str, Any]:
+        """The directory dashboard: MFA coverage, exposed accounts, admins,
+        and the state of each connection's checks."""
+        with self._session_factory() as db:
+            rows = db.query(models.DirectoryAccount).filter(
+                models.DirectoryAccount.workspace_id == workspace_id, models.DirectoryAccount.removed_at.is_(None)
+            ).all()
+            connections = db.query(models.InventoryConnection).filter(
+                models.InventoryConnection.workspace_id == workspace_id, models.InventoryConnection.collect_identities.is_(True)
+            ).order_by(models.InventoryConnection.name).all()
+            jobs = latest_audit_jobs(db, {c.id for c in connections})
+            issues = issue_summaries(db, jobs.values(), _ACCOUNT_LINK)
+            audits = {
+                run.connection_id: _iso(run.audited_at)
+                for run in db.query(models.InventoryAuditRun).filter(models.InventoryAuditRun.job_id.in_(list(jobs.values())))
+            } if jobs else {}
+            leak_connections = [c.id for c in connections if c.check_leaks]
+            exposures = [exposure_of(row) for row in db.query(models.LeakExposure).filter(
+                models.LeakExposure.connection_id.in_(leak_connections))] if leak_connections else []
+            detections = [detection_of(row) for row in db.query(models.CredentialRiskDetection).filter(
+                models.CredentialRiskDetection.connection_id.in_([c.id for c in connections]))] if connections else []
+            worst = {row.external_id: issues[row.id]["highest_severity"] for row in rows if row.id in issues}
+            summary = summarize_directory([_account_of(row) for row in rows], exposures, detections, worst)
+            return {**summary, "connections": [_connection_state(c, audits.get(c.id)) for c in connections]}
 
     def account_detail(self, workspace_id: int, account_id: int) -> dict[str, Any] | None:
         with self._session_factory() as db:
@@ -216,6 +245,7 @@ class SqlDirectoryReadModel:
                 **_account_summary(row),
                 "first_seen_at": _iso(row.first_seen_at),
                 "removed_at": _iso(row.removed_at),
+                "last_audit_at": _iso(audit.audited_at) if audit else None,
                 "issues": issues,
                 "changes": [
                     {"kind": c.kind, "subject": c.subject, "before": c.before, "after": c.after, "detected_at": _iso(c.detected_at)}
@@ -295,6 +325,49 @@ def _leak_summary(row: models.LeakExposure) -> dict[str, Any]:
         "leaked_on": row.leaked_on.isoformat() if row.leaked_on else None, "published_at": _iso(row.published_at),
         "data_classes": _json_list(row.data_classes_json) or [], "password_exposed": row.password_exposed,
         "websites": _json_list(row.websites_json) or [], "first_seen_at": _iso(row.first_seen_at),
+    }
+
+
+class _ExposureIndex:
+    """What the leaks say about each account of a client, for the list: the
+    connections monitoring leaks only, as the audit does."""
+
+    def __init__(self, by_email: dict[str, list[tuple[str, bool | None]]], detected: set[tuple[int, str]]) -> None:
+        self._by_email = by_email
+        self._detected = detected
+
+    @classmethod
+    def load(cls, db: Session, workspace_id: int) -> _ExposureIndex:
+        by_email: dict[str, list[tuple[str, bool | None]]] = {}
+        rows = db.query(models.LeakExposure.email, models.LeakExposure.kind, models.LeakExposure.password_exposed).join(
+            models.InventoryConnection, models.InventoryConnection.id == models.LeakExposure.connection_id
+        ).filter(models.LeakExposure.workspace_id == workspace_id, models.InventoryConnection.check_leaks.is_(True))
+        for email, kind, password in rows:
+            by_email.setdefault(email, []).append((kind, password))
+        detected = set(db.query(models.CredentialRiskDetection.connection_id, models.CredentialRiskDetection.user_external_id)
+                       .filter(models.CredentialRiskDetection.workspace_id == workspace_id,
+                               models.CredentialRiskDetection.risk_state.in_(list(OPEN_STATES))).all())
+        return cls(by_email, detected)
+
+    def account(self, row: models.DirectoryAccount) -> dict[str, Any]:
+        found = [e for address in _account_of(row).email_addresses for e in self._by_email.get(address, ())]
+        return {
+            "leak_count": len(found),
+            "password_leaked": any(password for _, password in found),
+            "infostealer": any(kind == ExposureKind.STEALER_LOG.value for kind, _ in found),
+            "entra_leaked_credentials": (row.connection_id, row.external_id) in self._detected,
+        }
+
+
+def _connection_state(c: models.InventoryConnection, audited_at: str | None) -> dict[str, Any]:
+    return {
+        "id": c.id, "name": c.name, "last_audit_at": audited_at,
+        "identity_sync_at": _iso(c.identity_sync_at), "identity_sync_status": c.identity_sync_status,
+        "identity_sync_message": c.identity_sync_message,
+        "check_leaks": bool(c.check_leaks), "leak_check_at": _iso(c.leak_check_at),
+        "leak_check_status": c.leak_check_status, "leak_check_message": c.leak_check_message,
+        "entra_p2": c.entra_p2, "protection_check_at": _iso(c.protection_check_at),
+        "protection_check_status": c.protection_check_status, "protection_check_message": c.protection_check_message,
     }
 
 

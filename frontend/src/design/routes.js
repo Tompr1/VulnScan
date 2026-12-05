@@ -3,7 +3,8 @@
 //
 // Like the ADOMs of FortiManager, the app works in one context at a time:
 // - a client: "#/c/<client id>/<page>", a device page under
-//   "#/c/<client id>/inventory/devices/<device id>". Alert links use the same
+//   "#/c/<client id>/inventory/devices/<device id>", a directory account page
+//   under "#/c/<client id>/identities/<account id>". Alert links use the same
 //   form (backend: app/inventory/alerts.py DeviceLinks), so a link opens the
 //   right client whichever one was open last;
 // - Root, the platform itself, for global admins: "#/root/<page>" — what
@@ -12,10 +13,10 @@
 // Hash routes need no server rewrite.
 
 export const CLIENT_PAGES = [
-  "dashboard", "assets", "inventory", "jobs", "profiles", "reports",
+  "dashboard", "assets", "inventory", "identities", "jobs", "profiles", "reports",
   "credentials", "threat-intel", "attack-graph", "analytics", "settings",
 ];
-export const ROOT_PAGES = ["overview", "access", "probes", "datasets", "threat-intel", "platform"];
+export const ROOT_PAGES = ["overview", "access", "probes", "datasets", "threat-intel", "leak-sources", "platform"];
 export const DEFAULT_PAGE = "dashboard";
 export const ROOT_DEFAULT_PAGE = "overview";
 
@@ -30,20 +31,24 @@ export function canOpenPage(user, page) {
   return !ADMIN_PAGES.has(page) || user?.role === "admin" || !!user?.is_global_admin;
 }
 
-/** "#/root/<page>", or "#/c/<client>/<page>[/devices/<id>]" */
-export function routeHash({ root = false, clientId = null, page, deviceId = null }) {
+/** "#/root/<page>", or "#/c/<client>/<page>[/devices/<id>]" or "…/identities/<id>" */
+export function routeHash({ root = false, clientId = null, page, deviceId = null, accountId = null }) {
   if (root) return `#/root/${ROOT_PAGES.includes(page) ? page : ROOT_DEFAULT_PAGE}`;
   const base = `#/c/${clientId}/${page || DEFAULT_PAGE}`;
-  return page === "inventory" && deviceId != null ? `${base}/devices/${deviceId}` : base;
+  if (page === "inventory" && deviceId != null) return `${base}/devices/${deviceId}`;
+  if (page === "identities" && accountId != null) return `${base}/${accountId}`;
+  return base;
 }
 
 /**
- * The route a hash names: {root, clientId, page, deviceId}.
+ * The route a hash names: {root, clientId, page, deviceId, accountId}.
  * - Root: {root: true, clientId: null}; an unknown Root page is its overview;
  * - clientId is null for a link from before clients were in the URL
  *   ("#/inventory/devices/7"): it opens in the current client;
  * - an unknown page of a client falls back to its dashboard;
  * - Datasets and Access of a client (old links) are Root's;
+ * - "inventory/identities[/<id>]" (the first account links) is the
+ *   Identities page;
  * - null when the hash names no route at all.
  */
 export function parseRoute(hash) {
@@ -59,15 +64,18 @@ export function parseRoute(hash) {
 }
 
 function rootRoute(page) {
-  return { root: true, clientId: null, page: ROOT_PAGES.includes(page) ? page : ROOT_DEFAULT_PAGE, deviceId: null };
+  return { root: true, clientId: null, page: ROOT_PAGES.includes(page) ? page : ROOT_DEFAULT_PAGE, deviceId: null, accountId: null };
 }
 
 function clientRoute(clientId, parts, lenient) {
   if (MOVED_TO_ROOT.has(parts[0])) return rootRoute(parts[0]);
+  if (parts[0] === "inventory" && parts[1] === "identities") return clientRoute(clientId, parts.slice(1), lenient);
   const page = CLIENT_PAGES.includes(parts[0]) ? parts[0] : null;
-  if (!page) return lenient ? { root: false, clientId, page: DEFAULT_PAGE, deviceId: null } : null;
-  const device = page === "inventory" && parts[1] === "devices" && /^\d+$/.test(parts[2] || "") ? Number(parts[2]) : null;
-  return { root: false, clientId, page, deviceId: device };
+  if (!page) return lenient ? { root: false, clientId, page: DEFAULT_PAGE, deviceId: null, accountId: null } : null;
+  const id = (text) => (/^\d+$/.test(text || "") ? Number(text) : null);
+  const device = page === "inventory" && parts[1] === "devices" ? id(parts[2]) : null;
+  const account = page === "identities" ? id(parts[1]) : null;
+  return { root: false, clientId, page, deviceId: device, accountId: account };
 }
 
 /** The session is on Root: a global admin with no client open. */
@@ -97,7 +105,7 @@ export function resolveRoute(route, user) {
     return isRootSession(user) && !route ? { action: "redirect", hash: routeHash({ root: true }) } : { action: "pick" };
   }
   if (!route || route.clientId == null) {
-    return { action: "redirect", hash: routeHash({ clientId: current, page: route?.page, deviceId: route?.deviceId }) };
+    return { action: "redirect", hash: routeHash({ clientId: current, page: route?.page, deviceId: route?.deviceId, accountId: route?.accountId }) };
   }
   if (!canOpenPage(user, route.page)) return { action: "redirect", hash: routeHash({ clientId: current }) };
   return { action: "show", route };

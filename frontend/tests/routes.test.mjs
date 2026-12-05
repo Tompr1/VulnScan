@@ -16,8 +16,8 @@ import {
 const TECH = { workspace_id: 2, is_global_admin: false };
 const ADMIN_SUR_CLIENT = { workspace_id: 2, is_global_admin: true };
 const ADMIN_SUR_ROOT = { workspace_id: null, is_global_admin: true };
-const client = (clientId, page, deviceId = null) => ({ root: false, clientId, page, deviceId });
-const root = (page) => ({ root: true, clientId: null, page, deviceId: null });
+const client = (clientId, page, deviceId = null, accountId = null) => ({ root: false, clientId, page, deviceId, accountId });
+const root = (page) => ({ root: true, clientId: null, page, deviceId: null, accountId: null });
 
 // ── Lecture et écriture des URL ──────────────────────────────────────────
 
@@ -159,4 +159,27 @@ test("les paramètres d'un client sont réservés à son admin", () => {
   const route = parseRoute("#/c/2/settings");
   assert.deepEqual(resolveRoute(route, { workspace_id: 2, role: "admin" }), { action: "show", route });
   assert.deepEqual(resolveRoute(route, { workspace_id: 2, role: "viewer", is_global_admin: true }), { action: "show", route });
+});
+
+test("la fiche d'un compte de l'annuaire a son lien, comme les alertes la nomment", () => {
+  assert.equal(routeHash({ clientId: 4, page: "identities", accountId: 31 }), "#/c/4/identities/31");
+  assert.equal(routeHash({ clientId: 4, page: "identities" }), "#/c/4/identities");
+  assert.equal(routeHash({ clientId: 4, page: "inventory", accountId: 31 }), "#/c/4/inventory");
+  assert.deepEqual(parseRoute("#/c/4/identities/31"), client(4, "identities", null, 31));
+  assert.deepEqual(parseRoute("#/c/4/identities/abc"), client(4, "identities"));
+  assert.deepEqual(parseRoute("#/c/4/inventory/31"), client(4, "inventory"));
+});
+
+test("les premiers liens d'alerte des comptes ouvrent la page Identités", () => {
+  assert.deepEqual(parseRoute("#/c/4/inventory/identities/31"), client(4, "identities", null, 31));
+  assert.deepEqual(parseRoute("#/c/4/inventory/identities"), client(4, "identities"));
+});
+
+test("un lien de compte sans client s'ouvre dans le client courant", () => {
+  assert.deepEqual(resolveRoute(parseRoute("#/identities/9"), TECH), { action: "redirect", hash: "#/c/2/identities/9" });
+});
+
+test("les clés des fournisseurs de fuites sont une page de Root", () => {
+  assert.deepEqual(parseRoute("#/root/leak-sources"), root("leak-sources"));
+  assert.equal(routeHash({ root: true, page: "leak-sources" }), "#/root/leak-sources");
 });

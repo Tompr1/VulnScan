@@ -318,3 +318,45 @@ def test_une_base_deja_citee_n_apparait_pas_comme_n_a():
     exposures = {e.email: e for e in parse_results(fx.H8MAIL_RESULTS, "contoso.com")}
 
     assert exposures["a.durand@contoso.com"].title == "Snusbase"
+
+
+# ── HIBP account (Root check) ─────────────────────────────────────────────────
+
+from app.identity.leaks.hibp import hibp_account  # noqa: E402
+
+SUBSCRIBED = [{"DomainName": "Contoso.com", "PwnCount": 12, "PwnCountExcludingSpamLists": 10,
+               "PwnCountExcludingSpamListsAtLastSubscriptionRenewal": 10, "NextSubscriptionRenewal": "2027-01-01T00:00:00Z"},
+              {"DomainName": "fabrikam.fr", "PwnCount": None, "PwnCountExcludingSpamLists": None,
+               "PwnCountExcludingSpamListsAtLastSubscriptionRenewal": None, "NextSubscriptionRenewal": None}]
+PRO_STATUS = {"SubscriptionName": "Pro 1", "Description": "…", "SubscribedUntil": "2027-01-01T00:00:00",
+              "Rpm": 50, "DomainSearchMaxBreachedAccounts": 2147483647, "IncludesStealerLogs": True}
+
+
+def client_for(fake):
+    return HibpClient("k" * 32, httpx.Client(transport=httpx.MockTransport(fake)), sleep=lambda s: None)
+
+
+def test_le_compte_hibp_donne_son_offre_et_ses_domaines_verifies():
+    fake = fx.FakeHibp({"/subscription/status": fx.ok(PRO_STATUS), "/subscribedDomains": fx.ok(SUBSCRIBED)})
+
+    account = hibp_account(client_for(fake))
+
+    assert (account.subscription, account.includes_stealer_logs, account.max_breached_accounts) == ("Pro 1", True, 2147483647)
+    assert account.verified_domains == ("contoso.com", "fabrikam.fr")
+    assert account.subscribed_until == "2027-01-01T00:00:00"
+
+
+def test_un_compte_sans_domaine_verifie_n_en_donne_aucun():
+    fake = fx.FakeHibp({"/subscription/status": fx.ok({"SubscriptionName": "Core 1", "IncludesStealerLogs": "?"}),
+                        "/subscribedDomains": fx.ok([])})
+
+    account = hibp_account(client_for(fake))
+
+    assert (account.verified_domains, account.includes_stealer_logs, account.max_breached_accounts) == ((), None, None)
+
+
+@pytest.mark.parametrize("response", [httpx.Response(401, text="Access denied due to invalid hibp-api-key."),
+                                      httpx.Response(403, json={"message": "Your subscription does not include it"})])
+def test_une_cle_refusee_est_une_erreur_lisible(response):
+    with pytest.raises(LeakSourceError):
+        hibp_account(client_for(fx.FakeHibp({"/subscription/status": response})))

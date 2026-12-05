@@ -262,6 +262,66 @@ def test_une_cle_inconnue_est_refusee(root):
     assert root.put("/settings/leak-sources", json={"weleakinfo_priv": "x"}).status_code == 422
 
 
+def test_la_verification_dit_l_offre_hibp_et_quels_domaines_clients_sont_verifies(root, session_factory, connection, db):
+    from app.identity.leaks.hibp import HibpAccount
+
+    root.as_user(11)
+    root.put("/settings/leak-sources", json={"hibp_api_key": "k" * 32, "snusbase_token": "t"})
+    accounts(session_factory, connection[0], DirectoryAccount("u1", "j.martin@contoso.com", aliases=("jm@contoso.fr",)))
+    accounts(session_factory, connection[1], DirectoryAccount("u9", "x@fabrikam.com"), workspace_id=2)
+    db.get(models.InventoryConnection, connection[1]).check_leaks = True
+    db.commit()
+    asked = []
+
+    def account_of(key):
+        asked.append(key)
+        return HibpAccount("Pro 1", "2027-01-01T00:00:00", True, 2147483647, ("contoso.com",))
+
+    root.app.dependency_overrides[routes_leak_sources.get_leak_check] = lambda: (
+        lambda session, keys: routes_leak_sources.check_leak_sources(session, keys, account_of, installed=lambda: True))
+    checked = root.post("/settings/leak-sources/check").json()
+
+    assert asked == ["k" * 32], "the stored key, decrypted"
+    assert checked["hibp"]["ok"] is True and checked["hibp"]["account"]["subscription"] == "Pro 1"
+    assert checked["h8mail"] == {"installed": True, "providers": ["snusbase_token"]}
+    assert checked["domains"] == [
+        {"domain": "contoso.com", "clients": ["main"], "verified": True},
+        {"domain": "contoso.fr", "clients": ["main"], "verified": False},
+        {"domain": "fabrikam.com", "clients": ["other"], "verified": False},
+    ]
+    assert root.get("/settings/leak-sources").json()["monitored_connections"] == 2
+
+
+def test_une_cle_hibp_refusee_est_dite_sans_masquer_les_domaines(root, session_factory, connection, db):
+    root.as_user(11)
+    root.put("/settings/leak-sources", json={"hibp_api_key": "bad"})
+    accounts(session_factory, connection[0], DirectoryAccount("u1", "j.martin@contoso.com"))
+
+    def refused(key):
+        raise LeakSourceError("HIBP refused the API key (401)")
+
+    root.app.dependency_overrides[routes_leak_sources.get_leak_check] = lambda: (
+        lambda session, keys: routes_leak_sources.check_leak_sources(session, keys, refused, installed=lambda: False))
+    checked = root.post("/settings/leak-sources/check").json()
+
+    assert (checked["hibp"]["ok"], checked["hibp"]["message"]) == (False, "HIBP refused the API key (401)")
+    assert checked["domains"] == [{"domain": "contoso.com", "clients": ["main"], "verified": None}]
+
+
+def test_sans_cle_hibp_rien_n_est_demande_a_hibp(root):
+    root.as_user(11)
+
+    checked = root.post("/settings/leak-sources/check").json()
+
+    assert checked["hibp"] == {"configured": False, "ok": None, "message": None, "account": None}
+
+
+def test_l_admin_d_un_client_ne_lance_pas_la_verification(root):
+    root.as_user(12)
+
+    assert root.post("/settings/leak-sources/check").status_code == 403
+
+
 # ── Audit store ───────────────────────────────────────────────────────────────
 
 def test_l_audit_lit_les_fuites_seulement_si_la_connexion_les_surveille(session_factory, connection, db):
@@ -438,3 +498,36 @@ def test_l_option_fuites_se_regle_sur_la_connexion_et_sa_suppression_efface_les_
 def test_un_nom_de_cle_inconnu_n_est_pas_enregistre(db, workspace):
     with pytest.raises(ValueError, match="weleakinfo"):
         save_keys(db, {"weleakinfo_priv": "x"}, lambda value: value)
+
+
+# ── Identities page: list and dashboard ───────────────────────────────────────
+
+def test_la_liste_des_comptes_dit_qui_est_expose(leaky_tenant, api):
+    accounts = {a["user_principal_name"]: a for a in api.get("/inventory/identities").json()}
+
+    jmartin = accounts["j.martin@contoso.com"]
+    assert (jmartin["leak_count"], jmartin["password_leaked"], jmartin["infostealer"], jmartin["entra_leaked_credentials"]) == (
+        2, True, True, False)
+    admin = accounts["admin@contoso.onmicrosoft.com"]
+    assert (admin["leak_count"], admin["password_leaked"], admin["infostealer"]) == (1, False, False)
+
+
+def test_le_tableau_de_bord_de_l_annuaire_resume_mfa_expositions_et_admins(leaky_tenant, api):
+    summary = api.get("/inventory/identities/summary").json()
+
+    assert summary["accounts"]["total"] == 3
+    assert summary["exposure"]["accounts"] == 2 and summary["exposure"]["infostealer"] == 1
+    assert summary["exposure"]["addresses_without_account"] == 1
+    assert summary["admins"]["known"] is True and summary["admins"]["global"] == 1
+    assert summary["issues"]["critical"] >= 1
+    [connection] = summary["connections"]
+    assert (connection["name"], connection["leak_check_status"]) == ("Contoso", "ok")
+    assert connection["last_audit_at"] is not None
+
+
+def test_sans_surveillance_des_fuites_ni_la_liste_ni_le_tableau_de_bord_n_en_parlent(leaky_tenant, api, db, connection):
+    db.get(models.InventoryConnection, connection[0]).check_leaks = False
+    db.commit()
+
+    assert api.get("/inventory/identities/summary").json()["exposure"]["accounts"] == 0
+    assert all(a["leak_count"] == 0 for a in api.get("/inventory/identities").json())

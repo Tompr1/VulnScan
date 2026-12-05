@@ -8,6 +8,8 @@ Have I Been Pwned (API v3) as a leak source.
   had credentials captured by malware, for which websites. Pro subscription
   and above; skipped with a note when /subscription/status says the plan
   does not include them.
+- The account (GET /subscription/status, /subscribedDomains): the plan and
+  the domains verified in its dashboard, for the Root check.
 - The breach catalog (GET /breaches) gives each breach's date, what leaked
   and whether it is a stealer log. Spam lists and fabricated breaches are
   left out: an address in them leaked nothing of the account.
@@ -20,6 +22,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
@@ -56,6 +59,37 @@ class HibpBreach(BaseModel):
     @property
     def leaks_nothing_of_the_account(self) -> bool:
         return self.is_spam_list or self.is_fabricated
+
+
+@dataclass(frozen=True)
+class HibpAccount:
+    """What the API key's account gives: its plan and verified domains."""
+
+    subscription: str | None
+    subscribed_until: str | None
+    includes_stealer_logs: bool | None
+    max_breached_accounts: int | None  # the largest domain it can search
+    verified_domains: tuple[str, ...]
+
+
+def hibp_account(client: HibpClient) -> HibpAccount:
+    """Raises LeakSourceError when the key is refused or HIBP unreachable."""
+    try:
+        status = client.get("/subscription/status") or {}
+        domains = client.get("/subscribedDomains") or []
+    except HibpForbidden as exc:
+        raise LeakSourceError(f"HIBP refused the subscription details: {exc}") from exc
+    status = status if isinstance(status, dict) else {}
+    names = {str(row.get("DomainName") or "").strip().lower() for row in domains if isinstance(row, dict)}
+    largest = status.get("DomainSearchMaxBreachedAccounts")
+    stealer = status.get("IncludesStealerLogs")
+    return HibpAccount(
+        subscription=status.get("SubscriptionName") or None,
+        subscribed_until=status.get("SubscribedUntil") or None,
+        includes_stealer_logs=stealer if isinstance(stealer, bool) else None,
+        max_breached_accounts=largest if isinstance(largest, int) and not isinstance(largest, bool) else None,
+        verified_domains=tuple(sorted(name for name in names if name)),
+    )
 
 
 class HibpForbidden(Exception):

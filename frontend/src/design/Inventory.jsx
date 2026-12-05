@@ -18,7 +18,7 @@ export function Inventory({ deviceId, openDevice, closeDevice }) {
 const SYNC_STATUS = { ok: "done", error: "failed", queued: "queued" };
 const label = { fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" };
 
-function useDebounced(value, delay = 300) {
+export function useDebounced(value, delay = 300) {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
     const t = setTimeout(() => setDebounced(value), delay);
@@ -27,7 +27,7 @@ function useDebounced(value, delay = 300) {
   return debounced;
 }
 
-function ErrorLine({ error }) {
+export function ErrorLine({ error }) {
   if (!error) return null;
   return <div style={{color: "var(--err)", margin: "0 0 14px", fontSize: 13}}><Icons.AlertTriangle size={13}/> {error}</div>;
 }
@@ -280,14 +280,17 @@ function AuditInfo({ audit }) {
   );
 }
 
-function IssueList({ issues, audited }) {
+// Shared with the account page (Identities.jsx): its own rule labels and empty texts.
+export function IssueList({ issues, audited, label: labelOf = ruleLabel,
+                            empty = ["No issue on this device", "Supported OS, up-to-date versions and no known CVE at the last audit."],
+                            notAudited = "Run a sync to audit this device." }) {
   const [open, setOpen] = useState(null);
   if (issues.length === 0) {
     return (
       <div className="card">
         <Empty icon={audited ? Icons.Check : Icons.Clock}
-               title={audited ? "No issue on this device" : "No audit yet"}
-               body={audited ? "Supported OS, up-to-date versions and no known CVE at the last audit." : "Run a sync to audit this device."}/>
+               title={audited ? empty[0] : "No audit yet"}
+               body={audited ? empty[1] : notAudited}/>
       </div>
     );
   }
@@ -303,7 +306,7 @@ function IssueList({ issues, audited }) {
               <Sev s={issue.severity}/>
               {issue.is_kev && <span className="kev">KEV</span>}
               <span style={{flex: 1, color: "var(--text-0)", fontWeight: 500, fontSize: 13.5}}>{headline}</span>
-              <span className="tag">{ruleLabel(issue.rule)}</span>
+              <span className="tag">{labelOf(issue.rule)}</span>
               {expanded ? <Icons.ChevronDown size={14}/> : <Icons.ChevronRight size={14}/>}
             </div>
             {expanded && <IssueBody issue={issue}/>}
@@ -404,7 +407,7 @@ function DeviceProperties({ device: d }) {
   );
 }
 
-function ChangeList({ changes }) {
+export function ChangeList({ changes, describe = describeChange }) {
   if (changes.length === 0) {
     return <div className="card"><Empty icon={Icons.Clock} title="No change recorded" body="Changes appear from the second sync on."/></div>;
   }
@@ -416,7 +419,7 @@ function ChangeList({ changes }) {
           {changes.map((c, n) => (
             <tr key={`${c.detected_at}-${n}`}>
               <td className="muted mono" style={{fontSize: 12}}>{new Date(c.detected_at).toLocaleString()}</td>
-              <td style={{fontSize: 13}}>{describeChange(c)}</td>
+              <td style={{fontSize: 13}}>{describe(c)}</td>
             </tr>
           ))}
         </tbody>

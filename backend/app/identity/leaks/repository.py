@@ -26,20 +26,7 @@ class SqlLeakRepository:
     def monitored_domains(self, connection_id: int) -> list[str]:
         """The mail domains of the directory's member accounts."""
         with self._session_factory() as db:
-            rows = db.query(
-                models.DirectoryAccount.user_principal_name, models.DirectoryAccount.mail, models.DirectoryAccount.aliases_json
-            ).filter(
-                models.DirectoryAccount.connection_id == connection_id,
-                models.DirectoryAccount.removed_at.is_(None),
-                models.DirectoryAccount.account_type == AccountType.MEMBER.value,
-            )
-            domains = set()
-            for upn, mail, aliases in rows:
-                for address in (upn, mail, *json.loads(aliases or "[]")):
-                    domain = monitored_domain(address)
-                    if domain:
-                        domains.add(domain)
-            return sorted(domains)
+            return monitored_domains_of(db, connection_id)
 
     def save(self, connection_id: int, workspace_id: int, exposures: Sequence[LeakExposure], at: datetime) -> int:
         """Store the exposures; returns how many were not known before."""
@@ -67,6 +54,23 @@ class SqlLeakRepository:
                 models.LeakExposure.id
             )
             return [exposure_of(row) for row in rows]
+
+
+def monitored_domains_of(db: Session, connection_id: int) -> list[str]:
+    rows = db.query(
+        models.DirectoryAccount.user_principal_name, models.DirectoryAccount.mail, models.DirectoryAccount.aliases_json
+    ).filter(
+        models.DirectoryAccount.connection_id == connection_id,
+        models.DirectoryAccount.removed_at.is_(None),
+        models.DirectoryAccount.account_type == AccountType.MEMBER.value,
+    )
+    domains = set()
+    for upn, mail, aliases in rows:
+        for address in (upn, mail, *json.loads(aliases or "[]")):
+            domain = monitored_domain(address)
+            if domain:
+                domains.add(domain)
+    return sorted(domains)
 
 
 def _copy(exposure: LeakExposure, row: models.LeakExposure, at: datetime) -> None:

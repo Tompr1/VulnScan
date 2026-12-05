@@ -38,7 +38,17 @@ def list_accounts(
     return read_model.list_accounts(user["ws"], (q or "").strip() or None, account_type, enabled)
 
 
-# Before "/{account_id}": the path would otherwise be read as an account id.
+# Before "/{account_id}": these paths would otherwise be read as an account id.
+@router.get("/summary")
+def directory_summary(
+    user=Depends(require_role("admin", "analyst", "viewer")),
+    read_model: SqlDirectoryReadModel = Depends(get_directory_read_model),
+):
+    """The client's directory dashboard: MFA coverage, exposed accounts,
+    administrators, and the state of each tenant's checks."""
+    return read_model.summary(user["ws"])
+
+
 @router.get("/audit-policy")
 def get_audit_policy(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
     """Thresholds of the account audit, applied at the next inventory sync."""

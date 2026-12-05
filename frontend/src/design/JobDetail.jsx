@@ -23,6 +23,7 @@ function adaptFinding(f, target) {
     compliance: parseJsonArr(f.compliance_json),
     fingerprint: f.fingerprint,
     deviceId: f.device_id ?? null,
+    accountId: f.directory_account_id ?? null,
   };
 }
 function parseJsonArr(s) { try { return s ? JSON.parse(s) : []; } catch { return []; } }
@@ -621,7 +622,7 @@ function AIResultModal({ analysisId, close }) {
   );
 }
 
-export function FindingDrawer({ finding, close, openDevice }) {
+export function FindingDrawer({ finding, close, openDevice, openAccount }) {
   const [tab, setTab] = useState("overview");
   const [aiMatch, setAiMatch] = useState(null); // {entry, analysis} or null
   const [aiLoading, setAiLoading] = useState(false);
@@ -730,6 +731,9 @@ export function FindingDrawer({ finding, close, openDevice }) {
                   <dt>Host</dt><dd className="mono">{f.host}{f.port ? `:${f.port}` : ""}</dd>
                   {f.deviceId != null && openDevice && <><dt>Device</dt><dd>
                     <button className="btn btn-sm" onClick={() => openDevice(f.deviceId)}><Icons.Monitor size={12}/> Open device page</button>
+                  </dd></>}
+                  {f.accountId != null && openAccount && <><dt>Account</dt><dd>
+                    <button className="btn btn-sm" onClick={() => openAccount(f.accountId)}><Icons.User size={12}/> Open account page</button>
                   </dd></>}
                   <dt>Plugin</dt><dd className="mono">{f.plugin}</dd>
                   {f.cve && <><dt>CVE</dt><dd className="mono"><a style={{color: "var(--brand-text)"}}>{f.cve}</a></dd></>}

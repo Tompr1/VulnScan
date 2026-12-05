@@ -143,6 +143,7 @@ def test_la_fiche_d_un_compte_donne_ses_attributs_et_ses_appareils(session_facto
     detail = read.account_detail(1, read.list_accounts(1)[0]["id"])
 
     assert [d["name"] for d in detail["devices"]] == ["PC-COMPTA-04"]
+    assert detail["last_audit_at"] is None
     assert (detail["mail"], detail["aliases"], detail["auth_methods"], detail["mfa_registered"]) == (
         "j.martin@contoso.com", ["jm@contoso.com"], ["phone"], True)
     assert (detail["is_admin"], detail["roles"][0]["name"]) == (True, "Global Administrator")
@@ -326,8 +327,8 @@ def test_le_premier_audit_des_comptes_envoie_un_bilan_de_ce_qui_passe_le_seuil(a
     assert alert.subject == "v0cday: first account audit of intune:Tenant de test, 2 open issues on 1 account"
     jmartin = account_id(db, "u-jmartin")
     assert [(i.issue.rule, i.affected, i.link) for i in alert.items] == [
-        ("admin_without_mfa", "j.martin@contoso.com", f"https://vs.example/#/c/1/inventory/identities/{jmartin}"),
-        ("account_inactive", "j.martin@contoso.com", f"https://vs.example/#/c/1/inventory/identities/{jmartin}"),
+        ("admin_without_mfa", "j.martin@contoso.com", f"https://vs.example/#/c/1/identities/{jmartin}"),
+        ("account_inactive", "j.martin@contoso.com", f"https://vs.example/#/c/1/identities/{jmartin}"),
     ]
 
 
@@ -353,6 +354,7 @@ def test_la_liste_et_la_fiche_des_comptes_montrent_leurs_problemes(audited_tenan
     assert (accounts["u-guest"]["issue_count"], accounts["u-guest"]["highest_severity"]) == (0, None)
     assert [i["rule"] for i in detail["issues"]][0] == "admin_without_mfa"
     assert {i["job_id"] for i in detail["issues"]} == {100}
+    assert detail["last_audit_at"] is not None, "an account without issues can be told from one never audited"
 
 
 def test_un_audit_en_cours_ne_remplace_pas_les_problemes_du_dernier_audit_termine(audited_tenant, api, db):

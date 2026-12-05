@@ -237,8 +237,8 @@ class DeviceLinks:
         if not self._base:
             return None
         if account_id is None:  # a directory-wide issue: the account list
-            return f"{self._base}/#/c/{client_id}/inventory/identities"
-        return f"{self._base}/#/c/{client_id}/inventory/identities/{account_id}"
+            return f"{self._base}/#/c/{client_id}/identities"
+        return f"{self._base}/#/c/{client_id}/identities/{account_id}"
 
 
 class AlertHistory(Protocol):

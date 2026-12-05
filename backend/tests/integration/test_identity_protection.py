@@ -268,3 +268,18 @@ def test_la_connexion_montre_p2_et_sa_suppression_efface_les_detections(leaked_t
     assert (listed["entra_p2"], listed["protection_check_status"]) == (True, "ok")
     assert api.delete(f"/inventory/connections/{connection}").status_code == 200
     assert db.query(models.CredentialRiskDetection).count() == 0
+
+
+def test_la_liste_et_le_tableau_de_bord_comptent_les_detections_ouvertes_seulement(leaked_tenant, api, session_factory,
+                                                                                    connection):
+    def jmartin():
+        return next(a for a in api.get("/inventory/identities").json() if a["external_id"] == "u-jmartin")
+
+    assert jmartin()["entra_leaked_credentials"] is True
+    assert api.get("/inventory/identities/summary").json()["exposure"]["entra_detections"] == 1
+
+    monitor(session_factory, tenant(detections=[fx.risk_detection(state="dismissed")])).check(connection, 1)
+
+    assert jmartin()["entra_leaked_credentials"] is False
+    summary = api.get("/inventory/identities/summary").json()
+    assert summary["exposure"]["entra_detections"] == 0 and summary["connections"][0]["entra_p2"] is True
