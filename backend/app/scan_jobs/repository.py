@@ -240,6 +240,7 @@ def _finding_row(job: ScanJobSnapshot, finding: ProcessedFinding) -> models.Find
         compliance_json=json.dumps(finding.compliance) if finding.compliance else None,
         is_kev=finding.is_kev,
         device_id=finding.device_id,
+        directory_account_id=finding.directory_account_id,
     )
 
 

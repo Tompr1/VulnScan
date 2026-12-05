@@ -135,7 +135,7 @@ class SqlInventoryReadModel:
                     func.lower(models.InventoryDevice.serial_number).like(pattern),
                 ))
             rows = query.order_by(models.InventoryDevice.name).all()
-            issues = _issue_summaries(db, _latest_audit_jobs(db, {row.connection_id for row, _ in rows}).values())
+            issues = issue_summaries(db, latest_audit_jobs(db, {row.connection_id for row, _ in rows}).values())
             return [
                 {**_device_summary(row), "app_count": count or 0, **issues.get(row.id, _NO_ISSUES)}
                 for row, count in rows
@@ -161,13 +161,13 @@ class SqlInventoryReadModel:
                 .order_by(models.InventoryDeviceChange.detected_at.desc(), models.InventoryDeviceChange.id.desc())
                 .limit(_MAX_CHANGES_ON_DETAIL)
             )
-            audit = _latest_audit(db, row.connection_id)
+            audit = latest_audit(db, row.connection_id)
             return {
                 **_device_summary(row),
                 "first_seen_at": _iso(row.first_seen_at),
                 "removed_at": _iso(row.removed_at),
                 "last_audit": _audit_summary(audit),
-                "issues": _device_issues(db, row.id, audit.job_id) if audit else [],
+                "issues": issues_of(db, models.Finding.device_id, row.id, audit.job_id) if audit else [],
                 "apps": [{"name": a.name, "version": a.version, "publisher": a.publisher} for a in apps],
                 "changes": [
                     {"kind": c.kind, "subject": c.subject, "before": c.before, "after": c.after, "detected_at": _iso(c.detected_at)}
@@ -206,6 +206,15 @@ class SqlAlertHistory:
             )
             return dict(rows.all())
 
+    def account_names(self, account_ids: Collection[int]) -> dict[int, str]:
+        if not account_ids:
+            return {}
+        with self._session_factory() as db:
+            rows = db.query(models.DirectoryAccount.id, models.DirectoryAccount.user_principal_name).filter(
+                models.DirectoryAccount.id.in_(list(account_ids))
+            )
+            return dict(rows.all())
+
     def alert_settings(self, workspace_id: int) -> AlertSettings:
         with self._session_factory() as db:
             return AlertSettings.from_stored(get_workspace_setting(db, workspace_id, INVENTORY_ALERTS_KEY, {}))
@@ -222,7 +231,7 @@ def _completed_audits(db: Session):
     )
 
 
-def _latest_audit(db: Session, connection_id: int) -> models.InventoryAuditRun | None:
+def latest_audit(db: Session, connection_id: int) -> models.InventoryAuditRun | None:
     return (
         _completed_audits(db)
         .filter(models.InventoryAuditRun.connection_id == connection_id)
@@ -231,7 +240,7 @@ def _latest_audit(db: Session, connection_id: int) -> models.InventoryAuditRun |
     )
 
 
-def _latest_audit_jobs(db: Session, connection_ids: Collection[int]) -> dict[int, int]:
+def latest_audit_jobs(db: Session, connection_ids: Collection[int]) -> dict[int, int]:
     """{connection id: job id of its latest completed audit}."""
     if not connection_ids:
         return {}
@@ -248,31 +257,32 @@ def _latest_audit_jobs(db: Session, connection_ids: Collection[int]) -> dict[int
     return dict(rows.all())
 
 
-def _issue_summaries(db: Session, job_ids: Collection[int]) -> dict[int, dict[str, Any]]:
-    """{device id: issue count and highest severity} in the given audit jobs."""
+def issue_summaries(db: Session, job_ids: Collection[int], link: Any = models.Finding.device_id) -> dict[int, dict[str, Any]]:
+    """{device id: issue count and highest severity} in the given audit jobs
+    (or by account id, with ``link`` Finding.directory_account_id)."""
     counts: dict[int, list[str]] = defaultdict(list)
     if job_ids:
-        rows = db.query(models.Finding.device_id, models.Finding.severity).filter(
-            models.Finding.job_id.in_(list(job_ids)), models.Finding.device_id.isnot(None)
-        )
-        for device_id, severity in rows:
-            counts[device_id].append(severity)
+        rows = db.query(link, models.Finding.severity).filter(models.Finding.job_id.in_(list(job_ids)), link.isnot(None))
+        for linked_id, severity in rows:
+            counts[linked_id].append(severity)
     return {
-        device_id: {"issue_count": len(severities), "highest_severity": min(severities, key=_severity_rank)}
-        for device_id, severities in counts.items()
+        linked_id: {"issue_count": len(severities), "highest_severity": min(severities, key=_severity_rank)}
+        for linked_id, severities in counts.items()
     }
 
 
-def _device_issues(db: Session, device_id: int, job_id: int) -> list[dict[str, Any]]:
+def issues_of(db: Session, link: Any, linked_id: int, job_id: int) -> list[dict[str, Any]]:
+    """The findings of an audit job about one device (``link``
+    Finding.device_id) or one account (Finding.directory_account_id)."""
     rows = (
         db.query(models.Finding)
-        .filter(models.Finding.device_id == device_id, models.Finding.job_id == job_id)
+        .filter(link == linked_id, models.Finding.job_id == job_id)
         .order_by(models.Finding.risk_score.desc(), models.Finding.id)
     )
     return [
         {
             "id": f.id,
-            "rule": f.plugin_id.removeprefix("inventory."),
+            "rule": f.plugin_id.split(".", 1)[-1],
             "title": f.title,
             "severity": f.severity,
             "is_kev": bool(f.is_kev),

@@ -30,6 +30,8 @@ from app.api.routes_reports import router as reports_router
 from app.api.routes_events import router as events_router
 from app.api.routes_analytics import router as analytics_router
 from app.api.routes_inventory import router as inventory_router
+from app.api.routes_identities import router as identities_router
+from app.api.routes_leak_sources import router as leak_sources_router
 from app.api.routes_access import router as access_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
@@ -309,6 +311,45 @@ def _run_migrations(db: Session) -> None:
             ADD COLUMN IF NOT EXISTS update_detail TEXT,
             ADD COLUMN IF NOT EXISTS update_requested_at TIMESTAMPTZ,
             ADD COLUMN IF NOT EXISTS update_finished_at TIMESTAMPTZ;
+        """,
+        # Directory accounts of an Entra tenant (app.identity; the account
+        # tables themselves come from create_all).
+        """
+        ALTER TABLE inventory_connections
+            ADD COLUMN IF NOT EXISTS collect_identities BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS identity_sync_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS identity_sync_status VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS identity_sync_message TEXT;
+        """,
+        """
+        ALTER TABLE directory_accounts
+            ADD COLUMN IF NOT EXISTS sign_ins_known BOOLEAN NOT NULL DEFAULT TRUE;
+        """,
+        # Data leak monitoring of the directory's domains (app.identity.leaks;
+        # the leak_exposures table comes from create_all).
+        """
+        ALTER TABLE inventory_connections
+            ADD COLUMN IF NOT EXISTS check_leaks BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS leak_check_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS leak_check_status VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS leak_check_message TEXT;
+        """,
+        # Leaked credentials detected by Entra ID Protection (app.identity.protection;
+        # the credential_risk_detections table comes from create_all).
+        """
+        ALTER TABLE inventory_connections
+            ADD COLUMN IF NOT EXISTS entra_p2 BOOLEAN,
+            ADD COLUMN IF NOT EXISTS protection_check_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS protection_check_status VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS protection_check_message TEXT;
+        """,
+        # Directory account audit findings link to their account.
+        """
+        ALTER TABLE findings
+            ADD COLUMN IF NOT EXISTS directory_account_id INTEGER REFERENCES directory_accounts(id) ON DELETE SET NULL;
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_findings_directory_account_id ON findings (directory_account_id);
         """,
         # Discovered hosts go into a folder as targets, with an alias.
         """
@@ -1127,6 +1168,8 @@ app.include_router(assets_router)
 app.include_router(reports_router)
 app.include_router(events_router)
 app.include_router(analytics_router)
+app.include_router(identities_router)
+app.include_router(leak_sources_router)
 app.include_router(inventory_router)
 app.include_router(access_router)
 app.include_router(probes_router)

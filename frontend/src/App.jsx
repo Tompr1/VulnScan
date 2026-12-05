@@ -10,6 +10,8 @@ import { AttackGraph } from "./design/AttackGraph.jsx";
 import { Analytics } from "./design/Analytics.jsx";
 import { LoginPage } from "./design/Login.jsx";
 import { Inventory } from "./design/Inventory.jsx";
+import { Identities } from "./design/Identities.jsx";
+import { LeakSources } from "./design/LeakSources.jsx";
 import { ContextWindow } from "./design/ClientPicker.jsx";
 import { Access } from "./design/Access.jsx";
 import { RootOverview, RootPlatform } from "./design/Root.jsx";
@@ -227,6 +229,7 @@ function RootWorkspace({ user, route, navigate, onOpenSelector, onSignOut, versi
           {page === "probes"       && <Probes/>}
           {page === "datasets"     && <Datasets/>}
           {page === "threat-intel" && <ThreatIntel/>}
+          {page === "leak-sources" && <LeakSources/>}
           {page === "platform"     && <RootPlatform version={version}/>}
         </div>
       </div>
@@ -239,6 +242,7 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
   const clientId = user.workspace_id;
   const page = route.page;
   const openedDevice = route.deviceId;
+  const openedAccount = route.accountId;
   const [settingsTab, setSettingsTab] = useState(null);
   const [openedJob, setOpenedJob] = useState(null);
   const [openedAsset, setOpenedAsset] = useState(null);
@@ -284,6 +288,8 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
   const go = useCallback((target) => navigate(routeHash({ clientId, ...target })), [navigate, clientId]);
   const openDevice = useCallback((id) => go({ page: "inventory", deviceId: id }), [go]);
   const closeDevice = useCallback(() => go({ page: "inventory" }), [go]);
+  const openAccount = useCallback((id) => go({ page: "identities", accountId: id }), [go]);
+  const closeAccount = useCallback(() => go({ page: "identities" }), [go]);
   const openJob = useCallback(async (id) => {
     try {
       const r = await scanApi.getJob(id);
@@ -303,6 +309,7 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
     if (p === "dashboard")    return ["Dashboard"];
     if (p === "assets")       return openedAsset ? ["Assets", openedAsset.name] : ["Assets"];
     if (p === "inventory")    return openedDevice != null ? ["Devices", `#${openedDevice}`] : ["Devices"];
+    if (p === "identities")   return openedAccount != null ? ["Identities", `#${openedAccount}`] : ["Identities"];
     if (p === "jobs")         return openedJob ? ["Scans", `#${openedJob.id}`] : ["Scan jobs"];
     if (p === "profiles")     return ["Profiles"];
     if (p === "reports")      return ["Reports"];
@@ -327,6 +334,8 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
           {page === "jobs" && !openedJob && <Jobs openJob={setOpenedJob}/>}
           {page === "jobs" &&  openedJob && <JobDetail job={openedJob} back={() => setOpenedJob(null)} openDrawer={setDrawerFinding}/>}
           {page === "inventory"   && <Inventory deviceId={openedDevice} openDevice={openDevice} closeDevice={closeDevice}/>}
+          {page === "identities"  && <Identities accountId={openedAccount} openAccount={openAccount} closeAccount={closeAccount}
+                                                 openDevice={openDevice} openDevices={() => go({ page: "inventory" })}/>}
           {page === "profiles"    && <Profiles/>}
           {page === "reports"     && <Reports/>}
           {page === "credentials" && <Credentials/>}
@@ -337,7 +346,8 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
         </div>
       </div>
       {drawerFinding && <FindingDrawer finding={drawerFinding} close={() => setDrawerFinding(null)}
-                                       openDevice={(id) => { setDrawerFinding(null); openDevice(id); }}/>}
+                                       openDevice={(id) => { setDrawerFinding(null); openDevice(id); }}
+                                       openAccount={(id) => { setDrawerFinding(null); openAccount(id); }}/>}
     </div>
   );
 }

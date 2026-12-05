@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 NOTIFICATION_PREFERENCES_KEY = "notification_preferences"
 INVENTORY_ALERTS_KEY = "inventory_alerts"
+# Thresholds and emergency accounts of the directory account audit.
+IDENTITY_AUDIT_KEY = "identity_audit"
 AUTO_AI_ANALYSIS_KEY = "auto_ai_analysis"
 # Internal ranges and domains this client's internal scans may reach.
 SCAN_ALLOWLIST_KEY = "scan_allowlist"
@@ -34,6 +36,10 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, dict[str, bool]] = {
     "device_vulnerability":  {"email": True,  "slack": True,  "webhook": True},
     "device_os_issue":       {"email": True,  "slack": True,  "webhook": True},
     "device_software_issue": {"email": False, "slack": True,  "webhook": True},
+    # Directory account audits (MFA, admins, inactive accounts…), same policy
+    "directory_account_issue": {"email": True, "slack": True,  "webhook": True},
+    # Account addresses in data leaks, credentials stolen by infostealers
+    "account_leak":          {"email": True,  "slack": True,  "webhook": True},
     # A scan probe of the client went offline or came back (app/probes/watch.py)
     "probe_status":          {"email": True,  "slack": True,  "webhook": True},
 }

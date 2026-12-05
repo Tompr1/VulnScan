@@ -24,6 +24,13 @@ from app.cve.sql_catalog import SqlCveCatalog, SqlSyncStateStore
 from app.cve.enricher import CveSeverityEnricher
 from app.db import models
 from app.db.session import SessionLocal
+from app.identity.collector import DirectoryCollector
+from app.identity.leaks.monitor import LeakMonitor
+from app.identity.protection.monitor import IdentityProtectionMonitor
+from app.identity.audit.auditor import IdentityAuditor
+from app.identity.audit.rules import default_account_rules, default_directory_rules
+from app.identity.audit.service import IdentityAudit
+from app.identity.repository import SqlIdentityAuditStore
 from app.inventory.alerts import DeviceLinks, InventoryAlerter
 from app.inventory.audit.auditor import DeviceAuditor
 from app.inventory.audit.reference import load_reference_data
@@ -133,7 +140,11 @@ def build_scan_job_runner() -> ScanJobRunner:
     notifier = ScanNotifier(SqlIntegrationSource(SessionLocal))
     return ScanJobRunner(
         repository=repository,
-        executors=default_executors(build_scan_engine, lambda: InventoryCollector(SessionLocal), build_inventory_audit),
+        executors=default_executors(
+            build_scan_engine, lambda: InventoryCollector(SessionLocal), build_inventory_audit,
+            lambda: DirectoryCollector(SessionLocal), build_identity_audit, lambda: LeakMonitor(SessionLocal),
+            lambda: IdentityProtectionMonitor(SessionLocal),
+        ),
         processor_factory=partial(_build_finding_processor, repository, _open_cvss_enricher()),
         notifier=notifier,
         graph_factory=open_finding_graph,
@@ -151,6 +162,13 @@ def build_inventory_audit() -> InventoryAudit:
         SqlInventoryRepository(SessionLocal),
         DeviceAuditor(default_rules()),
         lambda: load_reference_data(SessionLocal),
+    )
+
+
+def build_identity_audit() -> IdentityAudit:
+    return IdentityAudit(
+        SqlIdentityAuditStore(SessionLocal),
+        IdentityAuditor(default_account_rules(), default_directory_rules()),
     )
 
 

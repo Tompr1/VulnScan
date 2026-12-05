@@ -7,7 +7,9 @@ Minimal Microsoft Graph client (application permissions, read-only).
 - Throttling: 429 / 503 / 504 are retried after ``Retry-After`` seconds
   (Intune throttles per tenant), with an exponential fallback.
 - Errors are turned into explicit exceptions whose message says what to fix
-  (wrong secret, missing admin consent…), since they are shown to the user.
+  (wrong secret, missing admin consent, missing licence…), since they are
+  shown to the user. Each call names the permission it needs, so a 403
+  names the right one.
 
 The HTTP layer is an injected ``httpx.Client``: tests plug a MockTransport.
 """
@@ -41,6 +43,14 @@ class GraphPermissionError(GraphError):
     """The application is authenticated but lacks a Graph permission."""
 
 
+class GraphLicenseError(GraphPermissionError):
+    """The data needs a Microsoft Entra ID P1 or P2 licence the tenant lacks."""
+
+
+# Graph's error code when a premium-only resource is read on a free tenant.
+_NO_PREMIUM_LICENCE = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
+
+
 @dataclass(frozen=True)
 class EntraAppCredentials:
     tenant_id: str
@@ -65,21 +75,26 @@ class GraphClient:
         self._token: str | None = None
         self._token_expires_at = 0.0
 
-    def get(self, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    def get(
+        self, path: str, params: Mapping[str, Any] | None = None, permission: str = REQUIRED_PERMISSION
+    ) -> dict[str, Any]:
+        """``permission`` is the one named to the user if Graph answers 403."""
         url = path if path.startswith("https://") else f"{GRAPH_URL}{path}"
-        return self._request(url, params)
+        return self._request(url, params, permission)
 
-    def get_all(self, path: str, params: Mapping[str, Any] | None = None) -> Iterator[dict[str, Any]]:
+    def get_all(
+        self, path: str, params: Mapping[str, Any] | None = None, permission: str = REQUIRED_PERMISSION
+    ) -> Iterator[dict[str, Any]]:
         """Every item of a collection, across pages."""
-        page = self.get(path, params)
+        page = self.get(path, params, permission)
         while True:
             yield from page.get("value") or []
             next_link = page.get("@odata.nextLink")
             if not next_link:
                 return
-            page = self.get(next_link)  # the link already carries the query
+            page = self.get(next_link, permission=permission)  # the link already carries the query
 
-    def _request(self, url: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
+    def _request(self, url: str, params: Mapping[str, Any] | None, permission: str) -> dict[str, Any]:
         token_refreshed = False
         for attempt in range(self._max_retries + 1):
             response = self._http.get(url, params=params, headers={"Authorization": f"Bearer {self._access_token()}"})
@@ -92,7 +107,7 @@ class GraphClient:
                     break
                 self._sleep(_retry_delay(response, attempt))
                 continue
-            return _json_or_raise(response)
+            return _json_or_raise(response, permission)
         raise GraphError(f"Microsoft Graph is still throttling after {self._max_retries} retries: {url}")
 
     def _access_token(self) -> str:
@@ -131,15 +146,20 @@ def _json_body(response: httpx.Response) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def _json_or_raise(response: httpx.Response) -> dict[str, Any]:
+def _json_or_raise(response: httpx.Response, permission: str) -> dict[str, Any]:
     if response.status_code == 200:
         return _json_body(response)
     error = _json_body(response).get("error") or {}
     detail = error.get("message") if isinstance(error, dict) else str(error)
+    code = error.get("code") if isinstance(error, dict) else None
+    if response.status_code == 403 and code == _NO_PREMIUM_LICENCE:
+        raise GraphLicenseError(
+            f"This data needs a Microsoft Entra ID P1 or P2 licence in the tenant. ({detail or code})"
+        )
     if response.status_code == 403:
         raise GraphPermissionError(
             f"Access denied by Microsoft Graph. Grant the application permission "
-            f"{REQUIRED_PERMISSION} and an admin consent in Entra ID. ({detail or 'Forbidden'})"
+            f"{permission} and an admin consent in Entra ID. ({detail or 'Forbidden'})"
         )
     raise GraphError(f"Microsoft Graph error {response.status_code}: {detail or response.reason_phrase}")
 

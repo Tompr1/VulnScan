@@ -432,6 +432,29 @@ export const inventoryApi = {
   saveAlertSettings: (body) => api("/inventory/alert-settings", { method: "PUT", body }),
 };
 
+// Directory accounts of the client's Entra tenants (app.identity).
+export const identitiesApi = {
+  list: ({ q, accountType, enabled } = {}) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (accountType) params.set("account_type", accountType);
+    if (enabled != null) params.set("enabled", String(enabled));
+    const query = params.toString();
+    return api(`/inventory/identities${query ? `?${query}` : ""}`);
+  },
+  summary:    ()     => api("/inventory/identities/summary"),
+  get:        (id)   => api(`/inventory/identities/${id}`),
+  getPolicy:  ()     => api("/inventory/identities/audit-policy"),
+  savePolicy: (body) => api("/inventory/identities/audit-policy", { method: "PUT", body }),
+};
+
+// Leak providers' keys (Root): write-only, shared by every client.
+export const leakSourcesApi = {
+  get:   ()     => api("/settings/leak-sources"),
+  save:  (body) => api("/settings/leak-sources", { method: "PUT", body }),
+  check: ()     => api("/settings/leak-sources/check", { method: "POST" }),
+};
+
 export const scanApi = {
   listJobs:   ()       => api("/scan/jobs"),
   getJob:     (id)     => api(`/scan/jobs/${id}`),

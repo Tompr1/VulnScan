@@ -12,6 +12,7 @@ const CLIENT_NAV = (counts) => [
   { section: "Scanning", items: [
     { id: "assets", label: "Assets", icon: Icons.Folder, count: counts.assets },
     { id: "inventory", label: "Devices", icon: Icons.Monitor },
+    { id: "identities", label: "Identities", icon: Icons.Users },
     { id: "jobs", label: "Scan Jobs", icon: Icons.Scan, count: counts.jobs },
     { id: "profiles", label: "Profiles", icon: Icons.Layers, count: counts.profiles },
     { id: "reports", label: "Reports", icon: Icons.FileText, count: counts.reports },
@@ -37,6 +38,7 @@ const ROOT_NAV = (counts) => [
   { section: "Shared databases", items: [
     { id: "datasets", label: "Reference data", icon: Icons.Database, count: counts.datasets },
     { id: "threat-intel", label: "Threat Intel", icon: Icons.Target, count: counts.threat_kev },
+    { id: "leak-sources", label: "Leak sources", icon: Icons.Key },
   ]},
   { section: "System", items: [
     { id: "platform", label: "Updates & system", icon: Icons.Server },

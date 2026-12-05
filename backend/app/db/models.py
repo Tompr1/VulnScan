@@ -280,6 +280,10 @@ class Finding(Base):
     device_id: Mapped[int | None] = mapped_column(
         ForeignKey("inventory_devices.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # Set on directory account audit findings: the account they are about.
+    directory_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("directory_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
 
 class FindingCve(Base):
@@ -478,6 +482,26 @@ class InventoryConnection(Base):
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # queued | ok | error
     last_sync_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Directory accounts of the same Entra tenant (app.identity): opt-in, as
+    # they are personal data and need more Graph permissions. Their outcome
+    # is kept apart: a directory failure does not fail the device sync.
+    collect_identities: Mapped[bool] = mapped_column(Boolean, default=False)
+    identity_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    identity_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | partial | error
+    identity_sync_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Data leak monitoring of the directory's mail domains (app.identity.leaks):
+    # opt-in too, it sends the client's domains to the leak providers.
+    check_leaks: Mapped[bool] = mapped_column(Boolean, default=False)
+    leak_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    leak_check_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | partial | error
+    leak_check_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Leaked credentials detected by Microsoft Entra ID Protection
+    # (app.identity.protection): read with the directory, when the tenant has
+    # Entra ID P2 (entra_p2: NULL until known). Nothing leaves the tenant.
+    entra_p2: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    protection_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    protection_check_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | no_p2 | error
+    protection_check_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class InventoryDevice(Base):
@@ -542,6 +566,106 @@ class InventoryAuditRun(Base):
     issues: Mapped[int] = mapped_column(Integer, default=0)
     # Lifecycle sources that could not be read, rule failures… empty when complete.
     warnings: Mapped[str] = mapped_column(Text, default="")
+
+
+# ── Directory accounts (identity providers: Entra ID, later Google / AD) ─────
+
+class DirectoryAccount(Base):
+    """A user account of a client's directory. Lists (aliases, MFA methods,
+    roles) are JSON; a NULL list means it could not be read, unlike []."""
+
+    __tablename__ = "directory_accounts"
+    __table_args__ = (UniqueConstraint("connection_id", "external_id", name="uq_directory_account_source_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("inventory_connections.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str] = mapped_column(String(128))
+    user_principal_name: Mapped[str] = mapped_column(String(255), index=True)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    mail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    aliases_json: Mapped[str] = mapped_column(Text, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    account_type: Mapped[str] = mapped_column(String(16), default="member")  # member | guest
+    department: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    job_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_in_directory_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_non_interactive_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_successful_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # False: the tenant did not give sign-ins (no licence), the dates are unknown.
+    sign_ins_known: Mapped[bool] = mapped_column(Boolean, default=True)
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    password_never_expires: Mapped[bool] = mapped_column(Boolean, default=False)
+    synced_from_on_premises: Mapped[bool] = mapped_column(Boolean, default=False)
+    auth_methods_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mfa_registered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    roles_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Set when the account disappears from the directory; history is kept.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LeakExposure(Base):
+    """An address of a client's mail domains found in leaked data by a leak
+    provider. Never removed when a later check does not return it: leaks do
+    not go away, and a provider failing silently must not "resolve" them.
+    No password is ever stored, only whether one was exposed."""
+
+    __tablename__ = "leak_exposures"
+    __table_args__ = (UniqueConstraint("connection_id", "source", "leak", "email", name="uq_leak_exposure"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("inventory_connections.id", ondelete="CASCADE"), index=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    source: Mapped[str] = mapped_column(String(32))  # hibp, snusbase, dehashed…
+    leak: Mapped[str] = mapped_column(String(255))  # the provider's id of the leak
+    title: Mapped[str] = mapped_column(String(512))
+    kind: Mapped[str] = mapped_column(String(16), default="breach")  # breach | stealer_log
+    leaked_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    data_classes_json: Mapped[str] = mapped_column(Text, default="[]")
+    password_exposed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # NULL: not said
+    websites_json: Mapped[str] = mapped_column(Text, default="[]")
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CredentialRiskDetection(Base):
+    """A leakedCredentials risk detection of Entra ID Protection: Microsoft
+    found the account's valid password in a leak. Its state follows Entra's
+    (at risk, remediated, dismissed…); kept when Entra stops returning it
+    (detections are retained 90 days there)."""
+
+    __tablename__ = "credential_risk_detections"
+    __table_args__ = (UniqueConstraint("connection_id", "detection_id", name="uq_credential_risk_detection"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("inventory_connections.id", ondelete="CASCADE"), index=True)
+    detection_id: Mapped[str] = mapped_column(String(128))
+    user_external_id: Mapped[str] = mapped_column(String(128), index=True)
+    user_principal_name: Mapped[str] = mapped_column(String(255))
+    risk_state: Mapped[str] = mapped_column(String(32))
+    risk_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    risk_detail: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class DirectoryAccountChange(Base):
+    """Journal of what changed on an account between two collections."""
+
+    __tablename__ = "directory_account_changes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("directory_accounts.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    subject: Mapped[str] = mapped_column(String(512))
+    before: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    after: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Probe(Base):

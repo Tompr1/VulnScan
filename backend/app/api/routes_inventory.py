@@ -19,6 +19,7 @@ from app.core.job_queue import QueueUnavailableError, ScanJobQueue, get_job_queu
 from app.core.workspace_settings import INVENTORY_ALERTS_KEY, get_workspace_setting, set_workspace_setting
 from app.db import models
 from app.db.session import SessionLocal
+from app.identity.collector import DirectorySourceFactory, entra_directory_source
 from app.inventory.alerts import AlertSettings
 from app.inventory.collector import SourceFactory, credentials_of, intune_source
 from app.inventory.domain import Platform
@@ -35,6 +36,10 @@ INTUNE = "intune"
 
 def get_inventory_source_factory() -> SourceFactory:
     return intune_source
+
+
+def get_directory_source_factory() -> DirectorySourceFactory:
+    return entra_directory_source
 
 
 def get_inventory_read_model() -> SqlInventoryReadModel:
@@ -67,6 +72,8 @@ def create_connection(
         client_id=str(body.client_id),
         client_secret_enc=encrypt_str(body.client_secret.get_secret_value()),
         sync_frequency=body.sync_frequency,
+        collect_identities=body.collect_identities,
+        check_leaks=body.check_leaks,
     )
     db.add(row)
     db.commit()
@@ -105,9 +112,23 @@ def delete_connection(connection_id: int, user=Depends(require_role("admin")), d
     db.query(models.InventoryDeviceChange).filter(models.InventoryDeviceChange.device_id.in_(devices)).delete(synchronize_session=False)
     db.query(models.InventoryDeviceApp).filter(models.InventoryDeviceApp.device_id.in_(devices)).delete(synchronize_session=False)
     removed = db.query(models.InventoryDevice).filter(models.InventoryDevice.connection_id == row.id).delete(synchronize_session=False)
+    accounts = db.query(models.DirectoryAccount.id).filter(models.DirectoryAccount.connection_id == row.id)
+    db.query(models.Finding).filter(models.Finding.directory_account_id.in_(accounts)).update(
+        {models.Finding.directory_account_id: None}, synchronize_session=False
+    )
+    db.query(models.DirectoryAccountChange).filter(models.DirectoryAccountChange.account_id.in_(accounts)).delete(
+        synchronize_session=False
+    )
+    db.query(models.LeakExposure).filter(models.LeakExposure.connection_id == row.id).delete(synchronize_session=False)
+    db.query(models.CredentialRiskDetection).filter(models.CredentialRiskDetection.connection_id == row.id).delete(
+        synchronize_session=False
+    )
+    removed_accounts = db.query(models.DirectoryAccount).filter(models.DirectoryAccount.connection_id == row.id).delete(
+        synchronize_session=False
+    )
     db.delete(row)
     db.commit()
-    return {"ok": True, "deleted_devices": removed}
+    return {"ok": True, "deleted_devices": removed, "deleted_accounts": removed_accounts}
 
 
 @router.post("/connections/{connection_id}/test")
@@ -116,14 +137,32 @@ def test_connection(
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
     source_factory: SourceFactory = Depends(get_inventory_source_factory),
+    directory_factory: DirectorySourceFactory = Depends(get_directory_source_factory),
 ):
-    """Checks the credentials and the Graph permission with one cheap call."""
+    """Checks the credentials and the Graph permission with one cheap call;
+    when directory accounts are collected, also lists which of their data
+    the application can read (each optional one names what to grant)."""
     row = _connection_or_404(db, user["ws"], connection_id)
+    credentials = credentials_of(row)
     try:
-        source_factory(credentials_of(row)).check_access()
+        source_factory(credentials).check_access()
     except GraphError as exc:
         raise HTTPException(400, str(exc))
-    return {"ok": True, "message": "Connected to Microsoft Intune"}
+    if not row.collect_identities:
+        return {"ok": True, "message": "Connected to Microsoft Intune"}
+    checks = directory_factory(credentials).check_access()
+    missing = [c for c in checks if not c.ok]
+    if any(c.required for c in missing):
+        message = "Connected to Microsoft Intune, but the directory accounts cannot be read"
+    elif missing:
+        message = f"Connected to Microsoft Intune and Entra ID; {len(missing)} optional data cannot be read"
+    else:
+        message = "Connected to Microsoft Intune and Entra ID"
+    return {
+        "ok": not any(c.required for c in missing),
+        "message": message,
+        "directory_checks": [{"name": c.name, "ok": c.ok, "required": c.required, "detail": c.detail} for c in checks],
+    }
 
 
 @router.post("/connections/{connection_id}/sync", status_code=202)
@@ -207,4 +246,16 @@ def _public(row: models.InventoryConnection) -> dict[str, Any]:
         "last_sync_at": row.last_sync_at.isoformat() if row.last_sync_at else None,
         "last_sync_status": row.last_sync_status,
         "last_sync_message": row.last_sync_message,
+        "collect_identities": bool(row.collect_identities),
+        "identity_sync_at": row.identity_sync_at.isoformat() if row.identity_sync_at else None,
+        "identity_sync_status": row.identity_sync_status,
+        "identity_sync_message": row.identity_sync_message,
+        "check_leaks": bool(row.check_leaks),
+        "leak_check_at": row.leak_check_at.isoformat() if row.leak_check_at else None,
+        "leak_check_status": row.leak_check_status,
+        "leak_check_message": row.leak_check_message,
+        "entra_p2": row.entra_p2,
+        "protection_check_at": row.protection_check_at.isoformat() if row.protection_check_at else None,
+        "protection_check_status": row.protection_check_status,
+        "protection_check_message": row.protection_check_message,
     }

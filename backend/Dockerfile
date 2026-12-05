@@ -122,6 +122,20 @@ RUN pip install \
     --retries 2 \
     --index-url "${PIP_INDEX_URL}" \
     -r requirements.txt
+
+# h8mail (data leak providers searched by domain, app/identity/leaks/h8mail.py)
+# goes in a directory of its own: its wheel also installs a top-level "tests"
+# package, and the unmaintained code is only ever loaded by the subprocess
+# that runs it (PYTHONPATH=/opt/h8mail), never imported by the application.
+# Its only dependency, requests, comes from requirements.txt.
+RUN pip install \
+    --no-cache-dir \
+    --timeout 30 \
+    --retries 2 \
+    --index-url "${PIP_INDEX_URL}" \
+    --no-deps \
+    --target /opt/h8mail \
+    h8mail==2.5.6
 # Copy application code
 COPY . .
 

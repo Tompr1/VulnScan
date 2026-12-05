@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from app.inventory.intune.graph_client import GraphAuthError, GraphError, GraphPermissionError
+from app.inventory.intune.graph_client import GraphAuthError, GraphError, GraphLicenseError, GraphPermissionError
 from tests.fakes import FakeClock
 from tests.unit.inventory.graph_fakes import TOKEN_PATH, FakeGraph, graph_page, token_response
 
@@ -98,6 +98,38 @@ def test_une_permission_manquante_indique_laquelle_accorder():
 
     with pytest.raises(GraphPermissionError, match="DeviceManagementManagedDevices.Read.All"):
         graph.client().get("/deviceManagement/managedDevices")
+
+
+def test_une_permission_manquante_nomme_celle_de_l_appel_et_non_celle_d_intune():
+    forbidden = httpx.Response(403, json={"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges"}})
+    graph = FakeGraph({("GET", "/v1.0/users"): forbidden})
+
+    with pytest.raises(GraphPermissionError, match="User.Read.All") as raised:
+        list(graph.client().get_all("/users", permission="User.Read.All"))
+
+    assert "DeviceManagement" not in str(raised.value)
+
+
+def test_une_page_suivante_refusee_nomme_aussi_la_permission_de_l_appel():
+    forbidden = httpx.Response(403, json={"error": {"code": "Forbidden", "message": "no"}})
+    graph = FakeGraph({
+        ("GET", "/v1.0/users"): graph_page([{"id": "u1"}], next_link="https://graph.microsoft.com/v1.0/users/page2"),
+        ("GET", "/v1.0/users/page2"): forbidden,
+    })
+
+    with pytest.raises(GraphPermissionError, match="User.Read.All"):
+        list(graph.client().get_all("/users", permission="User.Read.All"))
+
+
+def test_une_donnee_reservee_aux_licences_premium_est_signalee_comme_telle():
+    no_premium = httpx.Response(403, json={"error": {
+        "code": "Authentication_RequestFromNonPremiumTenantOrB2CTenant",
+        "message": "Neither tenant is B2C or tenant doesn't have premium license",
+    }})
+    graph = FakeGraph({("GET", "/v1.0/users"): no_premium})
+
+    with pytest.raises(GraphLicenseError, match="Entra ID P1"):
+        graph.client().get("/users", {"$select": "id,signInActivity"}, permission="AuditLog.Read.All")
 
 
 @pytest.mark.parametrize(

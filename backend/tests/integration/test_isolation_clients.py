@@ -27,9 +27,9 @@ from sqlalchemy import or_, select
 
 from app.api import (
     routes_access, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_credentials,
-    routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_integrations,
-    routes_inventory, routes_probe_agent, routes_probes, routes_reports, routes_scan, routes_settings,
-    routes_threat_intel, routes_web_auth,
+    routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_identities, routes_integrations,
+    routes_inventory, routes_leak_sources, routes_probe_agent, routes_probes, routes_reports, routes_scan,
+    routes_settings, routes_threat_intel, routes_web_auth,
 )
 from app.api.deps import get_db
 from app.api.validation import install_validation_error_handler
@@ -40,6 +40,7 @@ from app.core.job_queue import get_job_queue
 from app.db import models
 from app.db.session import Base
 from app.graph import neo4j_client
+from app.identity.repository import SqlDirectoryReadModel
 from app.inventory.repository import SqlInventoryReadModel
 from app.scanner.cancellation import NeverCancelled
 from tests.fakes import SpyJobQueue
@@ -54,7 +55,7 @@ ROUTERS = [
     routes_auth, routes_credentials, routes_datasets, routes_scan, routes_settings, routes_graph,
     routes_integrations, routes_ai, routes_api_scanner, routes_iac_scanner, routes_web_auth,
     routes_threat_intel, routes_assets, routes_reports, routes_events, routes_analytics, routes_inventory,
-    routes_access, routes_probes, routes_probe_agent,
+    routes_access, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources,
 ]
 
 
@@ -78,6 +79,7 @@ class Ids:
     connexion: int = 911
     appareil: int = 912
     sonde: int = 913
+    compte_annuaire: int = 916
     asset_client: int = 101
     job_client: int = 102
     fournisseur_ia_client: int = 103
@@ -104,6 +106,7 @@ VALEURS_DE_CHEMIN = {
     "tpl_id": V.modele_rapport,
     "connection_id": V.connexion,
     "device_id": V.appareil,
+    "account_id": V.compte_annuaire,
     "client_id": VOISIN,
     "target": CIBLE_DU_VOISIN,
     "group_id": V.groupe,
@@ -290,6 +293,9 @@ def donnees(db, workspace, tmp_path):
         models.InventoryDevice(id=V.appareil, workspace_id=VOISIN, connection_id=V.connexion, external_id="d-1",
                                name="PC-VOISIN", platform="windows", os_name="Windows"),
         models.InventoryAuditRun(connection_id=V.connexion, job_id=V.job, audited_at=maintenant, devices=1, issues=1),
+        models.DirectoryAccount(id=V.compte_annuaire, workspace_id=VOISIN, connection_id=V.connexion, external_id="u-1",
+                                user_principal_name="compta@voisin.example", display_name="Compta Voisin",
+                                aliases_json=json.dumps(["rh@voisin.example"])),
     ])
     db.flush()
     db.add_all([
@@ -302,6 +308,13 @@ def donnees(db, workspace, tmp_path):
                             hosts_json=json.dumps([{"ip": "10.10.0.5", "hostname": "nas.voisin.example"}])),
         models.InventoryDeviceChange(device_id=V.appareil, kind="app_added", subject="logiciel-voisin",
                                      detected_at=maintenant),
+        models.DirectoryAccountChange(account_id=V.compte_annuaire, kind="role_assigned", subject="role-voisin",
+                                      detected_at=maintenant),
+        models.LeakExposure(workspace_id=VOISIN, connection_id=V.connexion, email="compta@voisin.example",
+                            source="hibp", leak="fuite-voisin", title="Fuite voisin", password_exposed=True),
+        models.CredentialRiskDetection(workspace_id=VOISIN, connection_id=V.connexion, detection_id="det-voisin",
+                                       user_external_id="u-1", user_principal_name="compta@voisin.example",
+                                       risk_state="atRisk", detected_at=maintenant),
     ])
     db.commit()
 
@@ -345,6 +358,7 @@ def client(session_factory, donnees, temoins, session_de, monkeypatch):
         get_job_queue: lambda: temoins.queue,
         routes_scan.get_cancellation_signal: NeverCancelled,
         routes_inventory.get_inventory_read_model: lambda: SqlInventoryReadModel(session_factory),
+        routes_identities.get_directory_read_model: lambda: SqlDirectoryReadModel(session_factory),
         routes_inventory.get_inventory_source_factory: lambda: temoins.ouvrir_source,
     })
     return TestClient(app, raise_server_exceptions=False)

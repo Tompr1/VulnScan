@@ -10,12 +10,21 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.deps import get_db
-from app.api.routes_inventory import get_inventory_read_model, get_inventory_source_factory, router
+from app.api.routes_inventory import (
+    get_directory_source_factory,
+    get_inventory_read_model,
+    get_inventory_source_factory,
+    router,
+)
 from app.api.validation import install_validation_error_handler
 from app.core.auth import require_auth
 from app.core.crypto import decrypt_str
 from app.core.job_queue import get_job_queue
 from app.db import models
+from app.identity.domain import DirectoryAccount, DirectorySnapshot
+from app.identity.repository import SqlDirectoryRepository
+from app.identity.source import DirectoryCheck
+from app.identity.sync import DirectorySync
 from app.inventory.collector import InventoryCollector
 from app.inventory.domain import Device, InstalledApp, InventorySnapshot, Platform
 from app.inventory.intune.graph_client import GraphAuthError
@@ -50,9 +59,28 @@ class StubSource:
             raise self.error
 
 
+class StubDirectorySource:
+    name = "entra_id"
+
+    def __init__(self, checks=()):
+        self.checks = list(checks) or [DirectoryCheck("users", True, True, "Accounts (User.Read.All)")]
+
+    def __call__(self, credentials):
+        self.credentials = credentials
+        return self
+
+    def check_access(self):
+        return self.checks
+
+
 @pytest.fixture
 def queue():
     return SpyJobQueue()
+
+
+@pytest.fixture
+def directory():
+    return StubDirectorySource()
 
 
 @pytest.fixture
@@ -66,7 +94,7 @@ def claims(workspace, session_de):
 
 
 @pytest.fixture
-def client(session_factory, workspace, queue, source, claims):
+def client(session_factory, workspace, queue, source, directory, claims):
     app = FastAPI()
     install_validation_error_handler(app)
     app.include_router(router)
@@ -80,6 +108,7 @@ def client(session_factory, workspace, queue, source, claims):
         require_auth: lambda: claims,
         get_job_queue: lambda: queue,
         get_inventory_source_factory: lambda: source,
+        get_directory_source_factory: lambda: directory,
         get_inventory_read_model: lambda: SqlInventoryReadModel(session_factory),
     })
     return TestClient(app)
@@ -263,3 +292,56 @@ def test_la_planification_met_en_file_les_connexions_dues_une_seule_fois(client,
     assert (first, second) == (1, 0)
     job = db.query(models.ScanJob).one()
     assert json.loads(job.meta_json) == {"inventory_connection_id": daily["id"]}
+
+
+# ── Directory accounts of the same tenant ─────────────────────────────────────
+
+def test_la_collecte_des_comptes_est_desactivee_par_defaut_et_s_active_a_la_demande(client):
+    created = create(client)
+
+    updated = client.put(f"/inventory/connections/{created['id']}", json={"collect_identities": True}).json()
+
+    assert (created["collect_identities"], updated["collect_identities"]) == (False, True)
+    assert updated["identity_sync_status"] is None
+
+
+def test_sans_option_annuaire_le_test_ne_lit_pas_l_annuaire(client, directory):
+    created = create(client)
+
+    body = client.post(f"/inventory/connections/{created['id']}/test").json()
+
+    assert "directory_checks" not in body and not hasattr(directory, "credentials")
+
+
+def test_le_test_liste_les_donnees_d_annuaire_lisibles_et_ce_qu_il_manque(client, directory):
+    created = create(client, collect_identities=True)
+    directory.checks = [
+        DirectoryCheck("users", True, True, "Accounts (User.Read.All)"),
+        DirectoryCheck("roles", False, False, "Admin roles (Directory.Read.All): Access denied"),
+    ]
+
+    body = client.post(f"/inventory/connections/{created['id']}/test").json()
+
+    assert body["ok"] is True and "1 optional" in body["message"]
+    assert [(c["name"], c["ok"]) for c in body["directory_checks"]] == [("users", True), ("roles", False)]
+    assert directory.credentials.client_secret == "s3cr3t~value"
+
+
+def test_des_comptes_illisibles_rendent_le_test_en_echec(client, directory):
+    created = create(client, collect_identities=True)
+    directory.checks = [DirectoryCheck("users", False, True, "Accounts (User.Read.All): Access denied")]
+
+    body = client.post(f"/inventory/connections/{created['id']}/test").json()
+
+    assert body["ok"] is False and "cannot be read" in body["message"]
+
+
+def test_supprimer_la_connexion_supprime_les_comptes_de_l_annuaire(client, session_factory, db):
+    created = create(client, collect_identities=True)
+    snapshot = DirectorySnapshot.of("entra_id", [DirectoryAccount("u1", "j.martin@contoso.com")], datetime(2026, 12, 4, tzinfo=timezone.utc))
+    DirectorySync(SqlDirectoryRepository(session_factory)).apply(created["id"], 1, snapshot)
+
+    response = client.delete(f"/inventory/connections/{created['id']}")
+
+    assert response.json()["deleted_accounts"] == 1
+    assert (db.query(models.DirectoryAccount).count(), db.query(models.DirectoryAccountChange).count()) == (0, 0)

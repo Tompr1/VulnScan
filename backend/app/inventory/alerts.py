@@ -1,11 +1,11 @@
 """
-Inventory alerts — tell the workspace about NEW device issues only.
+Inventory alerts — tell the workspace about NEW device and account issues only.
 
 After each audit, the issues that pass the workspace threshold (high and
 critical by default, plus anything actively exploited) are compared with
 those of the previous completed audit of the same connection, by
 fingerprint. Only what is new is sent, in ONE message per audit grouping
-every device, each with a link to its device page:
+every device and directory account, each with a link to its page:
 - an issue that stays open is not repeated the next day;
 - an issue that worsens into the threshold, or whose product becomes
   actively exploited (its fingerprint changes, see VulnerableSoftwareRule),
@@ -21,15 +21,22 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.identity.audit.service import DIRECTORY
 from app.risk.severity import Severity
 
 logger = logging.getLogger(__name__)
 
 PLUGIN_PREFIX = "inventory."
+IDENTITY_PREFIX = "identity."  # directory account audit (app.identity.audit)
+NOTE_RULE = "audit_incomplete"  # says what an audit could not check: never alerted
 VULNERABILITY_EVENT = "device_vulnerability"
 OS_EVENT = "device_os_issue"
 SOFTWARE_EVENT = "device_software_issue"
 KEV_EVENT = "cisa_kev_match"  # shared with network scans
+ACCOUNT_EVENT = "directory_account_issue"
+LEAK_EVENT = "account_leak"  # data leaks and infostealers (app.identity.audit.leak_rules)
+LEAK_RULES = frozenset({"entra_leaked_credentials", "infostealer_credentials", "account_in_breach",
+                        "leaked_addresses_without_account"})
 _EVENT_BY_RULE = {
     "os_vulnerable": VULNERABILITY_EVENT,
     "app_vulnerable": VULNERABILITY_EVENT,
@@ -79,11 +86,12 @@ class KnownIssue:
     is_kev: bool = False
     device_id: int | None = None
     title: str = ""
+    account_id: int | None = None  # a directory account issue
 
     @classmethod
     def of(cls, finding: Any) -> KnownIssue:
         """From a saved finding (ProcessedFinding or row): needs fingerprint,
-        plugin_id, severity, is_kev, device_id and title."""
+        plugin_id, severity, is_kev, device_id, directory_account_id and title."""
         severity = finding.severity
         return cls(
             fingerprint=finding.fingerprint,
@@ -92,15 +100,30 @@ class KnownIssue:
             is_kev=bool(finding.is_kev),
             device_id=finding.device_id,
             title=finding.title,
+            account_id=getattr(finding, "directory_account_id", None),
         )
 
     @property
     def rule(self) -> str:
-        return self.plugin_id.removeprefix(PLUGIN_PREFIX)
+        return self.plugin_id.removeprefix(PLUGIN_PREFIX).removeprefix(IDENTITY_PREFIX)
+
+    @property
+    def is_account_issue(self) -> bool:
+        """About a directory account, or the directory as a whole (account_id None)."""
+        return self.plugin_id.startswith(IDENTITY_PREFIX)
+
+    @property
+    def is_note(self) -> bool:
+        """An "audit incomplete" note, not an issue of the fleet."""
+        return self.rule == NOTE_RULE
 
     @property
     def events(self) -> list[str]:
         """Notification preference events this issue belongs to."""
+        if self.is_account_issue:
+            if self.is_note:
+                return []
+            return [LEAK_EVENT] if self.rule in LEAK_RULES else [ACCOUNT_EVENT]
         event = _EVENT_BY_RULE.get(self.rule)
         if event is None:
             return []
@@ -110,13 +133,13 @@ class KnownIssue:
 @dataclass(frozen=True)
 class AlertItem:
     issue: KnownIssue
-    device_name: str
+    affected: str  # device name, account UPN, or "Directory"
     link: str | None = None
 
     @property
     def headline(self) -> str:
-        """The issue title without the " — <device>" suffix findings carry."""
-        suffix = f" — {self.device_name}"
+        """The issue title without the " — <device or account>" suffix findings carry."""
+        suffix = f" — {self.affected}"
         title = self.issue.title
         return title[: -len(suffix)] if title.endswith(suffix) else title
 
@@ -137,7 +160,11 @@ class InventoryAlert:
 
     @property
     def devices(self) -> int:
-        return len({item.issue.device_id for item in self.items})
+        return len({item.issue.device_id for item in self.items if item.issue.device_id is not None})
+
+    @property
+    def accounts(self) -> int:
+        return len({item.issue.account_id for item in self.items if item.issue.account_id is not None})
 
     def only(self, items: Sequence[AlertItem]) -> InventoryAlert:
         """The same alert restricted to some items (per channel preferences)."""
@@ -147,10 +174,15 @@ class InventoryAlert:
     @property
     def subject(self) -> str:
         count = len(self.items)
+        with_accounts = any(item.issue.is_account_issue for item in self.items)
+        with_devices = any(not item.issue.is_account_issue for item in self.items)
+        kind = "account " if with_accounts and not with_devices else "device " if with_devices and not with_accounts else ""
+        places = [f"{n} {_plural(n, word)}" for n, word in ((self.devices, "device"), (self.accounts, "account")) if n]
+        where = f" on {' and '.join(places)}" if places else ""
         if self.baseline:
-            text = f"v0cday: first device audit of {self.target}, {count} open {_plural(count, 'issue')} on {self.devices} {_plural(self.devices, 'device')}"
+            text = f"v0cday: first {kind}audit of {self.target}, {count} open {_plural(count, 'issue')}{where}"
         else:
-            text = f"v0cday: {count} new device {_plural(count, 'issue')} on {self.devices} {_plural(self.devices, 'device')}"
+            text = f"v0cday: {count} new {kind}{_plural(count, 'issue')}{where}"
         if self.exploited:
             text += f" ({self.exploited} actively exploited)"
         return text
@@ -175,13 +207,13 @@ class AlertPolicy:
 
         ``previous`` is None when the connection was never audited before.
         """
-        alertable = [issue for issue in current if issue.device_id is not None and self._settings.passes(issue)]
+        alertable = [issue for issue in current if not issue.is_note and self._settings.passes(issue)]
         alertable.sort(key=_urgency)
         if previous is None:
             return alertable, True, 0
         already_alerted = {issue.fingerprint for issue in previous if self._settings.passes(issue)}
         still_there = {issue.fingerprint for issue in current}
-        resolved = sum(1 for issue in previous if issue.device_id is not None and issue.fingerprint not in still_there)
+        resolved = sum(1 for issue in previous if not issue.is_note and issue.fingerprint not in still_there)
         return [issue for issue in alertable if issue.fingerprint not in already_alerted], False, resolved
 
 
@@ -201,6 +233,13 @@ class DeviceLinks:
     def devices(self, client_id: int) -> str | None:
         return f"{self._base}/#/c/{client_id}/inventory" if self._base else None
 
+    def account(self, client_id: int, account_id: int | None) -> str | None:
+        if not self._base:
+            return None
+        if account_id is None:  # a directory-wide issue: the account list
+            return f"{self._base}/#/c/{client_id}/identities"
+        return f"{self._base}/#/c/{client_id}/identities/{account_id}"
+
 
 class AlertHistory(Protocol):
     def previous_issues(self, job_id: int) -> list[KnownIssue] | None:
@@ -208,6 +247,9 @@ class AlertHistory(Protocol):
         connection — None when the connection was never audited before."""
 
     def device_names(self, device_ids: Collection[int]) -> dict[int, str]: ...
+
+    def account_names(self, account_ids: Collection[int]) -> dict[int, str]:
+        """{account id: user principal name}."""
 
     def alert_settings(self, workspace_id: int) -> AlertSettings: ...
 
@@ -232,21 +274,28 @@ class InventoryAlerter:
         if not selected:
             logger.info("Inventory job #%d: no new device issue to alert", job.id)
             return None
-        names = self.history.device_names({issue.device_id for issue in selected})
+        devices = self.history.device_names({i.device_id for i in selected if i.device_id is not None})
+        accounts = self.history.account_names({i.account_id for i in selected if i.account_id is not None})
         alert = InventoryAlert(
             job_id=job.id,
             target=job.target,
-            items=tuple(
-                AlertItem(issue, names.get(issue.device_id, f"device #{issue.device_id}"), self.links.device(job.workspace_id, issue.device_id))
-                for issue in selected
-            ),
+            items=tuple(self._item(issue, job.workspace_id, devices, accounts) for issue in selected),
             baseline=baseline,
             resolved=resolved,
-            open_issues=sum(1 for issue in current if issue.device_id is not None),
+            open_issues=sum(1 for issue in current if not issue.is_note),
             devices_url=self.links.devices(job.workspace_id),
         )
         self.sender.device_alert(job.workspace_id, alert)
         return alert
+
+    def _item(self, issue: KnownIssue, client_id: int, devices: dict[int, str], accounts: dict[int, str]) -> AlertItem:
+        if not issue.is_account_issue:
+            return AlertItem(issue, devices.get(issue.device_id, f"device #{issue.device_id}"),
+                             self.links.device(client_id, issue.device_id))
+        if issue.account_id is None:
+            return AlertItem(issue, DIRECTORY, self.links.account(client_id, None))
+        return AlertItem(issue, accounts.get(issue.account_id, f"account #{issue.account_id}"),
+                         self.links.account(client_id, issue.account_id))
 
 
 def _urgency(issue: KnownIssue) -> tuple:

@@ -122,8 +122,9 @@ def test_un_probleme_qui_reste_au_dessus_du_seuil_n_est_pas_repete():
     assert select([issue("a", severity="critical")], [issue("a", severity="high")])[0] == []
 
 
-def test_les_problemes_sans_appareil_ne_sont_jamais_alertes():
-    notice = issue("incomplete", rule="audit_incomplete", severity="critical", device_id=None)
+@pytest.mark.parametrize("plugin_id", ["inventory.audit_incomplete", "identity.audit_incomplete"])
+def test_les_notes_d_audit_incomplet_ne_sont_jamais_alertees(plugin_id):
+    notice = KnownIssue("incomplete", plugin_id, "critical", False, None, "Audit incomplete")
 
     assert select([notice], [])[0] == []
     assert select([], [notice])[2] == 0  # nor counted as resolved
@@ -196,6 +197,10 @@ class FakeHistory:
         self.asked_names = set(device_ids)
         return {7: "PC-COMPTA-04"}
 
+    def account_names(self, account_ids):
+        self.asked_accounts = set(account_ids)
+        return {31: "j.martin@contoso.com"}
+
     def alert_settings(self, workspace_id):
         return self.settings
 
@@ -212,7 +217,7 @@ def test_l_alerteur_envoie_une_seule_alerte_avec_les_nouveaux_problemes_et_leurs
 
     [(workspace, sent)] = sender.alerts
     assert workspace == 4 and sent is alert
-    assert [(i.issue.fingerprint, i.device_name, i.link) for i in sent.items] == [
+    assert [(i.issue.fingerprint, i.affected, i.link) for i in sent.items] == [
         ("new", "PC-COMPTA-04", "https://v0cday.example.com/#/c/4/inventory/devices/7"),
         ("new-2", "device #9", "https://v0cday.example.com/#/c/4/inventory/devices/9"),  # name unknown: still alerted
     ]
@@ -243,3 +248,95 @@ def test_le_seuil_du_workspace_est_applique():
     InventoryAlerter(history, sender).announce(Job(), [row("high"), row("crit", severity="critical")])
 
     assert [i.issue.fingerprint for i in sender.alerts[0][1].items] == ["crit"]
+
+
+# ── Directory accounts ────────────────────────────────────────────────────────
+
+def account_issue(fingerprint="acc", rule="admin_without_mfa", severity="critical", account_id=31, upn="j.martin@contoso.com"):
+    title = f"Administrator without MFA — {upn}" if account_id else "6 Global Administrators"
+    return KnownIssue(fingerprint, f"identity.{rule}", severity, False, None, title, account_id)
+
+
+@pytest.mark.parametrize(("rule", "events"), [("admin_without_mfa", ["directory_account_issue"]),
+                                             ("too_many_global_admins", ["directory_account_issue"]),
+                                             ("entra_leaked_credentials", ["account_leak"]),
+                                             ("infostealer_credentials", ["account_leak"]),
+                                             ("account_in_breach", ["account_leak"]),
+                                             ("leaked_addresses_without_account", ["account_leak"]),
+                                             ("audit_incomplete", [])])
+def test_un_probleme_de_compte_a_son_propre_evenement_de_notification(rule, events):
+    assert account_issue(rule=rule).events == events
+    assert account_issue(rule=rule).rule == rule
+
+
+def test_un_constat_de_compte_enregistre_garde_son_compte():
+    row = Row("fp", "identity.user_without_mfa", "high", False, None, "Account without MFA — a@x")
+    row.directory_account_id = 31
+
+    assert KnownIssue.of(row).account_id == 31
+
+
+def test_les_problemes_de_comptes_suivent_la_meme_politique_que_ceux_des_appareils():
+    previous = [account_issue("known")]
+    current = [account_issue("known"), account_issue("new", account_id=32), account_issue("low", severity="medium")]
+
+    selected, baseline, resolved = select(current, previous)
+
+    assert ([i.fingerprint for i in selected], baseline, resolved) == (["new"], False, 0)
+
+
+@pytest.mark.parametrize(
+    ("items", "subject"),
+    [
+        ([AlertItem(account_issue(), "j.martin@contoso.com")], "v0cday: 1 new account issue on 1 account"),
+        ([AlertItem(account_issue(rule="too_many_global_admins", account_id=None, severity="high"), "Directory")],
+         "v0cday: 1 new account issue"),
+        ([item("a"), AlertItem(account_issue(), "j.martin@contoso.com"), AlertItem(account_issue("b", account_id=32), "x@contoso.com")],
+         "v0cday: 3 new issues on 1 device and 2 accounts"),
+    ],
+)
+def test_l_objet_dit_s_il_s_agit_d_appareils_de_comptes_ou_des_deux(items, subject):
+    assert InventoryAlert(12, "intune:Tenant", tuple(items)).subject == subject
+
+
+def test_le_bilan_initial_avec_des_comptes_le_dit():
+    alert = InventoryAlert(12, "intune:Tenant", (item("a"), AlertItem(account_issue(), "j.martin@contoso.com")), baseline=True)
+
+    assert alert.subject == "v0cday: first audit of intune:Tenant, 2 open issues on 1 device and 1 account"
+
+
+def test_le_titre_d_une_alerte_de_compte_retire_l_upn():
+    assert AlertItem(account_issue(), "j.martin@contoso.com").headline == "Administrator without MFA"
+
+
+def test_les_liens_de_compte_menent_a_sa_fiche_ou_a_la_liste_des_comptes():
+    links = DeviceLinks("https://v0cday.example.com")
+
+    assert links.account(3, 31) == "https://v0cday.example.com/#/c/3/identities/31"
+    assert links.account(3, None) == "https://v0cday.example.com/#/c/3/identities"
+    assert DeviceLinks(None).account(3, 31) is None
+
+
+def account_row(fingerprint, account_id=31, plugin_id="identity.admin_without_mfa", severity="critical"):
+    row = Row(fingerprint, plugin_id, severity, False, None, "Administrator without MFA — j.martin@contoso.com")
+    row.directory_account_id = account_id
+    return row
+
+
+def test_l_alerteur_nomme_les_comptes_et_les_relie_a_leur_fiche():
+    history, sender = FakeHistory(previous=[]), SpyNotifier()
+    alerter = InventoryAlerter(history, sender, DeviceLinks("https://v0cday.example.com"))
+
+    alert = alerter.announce(Job(workspace_id=4), [
+        row("device"), account_row("account"), account_row("unknown", account_id=99),
+        account_row("tenant", account_id=None, plugin_id="identity.too_many_global_admins", severity="high"),
+        account_row("note", account_id=None, plugin_id="identity.audit_incomplete", severity="info"),
+    ])
+
+    assert [(i.issue.fingerprint, i.affected, i.link) for i in alert.items] == [
+        ("account", "j.martin@contoso.com", "https://v0cday.example.com/#/c/4/identities/31"),
+        ("unknown", "account #99", "https://v0cday.example.com/#/c/4/identities/99"),
+        ("tenant", "Directory", "https://v0cday.example.com/#/c/4/identities"),
+        ("device", "PC-COMPTA-04", "https://v0cday.example.com/#/c/4/inventory/devices/7"),
+    ]  # most severe first, then by title
+    assert (history.asked_names, history.asked_accounts, alert.open_issues) == ({7}, {31, 99}, 4), "a note is not an issue"

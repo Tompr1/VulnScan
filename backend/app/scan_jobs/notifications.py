@@ -1,7 +1,7 @@
 """
 Scan notifications — tells the workspace integrations (Slack, Teams, webhook,
 e-mail) that a scan completed or failed, and alerts on new device issues
-found by an inventory audit (app.inventory.alerts).
+and account issues found by an inventory audit (app.inventory.alerts).
 
 Each integration provider is a :class:`NotificationChannel`; supporting a new
 provider means adding a channel, not editing the dispatch code.
@@ -280,7 +280,9 @@ class WebhookChannel:
             "issues": [
                 {
                     "device_id": item.issue.device_id,
-                    "device": item.device_name,
+                    "device": None if item.issue.is_account_issue else item.affected,
+                    "account_id": item.issue.account_id,
+                    "affected": item.affected,
                     "rule": item.issue.rule,
                     "title": item.headline,
                     "severity": item.issue.severity,
@@ -445,19 +447,19 @@ def _slack_escape(text: str) -> str:
 
 
 def _slack_line(item: AlertItem) -> str:
-    device = _slack_escape(item.device_name)
-    device = f"<{item.link}|{device}>" if item.link else f"*{device}*"
-    return f"• *[{_severity_tag(item)}]* {device} — {_slack_escape(item.headline)}"
+    affected = _slack_escape(item.affected)
+    affected = f"<{item.link}|{affected}>" if item.link else f"*{affected}*"
+    return f"• *[{_severity_tag(item)}]* {affected} — {_slack_escape(item.headline)}"
 
 
 def _markdown_line(item: AlertItem) -> str:
-    device = item.device_name.replace("[", "(").replace("]", ")")
-    device = f"[{device}]({item.link})" if item.link else f"**{device}**"
-    return f"**[{_severity_tag(item)}]** {device} — {item.headline}"
+    affected = item.affected.replace("[", "(").replace("]", ")")
+    affected = f"[{affected}]({item.link})" if item.link else f"**{affected}**"
+    return f"**[{_severity_tag(item)}]** {affected} — {item.headline}"
 
 
 def _text_line(item: AlertItem) -> str:
-    line = f"- [{_severity_tag(item)}] {item.device_name}: {item.headline}"
+    line = f"- [{_severity_tag(item)}] {item.affected}: {item.headline}"
     return f"{line}\n  {item.link}" if item.link else line
 
 

@@ -18,7 +18,7 @@ export function Inventory({ deviceId, openDevice, closeDevice }) {
 const SYNC_STATUS = { ok: "done", error: "failed", queued: "queued" };
 const label = { fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" };
 
-function useDebounced(value, delay = 300) {
+export function useDebounced(value, delay = 300) {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
     const t = setTimeout(() => setDebounced(value), delay);
@@ -27,7 +27,7 @@ function useDebounced(value, delay = 300) {
   return debounced;
 }
 
-function ErrorLine({ error }) {
+export function ErrorLine({ error }) {
   if (!error) return null;
   return <div style={{color: "var(--err)", margin: "0 0 14px", fontSize: 13}}><Icons.AlertTriangle size={13}/> {error}</div>;
 }
@@ -280,14 +280,17 @@ function AuditInfo({ audit }) {
   );
 }
 
-function IssueList({ issues, audited }) {
+// Shared with the account page (Identities.jsx): its own rule labels and empty texts.
+export function IssueList({ issues, audited, label: labelOf = ruleLabel,
+                            empty = ["No issue on this device", "Supported OS, up-to-date versions and no known CVE at the last audit."],
+                            notAudited = "Run a sync to audit this device." }) {
   const [open, setOpen] = useState(null);
   if (issues.length === 0) {
     return (
       <div className="card">
         <Empty icon={audited ? Icons.Check : Icons.Clock}
-               title={audited ? "No issue on this device" : "No audit yet"}
-               body={audited ? "Supported OS, up-to-date versions and no known CVE at the last audit." : "Run a sync to audit this device."}/>
+               title={audited ? empty[0] : "No audit yet"}
+               body={audited ? empty[1] : notAudited}/>
       </div>
     );
   }
@@ -303,7 +306,7 @@ function IssueList({ issues, audited }) {
               <Sev s={issue.severity}/>
               {issue.is_kev && <span className="kev">KEV</span>}
               <span style={{flex: 1, color: "var(--text-0)", fontWeight: 500, fontSize: 13.5}}>{headline}</span>
-              <span className="tag">{ruleLabel(issue.rule)}</span>
+              <span className="tag">{labelOf(issue.rule)}</span>
               {expanded ? <Icons.ChevronDown size={14}/> : <Icons.ChevronRight size={14}/>}
             </div>
             {expanded && <IssueBody issue={issue}/>}
@@ -404,7 +407,7 @@ function DeviceProperties({ device: d }) {
   );
 }
 
-function ChangeList({ changes }) {
+export function ChangeList({ changes, describe = describeChange }) {
   if (changes.length === 0) {
     return <div className="card"><Empty icon={Icons.Clock} title="No change recorded" body="Changes appear from the second sync on."/></div>;
   }
@@ -416,7 +419,7 @@ function ChangeList({ changes }) {
           {changes.map((c, n) => (
             <tr key={`${c.detected_at}-${n}`}>
               <td className="muted mono" style={{fontSize: 12}}>{new Date(c.detected_at).toLocaleString()}</td>
-              <td style={{fontSize: 13}}>{describeChange(c)}</td>
+              <td style={{fontSize: 13}}>{describe(c)}</td>
             </tr>
           ))}
         </tbody>
@@ -427,7 +430,75 @@ function ChangeList({ changes }) {
 
 // ── Intune connections ───────────────────────────────────────────────────
 
-const EMPTY_CONNECTION = { name: "", tenant_id: "", client_id: "", client_secret: "", sync_frequency: "daily" };
+const EMPTY_CONNECTION = { name: "", tenant_id: "", client_id: "", client_secret: "", sync_frequency: "daily", collect_identities: false, check_leaks: false };
+// Outcome of the directory accounts collection (Entra ID users) and of the
+// data leak check of their mail domains.
+const IDENTITY_STATUS = {
+  ok: { text: "collected", color: "var(--ok)" },
+  partial: { text: "partly collected", color: "var(--warn)" },
+  error: { text: "failed", color: "var(--err)" },
+};
+const LEAK_STATUS = {
+  ok: { text: "checked", color: "var(--ok)" },
+  partial: { text: "partly checked", color: "var(--warn)" },
+  error: { text: "failed", color: "var(--err)" },
+};
+
+function ConnectionOption({ label, hint, checked, status, at, message, editable, disabled, onChange }) {
+  return (
+    <div style={{marginTop: 4, fontSize: 11, color: "var(--text-3)"}} title={message || hint}>
+      <label style={{display: "flex", alignItems: "center", gap: 6}}>
+        <input type="checkbox" checked={!!checked} disabled={!editable || disabled} onChange={e => onChange(e.target.checked)}/>
+        {label}
+      </label>
+      {checked && status && <div style={{color: status.color, paddingLeft: 19}}>{status.text}{at ? ` ${ageText(at)}` : ""}</div>}
+    </div>
+  );
+}
+
+function IdentityToggle({ connection: c, editable, disabled, onChange }) {
+  return <ConnectionOption label="Directory accounts" hint="Users, MFA methods, admin roles and last sign-ins of the Entra ID tenant, and the leaked credentials Entra ID Protection detected (Entra ID P2)"
+                           checked={c.collect_identities} status={IDENTITY_STATUS[c.identity_sync_status]} at={c.identity_sync_at}
+                           message={c.identity_sync_message} editable={editable} disabled={disabled} onChange={onChange}/>;
+}
+
+function LeakToggle({ connection: c, editable, disabled, onChange }) {
+  return <ConnectionOption label="Data leaks" hint="Search the mail domains of the directory in data leaks and infostealer logs (providers set in Root)"
+                           checked={c.check_leaks} status={LEAK_STATUS[c.leak_check_status]} at={c.leak_check_at}
+                           message={c.leak_check_message} editable={editable && c.collect_identities} disabled={disabled} onChange={onChange}/>;
+}
+
+// Leaked credentials detected by Entra ID Protection: read with the directory
+// when the tenant has Entra ID P2, nothing to switch on.
+const PROTECTION_STATUS = {
+  ok: { text: "Entra ID P2: leaked credentials checked", color: "var(--ok)" },
+  no_p2: { text: "No Entra ID P2: Microsoft's leaked credentials not available", color: "var(--text-3)" },
+  error: { text: "Entra ID Protection check failed", color: "var(--err)" },
+};
+
+function ProtectionStatus({ connection: c }) {
+  const status = c.collect_identities && PROTECTION_STATUS[c.protection_check_status];
+  if (!status) return null;
+  return (
+    <div style={{marginTop: 4, paddingLeft: 19, fontSize: 11, color: status.color}} title={c.protection_check_message || ""}>
+      {status.text}{c.protection_check_at && c.protection_check_status !== "error" ? ` ${ageText(c.protection_check_at)}` : ""}
+    </div>
+  );
+}
+
+function DirectoryChecks({ checks }) {
+  return (
+    <div style={{fontSize: 12, border: "1px solid var(--line)", borderRadius: 6, padding: "10px 12px", display: "flex", flexDirection: "column", gap: 4}}>
+      <div style={{fontWeight: 600, color: "var(--text-0)", marginBottom: 2}}>Entra ID directory — {checks.name}</div>
+      {checks.list.map(c => (
+        <div key={c.name} style={{display: "flex", gap: 6, alignItems: "baseline", color: c.ok ? "var(--text-2)" : c.required ? "var(--err)" : "var(--warn)"}}>
+          {c.ok ? <Icons.Check size={11}/> : <Icons.AlertTriangle size={11}/>}
+          <span>{c.detail}{!c.ok && !c.required ? " — optional, left unknown" : ""}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function ConnectionsModal({ close }) {
   const [connections, setConnections] = useState([]);
@@ -435,6 +506,7 @@ function ConnectionsModal({ close }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [checks, setChecks] = useState(null);
   const admin = isAdmin();
 
   const refresh = useCallback(async () => {
@@ -463,6 +535,15 @@ function ConnectionsModal({ close }) {
     if (await run("create", () => inventoryApi.createConnection(form), "Connection saved. Use Test, then Sync now.")) setForm(EMPTY_CONNECTION);
   };
   const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const test = (c) => run(`test-${c.id}`, () => inventoryApi.testConnection(c.id), r => {
+    setChecks(r.directory_checks ? { name: c.name, list: r.directory_checks } : null);
+    if (r.ok === false) { setError(r.message); return ""; }
+    return r.message;
+  });
+  const toggleIdentities = (c, on) => run(`ident-${c.id}`, () => inventoryApi.updateConnection(c.id, { collect_identities: on }),
+    on ? "Directory accounts will be collected at the next sync. Use Test to check the permissions." : "Directory accounts are no longer collected.");
+  const toggleLeaks = (c, on) => run(`leaks-${c.id}`, () => inventoryApi.updateConnection(c.id, { check_leaks: on }),
+    on ? "The mail domains of the directory will be checked for data leaks at the next sync." : "Data leaks are no longer checked.");
 
   return (
     <>
@@ -486,6 +567,9 @@ function ConnectionsModal({ close }) {
                     <td>
                       <div style={{color: "var(--text-0)", fontWeight: 500}}>{c.name}</div>
                       <div className="muted mono" style={{fontSize: 11}}>tenant {c.tenant_id}</div>
+                      <IdentityToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleIdentities(c, on)}/>
+                      <ProtectionStatus connection={c}/>
+                      <LeakToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleLeaks(c, on)}/>
                     </td>
                     <td>
                       {admin ? (
@@ -501,7 +585,7 @@ function ConnectionsModal({ close }) {
                     </td>
                     <td style={{textAlign: "right", whiteSpace: "nowrap"}}>
                       {admin && <button className="btn btn-sm" disabled={busy != null}
-                                        onClick={() => run(`test-${c.id}`, () => inventoryApi.testConnection(c.id), r => r.message)}>
+                                        onClick={() => test(c)}>
                         {busy === `test-${c.id}` ? <Icons.Refresh size={12} className="spin"/> : <Icons.Check size={12}/>} Test
                       </button>}{" "}
                       {canEdit() && <button className="btn btn-sm" disabled={busy != null}
@@ -509,8 +593,8 @@ function ConnectionsModal({ close }) {
                         <Icons.Refresh size={12}/> Sync now
                       </button>}{" "}
                       {admin && <button className="btn btn-sm btn-ghost" disabled={busy != null} title="Delete"
-                                        onClick={() => window.confirm(`Delete "${c.name}" and its device inventory? Past findings are kept.`) &&
-                                          run(`delete-${c.id}`, () => inventoryApi.deleteConnection(c.id), r => `Connection deleted (${r.deleted_devices} devices).`)}>
+                                        onClick={() => window.confirm(`Delete "${c.name}", its device inventory and its directory accounts? Past findings are kept.`) &&
+                                          run(`delete-${c.id}`, () => inventoryApi.deleteConnection(c.id), r => `Connection deleted (${r.deleted_devices} devices, ${r.deleted_accounts} accounts).`)}>
                         <Icons.Trash size={12}/>
                       </button>}
                     </td>
@@ -519,6 +603,7 @@ function ConnectionsModal({ close }) {
               </tbody>
             </table>
           )}
+          {checks && <DirectoryChecks checks={checks}/>}
 
           {admin ? (
             <form onSubmit={create} style={{display: "flex", flexDirection: "column", gap: 12, borderTop: connections.length ? "1px solid var(--line)" : "none", paddingTop: connections.length ? 16 : 0}}>
@@ -539,6 +624,24 @@ function ConnectionsModal({ close }) {
                 <div><label className="form-label">Client ID</label><input className="form-input mono" value={form.client_id} onChange={e => update("client_id", e.target.value.trim())} placeholder="00000000-0000-0000-0000-000000000000" required/></div>
               </div>
               <div><label className="form-label">Client secret</label><input className="form-input" type="password" autoComplete="new-password" value={form.client_secret} onChange={e => update("client_secret", e.target.value)} required minLength={8}/></div>
+              <label style={{display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.6}}>
+                <input type="checkbox" checked={form.collect_identities} onChange={e => update("collect_identities", e.target.checked)} style={{marginTop: 4}}/>
+                <span>
+                  Also collect the <strong>directory accounts</strong> of this tenant (users, MFA methods, admin roles, last sign-ins).
+                  Add the application permissions <span className="mono">User.Read.All</span> (required),
+                  <span className="mono"> AuditLog.Read.All</span>, <span className="mono">UserAuthenticationMethod.Read.All</span> and
+                  <span className="mono"> Directory.Read.All</span>. Last sign-ins and the MFA report need Microsoft Entra ID P1.
+                </span>
+              </label>
+              <label style={{display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: form.collect_identities ? "var(--text-2)" : "var(--text-3)", lineHeight: 1.6}}>
+                <input type="checkbox" checked={form.check_leaks && form.collect_identities} disabled={!form.collect_identities}
+                       onChange={e => update("check_leaks", e.target.checked)} style={{marginTop: 4}}/>
+                <span>
+                  Also check the <strong>mail domains</strong> of these accounts for <strong>data leaks</strong> and infostealer logs,
+                  with the providers set in Root (Have I Been Pwned, h8mail). The domains are sent to these providers;
+                  with HIBP, each domain must be verified in the HIBP dashboard.
+                </span>
+              </label>
               <div style={{display: "flex", justifyContent: "flex-end"}}>
                 <button type="submit" className="btn btn-primary" disabled={busy != null}>
                   {busy === "create" ? <><Icons.Refresh size={12} className="spin"/> Saving…</> : <><Icons.Plus size={12}/> Add connection</>}

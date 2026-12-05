@@ -12,9 +12,13 @@ substitutable (Liskov) without any patching.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import httpx
 
 from app.core.job_queue import QueueUnavailableError
 from app.cve.cpe import Cpe
@@ -470,3 +474,205 @@ class FakePlatform:
         self.lookups.append(set(products))
         wanted = set(products)  # canonical keys, as the platform's catalog stores them
         return [r for r in self.records if any(Cpe.parse(m["cpe23"]).product_key in wanted for m in r["matches"])]
+
+
+# ── The outside world, at the network level (acceptance tests) ────────────────
+#
+# Fakes of the cloud services a client tenant is read from, answering the HTTP
+# requests the production clients send (GraphClient, HibpClient): status
+# codes, error bodies and paging as the real services document them. Installed
+# under httpx's transport, so the code under test runs unchanged, with its
+# default factories, from the keys and secrets stored in the database.
+
+def _json(status: int, body: Any) -> httpx.Response:
+    return httpx.Response(status, json=body)
+
+
+def graph_error(status: int, code: str, message: str = "") -> httpx.Response:
+    return _json(status, {"error": {"code": code, "message": message or code}})
+
+
+GRAPH_DENIED = "Authorization_RequestDenied"
+GRAPH_NON_PREMIUM = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
+REGISTRATION_REPORT = "/reports/authenticationMethods/userRegistrationDetails"
+
+
+@dataclass
+class FakeMicrosoftTenant:
+    """One Entra ID tenant behind login.microsoftonline.com and
+    graph.microsoft.com: an app registration (client id + secret) and the
+    data Graph would return for it.
+
+    ``denied`` holds the Graph paths (without /v1.0, exactly, or a prefix
+    ending in "*") the application has no permission for: Graph answers 403
+    Authorization_RequestDenied. Without ``premium`` (Entra ID P1), the
+    sign-in activity and the registration report answer 403 with Graph's
+    "no premium licence" code. Collections are paged ``page_size`` items at
+    a time with @odata.nextLink, like Graph."""
+
+    tenant_id: str
+    client_id: str
+    client_secret: str
+    users: list[dict] = field(default_factory=list)
+    registrations: list[dict] = field(default_factory=list)
+    methods: dict[str, list[dict]] = field(default_factory=dict)
+    roles: list[dict] = field(default_factory=list)
+    role_members: dict[str, list[dict]] = field(default_factory=dict)
+    group_users: dict[str, list[dict]] = field(default_factory=dict)
+    devices: list[dict] = field(default_factory=list)
+    apps: list[dict] = field(default_factory=list)
+    app_devices: dict[str, list[str]] = field(default_factory=dict)
+    skus: list[dict] = field(default_factory=list)
+    risk_detections: list[dict] = field(default_factory=list)
+    denied: set[str] = field(default_factory=set)
+    premium: bool = True
+    page_size: int = 2
+    requests: list[httpx.Request] = field(default_factory=list)
+    hosts = ("login.microsoftonline.com", "graph.microsoft.com")
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.host == "login.microsoftonline.com":
+            return self._token(request)
+        if request.headers.get("authorization") != f"Bearer token-{self.tenant_id}":
+            return graph_error(401, "InvalidAuthenticationToken", "Access token is empty or invalid.")
+        path = request.url.path.removeprefix("/v1.0")
+        if self._matches(path, self.denied):
+            return graph_error(403, GRAPH_DENIED, "Insufficient privileges to complete the operation.")
+        if not self.premium and (path == REGISTRATION_REPORT or (
+                path == "/users" and "signInActivity" in request.url.params.get("$select", ""))):
+            return graph_error(403, GRAPH_NON_PREMIUM, "Neither tenant is B2C or tenant doesn't have premium license")
+        items = self._collection(path, request)
+        if items is None:
+            return graph_error(404, "Request_ResourceNotFound", f"Resource '{path}' does not exist.")
+        return self._page(request, items)
+
+    def _token(self, request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode())
+        if request.url.path != f"/{self.tenant_id}/oauth2/v2.0/token":
+            return _json(400, {"error": "invalid_request", "error_description": "AADSTS90002: Tenant not found."})
+        if form.get("client_id") != [self.client_id]:
+            return _json(400, {"error": "unauthorized_client", "error_description": "AADSTS700016: Application not found."})
+        if form.get("client_secret") != [self.client_secret]:
+            return _json(401, {"error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided."})
+        return _json(200, {"token_type": "Bearer", "expires_in": 3599, "access_token": f"token-{self.tenant_id}"})
+
+    @staticmethod
+    def _matches(path: str, patterns: set[str]) -> bool:
+        return any(path == p or (p.endswith("*") and path.startswith(p[:-1])) for p in patterns)
+
+    def _collection(self, path: str, request: httpx.Request) -> list[dict] | None:
+        parts = path.strip("/").split("/")
+        if path == "/users":
+            return self.users
+        if path == REGISTRATION_REPORT:
+            return self.registrations
+        if parts[:1] == ["users"] and parts[2:] == ["authentication", "methods"]:
+            return self.methods.get(parts[1], [])
+        if path == "/directoryRoles":
+            return self.roles
+        if parts[:1] == ["directoryRoles"] and parts[2:] == ["members"]:
+            return self.role_members.get(parts[1], [])
+        if parts[:1] == ["groups"] and parts[2:] == ["transitiveMembers", "microsoft.graph.user"]:
+            return self.group_users.get(parts[1], [])
+        if path == "/deviceManagement/managedDevices":
+            return self.devices
+        if path == "/deviceManagement/detectedApps":
+            return self.apps
+        if parts[:2] == ["deviceManagement", "detectedApps"] and parts[3:] == ["managedDevices"]:
+            return [{"id": d} for d in self.app_devices.get(parts[2], [])]
+        if path == "/subscribedSkus":
+            return self.skus
+        if path == "/identityProtection/riskDetections":
+            wanted = request.url.params.get("$filter", "")
+            prefix = "riskEventType eq '"
+            if wanted.startswith(prefix):
+                event = wanted[len(prefix):].rstrip("'")
+                return [d for d in self.risk_detections if d.get("riskEventType") == event]
+            return self.risk_detections
+        return None
+
+    def _page(self, request: httpx.Request, items: list[dict]) -> httpx.Response:
+        params = dict(request.url.params)
+        start = int(params.pop("$skiptoken", 0))
+        size = min(self.page_size, int(params.get("$top", self.page_size)))
+        body: dict[str, Any] = {"value": list(items[start:start + size])}
+        if start + size < len(items):
+            query = urlencode({**params, "$skiptoken": start + size})
+            body["@odata.nextLink"] = f"https://graph.microsoft.com{request.url.path}?{query}"
+        return _json(200, body)
+
+    def graph_paths(self) -> list[str]:
+        return [r.url.path.removeprefix("/v1.0") for r in self.requests if r.url.host == "graph.microsoft.com"]
+
+
+@dataclass
+class FakeHibp:
+    """haveibeenpwned.com/api/v3 for one API key: 401 for any other key, and
+    the domain searches refused (403) for a domain not verified on it."""
+
+    api_key: str
+    catalog: list[dict] = field(default_factory=list)
+    subscription: dict = field(default_factory=lambda: {"SubscriptionName": "Pro 1", "IncludesStealerLogs": True,
+                                                        "SubscribedUntil": "2027-06-01T00:00:00",
+                                                        "DomainSearchMaxBreachedAccounts": 1000})
+    breached_domains: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    stealer_logs: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    verified_domains: set[str] = field(default_factory=set)
+    requests: list[httpx.Request] = field(default_factory=list)
+    hosts = ("haveibeenpwned.com",)
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if not request.headers.get("user-agent"):
+            return _json(403, {"statusCode": 403, "message": "Requests must include a user agent."})
+        if request.headers.get("hibp-api-key") != self.api_key:
+            return _json(401, {"statusCode": 401, "message": "Access denied due to invalid hibp-api-key."})
+        path = request.url.path.removeprefix("/api/v3")
+        if path == "/breaches":
+            return _json(200, self.catalog)
+        if path == "/subscription/status":
+            return _json(200, self.subscription)
+        if path == "/subscribedDomains":
+            return _json(200, [{"DomainName": d, "PwnCount": None, "PwnCountExcludingSpamLists": None,
+                                "NextSubscriptionRenewal": None} for d in sorted(self.verified_domains)])
+        for prefix, answers in (("/breachedDomain/", self.breached_domains), ("/stealerLogsByEmailDomain/", self.stealer_logs)):
+            if path.startswith(prefix):
+                domain = path[len(prefix):]
+                if domain not in self.verified_domains:
+                    return _json(403, {"statusCode": 403, "message": "This domain has not been verified for this API key."})
+                if prefix.startswith("/stealer") and not self.subscription.get("IncludesStealerLogs"):
+                    return _json(403, {"statusCode": 403, "message": "Your subscription does not include stealer logs."})
+                found = answers.get(domain)
+                return _json(200, found) if found else httpx.Response(404)
+        return httpx.Response(404)
+
+    def paths(self) -> list[str]:
+        return [r.url.path.removeprefix("/api/v3") for r in self.requests]
+
+
+class FakeInternet:
+    """Routes each request to the fake owning its host; any other host is
+    unreachable, so a test never leaves the machine."""
+
+    def __init__(self, *services: Callable[[httpx.Request], httpx.Response]) -> None:
+        self._by_host = {host: service for service in services for host in service.hosts}
+        self.unreachable: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        service = self._by_host.get(request.url.host)
+        if service is None:
+            self.unreachable.append(str(request.url))
+            raise httpx.ConnectError(f"no route to {request.url.host} (FakeInternet)", request=request)
+        request.read()
+        return service(request)
+
+    def install(self, monkeypatch) -> "FakeInternet":
+        """Every httpx client of the process now talks to these fakes."""
+        internet = self
+
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            return internet(request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+        return self
