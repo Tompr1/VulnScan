@@ -357,9 +357,9 @@ def test_la_liste_et_la_fiche_des_comptes_montrent_leurs_problemes(audited_tenan
     assert detail["last_audit_at"] is not None, "an account without issues can be told from one never audited"
 
 
-def test_un_audit_en_cours_ne_remplace_pas_les_problemes_du_dernier_audit_termine(audited_tenant, api, db):
-    add_inventory_job(db, 1, job_id=101, status="running")
-    db.add(models.InventoryAuditRun(connection_id=1, job_id=101, audited_at=DAY2, devices=0, issues=0))
+def test_un_audit_en_cours_ne_remplace_pas_les_problemes_du_dernier_audit_termine(audited_tenant, api, db, connection):
+    add_inventory_job(db, connection[0], job_id=101, status="running")
+    db.add(models.InventoryAuditRun(connection_id=connection[0], job_id=101, audited_at=DAY2, devices=0, issues=0))
     db.commit()
 
     detail = api.get(f"/inventory/identities/{account_id(db, 'u-jmartin')}").json()

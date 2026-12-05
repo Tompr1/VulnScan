@@ -399,7 +399,7 @@ def leak_findings(db, job_id):
     return {(f.plugin_id, f.title): f for f in db.query(models.Finding).filter_by(job_id=job_id) if f.plugin_id in rules}
 
 
-def test_le_job_croise_les_fuites_du_domaine_avec_les_comptes_et_leurs_appareils(leaky_tenant, db):
+def test_le_job_croise_les_fuites_du_domaine_avec_les_comptes_et_leurs_appareils(leaky_tenant, db, connection):
     jmartin = db.query(models.DirectoryAccount).filter_by(external_id="u-jmartin").one()
     admin = db.query(models.DirectoryAccount).filter_by(external_id="u-admin").one()
     device = db.query(models.InventoryDevice).filter_by(name="PC-COMPTA-04").one()
@@ -414,7 +414,7 @@ def test_le_job_croise_les_fuites_du_domaine_avec_les_comptes_et_leurs_appareils
         "Address in a data breach (Newsletter) — admin@contoso.onmicrosoft.com": ("medium", admin.id, None),
         "1 leaked address matches no account": ("low", None, None),
     }
-    assert db.get(models.InventoryConnection, 1).leak_check_status == "ok"
+    assert db.get(models.InventoryConnection, connection[0]).leak_check_status == "ok"
 
 
 def test_les_fuites_critiques_sont_alertees_avec_leur_evenement(leaky_tenant):
