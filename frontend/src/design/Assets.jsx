@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Icons, Pip, Risk, Status } from "./icons.jsx";
 import { scanApi, assetsApi, reportsApi, apiScannerApi, credentialsApi, webAuthApi, canEdit } from "../api.js";
 import { assetCounts, isHost, scanKindBlocked, treeRows } from "./assetsModel.js";
+import { ContextChips, ContextModal, ContextSummary } from "./BusinessContext.jsx";
 
 export function Assets({ openAsset }) {
   const [view, setView] = useState("grid");
@@ -202,6 +203,7 @@ export function AssetDetail({ asset: initialAsset, back }) {
   const [showCreate, setShowCreate] = useState(false);
   const [scanTarget, setScanTarget] = useState(null); // target to scan from a row, if any
   const [renaming, setRenaming] = useState(null); // { target, name } while a target's alias is edited
+  const [contextOf, setContextOf] = useState(null); // { id, name } of the target whose business context is edited
   const [asset, setAsset] = useState(initialAsset);
   const [targets, setTargets] = useState([]);
   const [jobs, setJobs] = useState([]);
@@ -236,8 +238,18 @@ export function AssetDetail({ asset: initialAsset, back }) {
     } catch (e) { setError(e.message); }
   };
 
+  // A scanned target gets a row (its alias) the first time it is described.
+  const describeTarget = async (t) => {
+    try {
+      const id = t.id ?? (await assetsApi.renameTarget(asset.id, { target: t.target, name: t.name || "" })).id;
+      setContextOf({ id, name: t.name ? `${t.name} (${t.target})` : t.target });
+    } catch (e) { setError(e.message); }
+  };
+
   return (
     <>
+      {contextOf && <ContextModal kind="target" id={contextOf.id} title={contextOf.name} close={() => setContextOf(null)}
+                                  onSaved={() => { setContextOf(null); refresh(); }}/>}
       <div className="ph">
         <div>
           <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 6}}>
@@ -249,6 +261,7 @@ export function AssetDetail({ asset: initialAsset, back }) {
           <div className="sub">{asset.desc}</div>
         </div>
         <div className="actions">
+          <ContextSummary kind="asset" id={asset.id} title={asset.name} onChanged={refresh}/>
           {canEdit() && <button className="btn"><Icons.Edit size={14}/> Edit</button>}
           <button className="btn"><Icons.Download size={14}/> Export report</button>
           {canEdit() && <button className="btn btn-primary" onClick={() => setShowCreate(true)}><Icons.Plus size={14}/> Add target & scan</button>}
@@ -284,7 +297,7 @@ export function AssetDetail({ asset: initialAsset, back }) {
               </div>
             ) : (
               <table className="tbl">
-                <thead><tr><th>Target</th><th style={{width: 100}}>Findings</th><th style={{width: 100}}>Scans</th><th style={{width: 160}}>Last scan</th><th style={{width: 120}}></th></tr></thead>
+                <thead><tr><th>Target</th><th style={{width: 200}}>Business context</th><th style={{width: 100}}>Findings</th><th style={{width: 100}}>Scans</th><th style={{width: 160}}>Last scan</th><th style={{width: 120}}></th></tr></thead>
                 <tbody>
                   {targets.map(t => (
                     <tr key={t.target} className="clickable">
@@ -314,6 +327,17 @@ export function AssetDetail({ asset: initialAsset, back }) {
                             )}
                           </div>
                         )}
+                      </td>
+                      <td>
+                        <span style={{display: "inline-flex", gap: 6, alignItems: "center"}}>
+                          <ContextChips context={t.context} empty={<span className="muted" style={{fontSize: 12}}>—</span>}/>
+                          {canEdit() && (
+                            <button className="btn btn-ghost btn-icon btn-sm" title="Business context of this target"
+                                    onClick={e => { e.stopPropagation(); describeTarget(t); }}>
+                              <Icons.Target size={11}/>
+                            </button>
+                          )}
+                        </span>
                       </td>
                       <td className="num"><span style={{color: "var(--text-0)", fontWeight: 600}}>{t.findings}</span></td>
                       <td className="num">{t.scans}</td>

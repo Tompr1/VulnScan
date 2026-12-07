@@ -471,8 +471,25 @@ function PasswordModal({ user, close, onSaved }) {
 
 function ClientModal({ client, close, onSaved }) {
   const [name, setName] = useState(client?.name || "");
-  const { submit, submitting, error } = useSubmit(
-    () => client ? accessApi.updateClient(client.id, { name }) : accessApi.createClient({ name }), onSaved);
+  const [created, setCreated] = useState(null);
+  const { submit, submitting, error } = useSubmit(async () => {
+    if (client) return accessApi.updateClient(client.id, { name });
+    setCreated(await accessApi.createClient({ name }));
+  }, async () => { if (client) await onSaved(); });
+  if (created) {
+    // A new client starts with no business context: offer to describe it now.
+    const later = async () => { await onSaved(); };
+    const setUp = async () => { await onSaved(); window.location.hash = `#/c/${created.id}/business-context`; };
+    return (
+      <Modal title={`Client ${created.name} created`} icon={Icons.Check} close={later} submitLabel="Set up its business context"
+             onSubmit={e => { e.preventDefault(); setUp(); }}>
+        <div style={{fontSize: 13.5, color: "var(--text-1)", lineHeight: 1.6}}>
+          Does it keep a CMDB? Which services are vital, which ranges face the internet? A few questions so its findings
+          get the right priority (P1–P4). You can also do it later from the client's “Business context” page.
+        </div>
+      </Modal>
+    );
+  }
   return (
     <Modal title={client ? "Rename client" : "New client"} icon={Icons.Folder} close={close} onSubmit={submit}
            submitting={submitting} error={error} submitLabel={client ? "Rename" : "Create client"}>
@@ -494,6 +511,7 @@ const DATA_LABELS = {
   inventory_device_apps: "device apps", inventory_device_changes: "device changes",
   inventory_audit_runs: "inventory audits", access_grants: "access grants", client_group_members: "client group memberships",
   workspace_settings: "settings", audit_logs: "audit log entries",
+  business_contexts: "business context entries", network_zones: "network zones", cmdb_items: "CMDB items",
 };
 
 /** Deleting a client: shows everything that goes with it, then asks for its name. */

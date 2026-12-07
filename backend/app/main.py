@@ -33,6 +33,7 @@ from app.api.routes_inventory import router as inventory_router
 from app.api.routes_identities import router as identities_router
 from app.api.routes_leak_sources import router as leak_sources_router
 from app.api.routes_access import router as access_router
+from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
 from app.api.validation import install_validation_error_handler
@@ -356,6 +357,42 @@ def _run_migrations(db: Session) -> None:
         ALTER TABLE asset_targets
             ADD COLUMN IF NOT EXISTS name VARCHAR(255),
             ADD COLUMN IF NOT EXISTS credential_id INTEGER REFERENCES credentials(id) ON DELETE SET NULL;
+        """,
+        # Business priority P1-P4 (app.business_context; the
+        # business_contexts table comes from create_all).
+        """
+        ALTER TABLE findings ADD COLUMN IF NOT EXISTS priority VARCHAR(2);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_findings_priority ON findings (priority);
+        """,
+        # Network zones carry a business context too (network_zones: create_all).
+        """
+        ALTER TABLE business_contexts
+            ADD COLUMN IF NOT EXISTS network_zone_id INTEGER REFERENCES network_zones(id) ON DELETE CASCADE;
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_business_context_zone_source
+            ON business_contexts (network_zone_id, source);
+        """,
+        f"""
+        ALTER TABLE business_contexts DROP CONSTRAINT IF EXISTS ck_business_context_one_subject,
+            ADD CONSTRAINT ck_business_context_one_subject CHECK ({models.ONE_SUBJECT_CHECK});
+        """,
+        # Suggestions a person turned down (app.business_context.inference).
+        """
+        ALTER TABLE business_contexts DROP CONSTRAINT IF EXISTS ck_business_context_status,
+            ADD CONSTRAINT ck_business_context_status CHECK (status IN ('validated', 'suggested', 'rejected'));
+        """,
+        # Findings saved before priorities existed: no business context was
+        # known then, and without one the priority is the severity. New
+        # findings always get theirs when saved, so this only ever touches
+        # the old ones and is harmless at every boot.
+        """
+        UPDATE findings SET priority = CASE severity
+            WHEN 'critical' THEN 'P1' WHEN 'high' THEN 'P2'
+            WHEN 'medium' THEN 'P3' WHEN 'low' THEN 'P4' END
+        WHERE priority IS NULL AND severity IN ('critical', 'high', 'medium', 'low');
         """,
         # Threat Intel "present on my fleet": link the findings saved before
         # finding_cves existed (create_all) to the CVEs their text names —
@@ -988,6 +1025,18 @@ def _schedule_loop():
             except Exception as e_inventory:
                 logger.warning("Scheduled inventory sync error: %s", e_inventory)
 
+            # ── CMDB tool sync (GLPI) ─────────────────────────────────────
+            # Same rhythm as the inventory: daily or weekly per client.
+            try:
+                from app.business_context.cmdb_connector import queue_due_syncs as queue_due_cmdb_syncs
+                from app.core.job_queue import get_job_queue
+
+                queued = queue_due_cmdb_syncs(SessionLocal, get_job_queue().enqueue_cmdb_sync, now_utc)
+                if queued:
+                    logger.info("Scheduled CMDB sync queued for %d client(s)", queued)
+            except Exception as e_cmdb:
+                logger.warning("Scheduled CMDB sync error: %s", e_cmdb)
+
             # ── Feature 3: Database Backup ────────────────────────────────
             # Run pg_dump every 1440 ticks (≈24 hours), keep last 7 backups.
             try:
@@ -1172,6 +1221,7 @@ app.include_router(identities_router)
 app.include_router(leak_sources_router)
 app.include_router(inventory_router)
 app.include_router(access_router)
+app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)
 

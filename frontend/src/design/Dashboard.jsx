@@ -2,6 +2,8 @@ import React, { useMemo, useState, useEffect } from "react";
 import { Icons, Sev, Pip, Risk, Status, Donut, Sparkline } from "./icons.jsx";
 import { scanApi, settingsApi, threatIntelApi } from "../api.js";
 import { LiveActivityFeed } from "./Login.jsx";
+import { SetupReminder } from "./BusinessContext.jsx";
+import { WorkloadCard } from "./Workload.jsx";
 
 function TiMiniTile({ label, value, accent, hint, onClick }) {
   return (
@@ -119,6 +121,8 @@ export function Dashboard({ openDrawer, setPage }) {
 
   return (
     <>
+      <SetupReminder open={() => setPage("business-context")}/>
+      <WorkloadCard open={() => setPage("workload")}/>
       <div className="ph">
         <div>
           <h1>Posture overview</h1>
@@ -320,7 +324,7 @@ export function Dashboard({ openDrawer, setPage }) {
                     id: f.id, title: f.title, severity: f.severity,
                     host: f._target, plugin: f.plugin_id,
                     risk: f.risk_score, cvss: f.cvss_base, confidence: f.confidence,
-                    sla: f.sla_days, kev: !!f.is_kev, deviceId: f.device_id ?? null,
+                    sla: f.sla_days, priority: f.priority ?? null, kev: !!f.is_kev, deviceId: f.device_id ?? null,
                     accountId: f.directory_account_id ?? null,
                     desc: f.description, remediation: f.remediation, evidence: f.evidence,
                   })}

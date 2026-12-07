@@ -519,6 +519,7 @@ def _as_json(job: models.ScanJob, findings: list[models.Finding], template: dict
                 "risk_score": f.risk_score,
                 "confidence": f.confidence,
                 "is_kev": f.is_kev,
+                "priority": f.priority,
                 "sla_days": f.sla_days,
                 "description": f.description,
                 "remediation": f.remediation,
@@ -540,7 +541,7 @@ def _as_csv(findings: list[models.Finding], ai_lookup: dict | None = None) -> st
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["id", "severity", "title", "target", "plugin_id", "cvss", "risk", "confidence",
-                "is_kev", "sla_days", "fingerprint", "ai_verdict", "ai_confidence", "ai_reasoning"])
+                "is_kev", "priority", "sla_days", "fingerprint", "ai_verdict", "ai_confidence", "ai_reasoning"])
     for f in findings:
         cvss_val = _cvss_or_baseline(f)
         ai_entry = _ai_match(ai_lookup or {}, f)
@@ -550,6 +551,7 @@ def _as_csv(findings: list[models.Finding], ai_lookup: dict | None = None) -> st
             f.risk_score if f.risk_score is not None else "",
             f.confidence if f.confidence is not None else "",
             "yes" if f.is_kev else "no",
+            f.priority or "",
             f.sla_days if f.sla_days is not None else "",
             f.fingerprint or "",
             (ai_entry.get("verdict") or "") if ai_entry else "",
@@ -585,6 +587,7 @@ def _as_sarif(job: models.ScanJob, findings: list[models.Finding]) -> str:
                 "risk_score": f.risk_score,
                 "confidence": f.confidence,
                 "is_kev": f.is_kev,
+                "priority": f.priority,
             },
             "locations": [{
                 "physicalLocation": {"artifactLocation": {"uri": f.target or job.target}},
@@ -1295,7 +1298,7 @@ def _as_xlsx(job: models.ScanJob, findings: list[models.Finding], ai_lookup: dic
     # All-findings sheet + per-severity sheets
     def _write_finding_sheet(sheet, rows: list[models.Finding]):
         headers = ["ID", "Severity", "Title", "Target", "Plugin", "Risk", "CVSS", "Confidence",
-                   "KEV", "SLA days", "Fingerprint", "AI Verdict", "AI Confidence", "AI Reasoning"]
+                   "KEV", "SLA days", "Fingerprint", "AI Verdict", "AI Confidence", "AI Reasoning", "Priority"]
         for col, h in enumerate(headers, start=1):
             c = sheet.cell(row=1, column=col, value=h)
             c.font = Font(bold=True, color="FFFFFF")
@@ -1321,7 +1324,8 @@ def _as_xlsx(job: models.ScanJob, findings: list[models.Finding], ai_lookup: dic
             sheet.cell(row=r, column=12, value=(ai_entry.get("verdict") or "") if ai_entry else "")
             sheet.cell(row=r, column=13, value=ai_entry.get("confidence") if ai_entry else None)
             sheet.cell(row=r, column=14, value=(ai_entry.get("reasoning") or "") if ai_entry else "")
-        widths = [8, 12, 60, 32, 28, 8, 8, 12, 6, 10, 32, 16, 14, 50]
+            sheet.cell(row=r, column=15, value=f.priority or "")
+        widths = [8, 12, 60, 32, 28, 8, 8, 12, 6, 10, 32, 16, 14, 50, 9]
         for i, w in enumerate(widths, start=1):
             col_letter = chr(64 + i) if i <= 26 else chr(64 + (i - 1) // 26) + chr(65 + (i - 1) % 26)
             sheet.column_dimensions[col_letter].width = w

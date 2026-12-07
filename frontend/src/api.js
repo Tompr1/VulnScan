@@ -1,3 +1,4 @@
+import { workloadQuery } from "./design/businessContextModel.js";
 // API client — wraps fetch with bearer-token auth + JSON handling.
 //
 // VITE_API_URL behavior:
@@ -283,6 +284,66 @@ export const assetsApi = {
   targets: (id)         => api(`/assets/${id}/targets`),
   renameTarget: (id, body) => api(`/assets/${id}/targets`, { method: "PATCH", body }),
 };
+
+// ── Business context & priorities ───────────────────────────────────
+// kind: asset | target | device | account
+export const businessContextApi = {
+  policy:          ()               => api("/business-context/policy"),
+  findingPriority: (id)             => api(`/business-context/findings/${id}`),
+  get:             (kind, id)       => api(`/business-context/${kind}/${id}`),
+  set:             (kind, id, body) => api(`/business-context/${kind}/${id}`, { method: "PUT", body }),
+  clear:           (kind, id)       => api(`/business-context/${kind}/${id}`, { method: "DELETE" }),
+  profile:         ()               => api("/business-context/profile"),
+  setProfile:      (body)           => api("/business-context/profile", { method: "PUT", body }),
+  overview:        ()               => api("/business-context/overview"),
+  createService:   (body)           => api("/business-context/services", { method: "POST", body }),
+  createZone:      (body)           => api("/business-context/zones", { method: "POST", body }),
+  updateZone:      (id, body)       => api(`/business-context/zones/${id}`, { method: "PATCH", body }),
+  deleteZone:      (id)             => api(`/business-context/zones/${id}`, { method: "DELETE" }),
+  suggestions:     ()               => api("/business-context/suggestions"),
+  refreshSuggestions: ()            => api("/business-context/suggestions/refresh", { method: "POST" }),
+  decide:          (decision, subjects) => api("/business-context/suggestions/decide", { method: "POST", body: { decision, subjects } }),
+  cmdb:            ()               => api("/business-context/cmdb"),
+  cmdbPreview:     (file, mapping, scale) => api("/business-context/cmdb/preview", { method: "POST", body: cmdbForm(file, mapping, scale) }),
+  cmdbImport:      (file, mapping, scale) => api("/business-context/cmdb/import", { method: "POST", body: cmdbForm(file, mapping, scale) }),
+  forgetCmdb:      ()               => api("/business-context/cmdb", { method: "DELETE" }),
+  cmdbAddTargets:  (item_ids, asset_id) => api("/business-context/cmdb/add-targets", { method: "POST", body: { item_ids, asset_id } }),
+  glpi:            ()               => api("/business-context/cmdb/glpi"),
+  testGlpi:        (body)           => api("/business-context/cmdb/glpi/test", { method: "POST", body }),
+  saveGlpi:        (body)           => api("/business-context/cmdb/glpi", { method: "PUT", body }),
+  syncGlpi:        ()               => api("/business-context/cmdb/glpi/sync", { method: "POST" }),
+  forgetGlpi:      ()               => api("/business-context/cmdb/glpi", { method: "DELETE" }),
+  workload:        (params = {})    => api(`/business-context/workload?${workloadQuery(params)}`),
+  serviceReport:   (service, fmt)   => downloadFile(`/business-context/services/report?${new URLSearchParams(
+                                         service == null ? { format: fmt } : { service, format: fmt })}`, `service.${fmt}`),
+  exportCmdb:      (fmt)            => downloadFile(`/business-context/cmdb/export?format=${fmt}`, `cmdb.${fmt}`),
+};
+
+/** Download a file the API makes (it needs the session's token). */
+async function downloadFile(path, fallbackName) {
+  const token = getToken();
+  const res = await fetch(`${API}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { const body = await res.json(); msg = typeof body.detail === "string" ? body.detail : msg; } catch {}
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const m = (res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = m ? m[1] : fallbackName;
+  document.body.appendChild(a); a.click();
+  a.remove(); URL.revokeObjectURL(url);
+}
+
+function cmdbForm(file, mapping, scale) {
+  const form = new FormData();
+  form.append("file", file);
+  if (mapping) form.append("mapping", JSON.stringify(mapping));
+  if (scale) form.append("scale", scale);
+  return form;
+}
 
 // ── Reports ──────────────────────────────────────────────────────────
 export const reportsApi = {

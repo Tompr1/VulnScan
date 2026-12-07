@@ -8,6 +8,7 @@ import { canOpenPage } from "./routes.js";
 const CLIENT_NAV = (counts) => [
   { section: "Overview", items: [
     { id: "dashboard", label: "Dashboard", icon: Icons.Dashboard },
+    { id: "workload", label: "To handle first", icon: Icons.AlertTriangle },
   ]},
   { section: "Scanning", items: [
     { id: "assets", label: "Assets", icon: Icons.Folder, count: counts.assets },
@@ -23,6 +24,7 @@ const CLIENT_NAV = (counts) => [
     { id: "analytics", label: "Analytics", icon: Icons.Activity },
   ]},
   { section: "Configuration", items: [
+    { id: "business-context", label: "Business context", icon: Icons.Target },
     { id: "credentials", label: "Credentials", icon: Icons.Key, count: counts.credentials },
     { id: "settings", label: "Settings", icon: Icons.Settings },
   ]},

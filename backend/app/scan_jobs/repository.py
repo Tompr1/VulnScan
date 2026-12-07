@@ -17,6 +17,8 @@ from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
+from app.business_context.index import ContextIndex
+from app.business_context.repository import BusinessContextRepository
 from app.core.workspace_settings import notification_preferences
 from app.cve.dataset_loader import load_json
 from app.cve.reference_datasets import enabled_dataset_paths
@@ -41,6 +43,7 @@ class ScanJobSnapshot:
     profile_id: int | None
     meta: dict[str, Any]
     created_at: datetime | None = None
+    asset_id: int | None = None
 
     @property
     def web_auth(self) -> dict[str, Any] | None:
@@ -107,6 +110,7 @@ class SqlScanJobRepository:
                 profile_id=row.profile_id,
                 meta=_json_object(row.meta_json),
                 created_at=_utc(row.created_at),
+                asset_id=row.asset_id,
             )
 
     def load_profile(self, workspace_id: int, profile_id: int | None) -> ScanProfile | None:
@@ -164,6 +168,11 @@ class SqlScanJobRepository:
             paths = enabled_dataset_paths(db, "compliance_map")
         # load_json logs unreadable files and returns an empty list for them.
         return [row for path in paths for row in load_json(path)]
+
+    def business_contexts(self, workspace_id: int) -> ContextIndex:
+        """The client's business context, to prioritise a job's findings."""
+        with self._session_factory() as db:
+            return BusinessContextRepository(db).load_index(workspace_id)
 
     def save_findings(self, job: ScanJobSnapshot, findings: list[ProcessedFinding]) -> None:
         with self._session_factory() as db:
@@ -239,6 +248,7 @@ def _finding_row(job: ScanJobSnapshot, finding: ProcessedFinding) -> models.Find
         sla_days=finding.sla_days,
         compliance_json=json.dumps(finding.compliance) if finding.compliance else None,
         is_kev=finding.is_kev,
+        priority=finding.priority.value if finding.priority else None,
         device_id=finding.device_id,
         directory_account_id=finding.directory_account_id,
     )

@@ -255,6 +255,7 @@ def _finding_dict(f: models.Finding) -> dict:
         "plugin_id": f.plugin_id,
         "target": f.target,
         "risk_score": f.risk_score,
+        "priority": f.priority,
         "status": f.status,
     }
 

@@ -26,7 +26,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import or_, select
 
 from app.api import (
-    routes_access, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_credentials,
+    routes_access, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_business_context,
+    routes_credentials,
     routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_identities, routes_integrations,
     routes_inventory, routes_leak_sources, routes_probe_agent, routes_probes, routes_reports, routes_scan,
     routes_settings, routes_threat_intel, routes_web_auth,
@@ -55,7 +56,7 @@ ROUTERS = [
     routes_auth, routes_credentials, routes_datasets, routes_scan, routes_settings, routes_graph,
     routes_integrations, routes_ai, routes_api_scanner, routes_iac_scanner, routes_web_auth,
     routes_threat_intel, routes_assets, routes_reports, routes_events, routes_analytics, routes_inventory,
-    routes_access, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources,
+    routes_access, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources, routes_business_context,
 ]
 
 
@@ -80,6 +81,8 @@ class Ids:
     appareil: int = 912
     sonde: int = 913
     compte_annuaire: int = 916
+    zone: int = 917
+    element_cmdb: int = 918
     asset_client: int = 101
     job_client: int = 102
     fournisseur_ia_client: int = 103
@@ -115,6 +118,10 @@ VALEURS_DE_CHEMIN = {
     "probe_id": V.sonde,
     "workspace_id": VOISIN,
     "discovery_id": V.decouverte,
+    "finding_id": V.finding,
+    "subject_kind": "asset",
+    "subject_id": V.asset,
+    "zone_id": V.zone,
 }
 
 # Paramètres de requête → objet du voisin visé.
@@ -139,6 +146,15 @@ CORPS = {
     ("PUT", "/probes/clients/{workspace_id}/execution"): {"scan_types": ["internal"]},
     ("POST", "/probes"): {"workspace_id": VOISIN, "name": "pirate"},
     ("POST", "/analytics/discover"): {"network_range": "10.0.0.0/30"},
+    ("PUT", "/business-context/{subject_kind}/{subject_id}"): {"criticality": 5, "owner": "pirate"},
+    ("PATCH", "/business-context/zones/{zone_id}"): {"name": "pirate", "cidr": "10.99.0.0/16"},
+    ("POST", "/business-context/zones"): {"name": "pirate", "cidr": "10.10.0.0/16", "criticality": 5},
+    ("POST", "/business-context/services"): {"name": "pirate", "criticality": 5},
+    ("PUT", "/business-context/profile"): {"has_cmdb": True, "cmdb_tool": "glpi"},
+    ("POST", "/business-context/cmdb/add-targets"): {"item_ids": [V.element_cmdb], "asset_id": V.asset},
+    ("POST", "/business-context/suggestions/decide"): {
+        "decision": "accept", "subjects": [{"kind": "device", "id": V.appareil}, {"kind": "account", "id": V.compte_annuaire}],
+    },
     # Sans corps, le test d'intégration relit la configuration enregistrée.
     ("POST", "/integrations/{provider}/test"): None,
 }
@@ -179,6 +195,14 @@ APPELS_CROISES = [
     ("GET", f"/reports/{V.job_client}/download", {"params": {"template_id": V.modele_rapport}}),
     ("GET", "/analytics/diff", {"params": {"job_a": V.job_client, "job_b": V.job}}),
     ("GET", "/analytics/compare", {"params": {"job_a": V.job_client, "job_b": V.job}}),
+    *[
+        (methode, f"/business-context/{genre}/{ident}", {"json": {"criticality": 5}} if methode == "PUT" else {})
+        for genre, ident in (("target", V.cible_asset), ("device", V.appareil), ("account", V.compte_annuaire),
+                             ("zone", V.zone))
+        for methode in ("GET", "PUT", "DELETE")
+    ],
+    ("POST", "/business-context/services", {"json": {"name": "pirate", "criticality": 5, "parent_id": V.asset}}),
+    ("POST", "/business-context/cmdb/add-targets", {"json": {"item_ids": [V.element_cmdb], "asset_id": V.asset_client}}),
 ]
 
 
@@ -280,6 +304,14 @@ def donnees(db, workspace, tmp_path):
         models.AuditLog(workspace_id=VOISIN, actor_email="admin@voisin.example", action="login voisin"),
         models.InventoryConnection(id=V.connexion, workspace_id=VOISIN, name="intune-voisin",
                                    tenant_id="t-voisin", client_id="c-voisin", client_secret_enc=encrypt_str("s-voisin")),
+        models.NetworkZone(id=V.zone, workspace_id=VOISIN, name="dmz-voisin", cidr="10.10.0.0/16"),
+        models.CmdbConnection(workspace_id=VOISIN, url="https://glpi.voisin.example/apirest.php",
+                              user_token_enc=encrypt_str("jeton-voisin"), mapping_json='{"name": "Nom voisin"}',
+                              last_sync_message="12 items read voisin"),
+        models.CmdbItem(id=V.element_cmdb, workspace_id=VOISIN, row_number=1, name="srv-voisin", addresses="10.0.0.1",
+                        criticality=5, owner="dsi@voisin.example", raw_json='{"Nom": "srv-voisin"}'),
+        models.WorkspaceSetting(workspace_id=VOISIN, key="business_profile",
+                                value_json=json.dumps({"onboarding": "done", "sector": "health", "note": "voisin"})),
         models.Probe(id=V.sonde, workspace_id=VOISIN, name="sonde-voisin", status="active",
                      secret_hash="0" * 64, hostname="probe.voisin.example"),
     ])
@@ -310,6 +342,12 @@ def donnees(db, workspace, tmp_path):
                                      detected_at=maintenant),
         models.DirectoryAccountChange(account_id=V.compte_annuaire, kind="role_assigned", subject="role-voisin",
                                       detected_at=maintenant),
+        models.BusinessContext(workspace_id=VOISIN, asset_id=V.asset, source="manual", criticality=5,
+                               business_service="erp-voisin", owner="dsi@voisin.example"),
+        models.BusinessContext(workspace_id=VOISIN, device_id=V.appareil, source="inferred", status="suggested",
+                               criticality=4, reason="suggestion-voisin"),
+        models.BusinessContext(workspace_id=VOISIN, network_zone_id=V.zone, source="manual", exposure="internet",
+                               business_service="dmz-voisin"),
         models.LeakExposure(workspace_id=VOISIN, connection_id=V.connexion, email="compta@voisin.example",
                             source="hibp", leak="fuite-voisin", title="Fuite voisin", password_exposed=True),
         models.CredentialRiskDetection(workspace_id=VOISIN, connection_id=V.connexion, detection_id="det-voisin",

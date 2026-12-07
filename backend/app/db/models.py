@@ -275,6 +275,10 @@ class Finding(Base):
 
     compliance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_kev: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Business priority P1 (first) … P4, from the severity and the business
+    # context of what the finding hits (app.business_context). None for
+    # informational findings. The risk score stays technical.
+    priority: Mapped[str | None] = mapped_column(String(2), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     # Set on inventory audit findings: the device page the alert links to.
     device_id: Mapped[int | None] = mapped_column(
@@ -716,3 +720,120 @@ class ProbeEvent(Base):
     job_id: Mapped[int | None] = mapped_column(ForeignKey("scan_jobs.id", ondelete="SET NULL"), nullable=True)
     detail: Mapped[str] = mapped_column(Text, default="")
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
+# Exactly one subject column of business_contexts is set (also used by the
+# startup migration that adds a subject kind).
+ONE_SUBJECT_CHECK = " + ".join(
+    f"CASE WHEN {column} IS NULL THEN 0 ELSE 1 END"
+    for column in ("asset_id", "asset_target_id", "device_id", "directory_account_id", "network_zone_id")
+).join(("(", ") = 1"))
+
+
+class NetworkZone(Base):
+    """A network range of a client (a DMZ, the production servers' VLAN…):
+    its business context applies to the scan targets whose address is in it."""
+
+    __tablename__ = "network_zones"
+    __table_args__ = (UniqueConstraint("workspace_id", "cidr", name="uq_network_zone_workspace_cidr"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    cidr: Mapped[str] = mapped_column(String(64))  # normalised: 10.1.0.0/16
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CmdbConnection(Base):
+    """The client's CMDB tool v0cday reads its items from (GLPI), at most one
+    per client. Tokens are stored encrypted (app.core.crypto) and never
+    returned by the API. The columns are kept by their label in the tool."""
+
+    __tablename__ = "cmdb_connections"
+    __table_args__ = (UniqueConstraint("workspace_id", name="uq_cmdb_connection_workspace"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="glpi")
+    url: Mapped[str] = mapped_column(String(512))
+    user_token_enc: Mapped[str] = mapped_column(Text)
+    app_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    itemtypes: Mapped[str] = mapped_column(String(255), default="Computer NetworkEquipment")  # space separated
+    mapping_json: Mapped[str] = mapped_column(Text, default="{}")  # field -> column label
+    scale: Mapped[str] = mapped_column(String(16), default="ascending")
+    sync_frequency: Mapped[str] = mapped_column(String(16), default="daily")  # manual | daily | weekly
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_sync_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # queued | ok | error
+    last_sync_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CmdbItem(Base):
+    """A configuration item of the client's last CMDB import: what it says
+    and the row it came from. Its business context goes to the scan targets
+    and devices it matches (app.business_context.cmdb_store)."""
+
+    __tablename__ = "cmdb_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    row_number: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    addresses: Mapped[str] = mapped_column(Text, default="")  # space separated
+    serial: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    criticality: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    environment: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    exposure: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    business_service: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    problems: Mapped[str] = mapped_column(Text, default="")  # one per line
+    raw_json: Mapped[str] = mapped_column(Text, default="{}")  # the row as exported
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class BusinessContext(Base):
+    """What one source (a person, the client's CMDB, an inference) says about
+    the business context of one subject: an asset or folder, a scan target,
+    an Intune device, a directory account or a network zone
+    (app.business_context). Exactly one subject column is set."""
+
+    __tablename__ = "business_contexts"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "source", name="uq_business_context_asset_source"),
+        UniqueConstraint("asset_target_id", "source", name="uq_business_context_target_source"),
+        UniqueConstraint("device_id", "source", name="uq_business_context_device_source"),
+        UniqueConstraint("directory_account_id", "source", name="uq_business_context_account_source"),
+        UniqueConstraint("network_zone_id", "source", name="uq_business_context_zone_source"),
+        CheckConstraint(ONE_SUBJECT_CHECK, name="ck_business_context_one_subject"),
+        CheckConstraint("criticality IS NULL OR criticality BETWEEN 1 AND 5", name="ck_business_context_criticality"),
+        CheckConstraint("source IN ('manual', 'cmdb', 'inferred')", name="ck_business_context_source"),
+        CheckConstraint("status IN ('validated', 'suggested', 'rejected')", name="ck_business_context_status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    asset_id: Mapped[int | None] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), nullable=True)
+    asset_target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("asset_targets.id", ondelete="CASCADE"), nullable=True
+    )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_devices.id", ondelete="CASCADE"), nullable=True
+    )
+    directory_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("directory_accounts.id", ondelete="CASCADE"), nullable=True
+    )
+    network_zone_id: Mapped[int | None] = mapped_column(
+        ForeignKey("network_zones.id", ondelete="CASCADE"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(String(16))      # manual | cmdb | inferred
+    status: Mapped[str] = mapped_column(String(16), default="validated")  # validated | suggested
+    criticality: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1 … 5
+    exposure: Mapped[str | None] = mapped_column(String(16), nullable=True)  # internet | internal | isolated
+    environment: Mapped[str | None] = mapped_column(String(16), nullable=True)  # production | staging | test
+    business_service: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Why an inference or a CMDB says so (shown next to a suggestion).
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

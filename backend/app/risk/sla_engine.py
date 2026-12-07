@@ -1,21 +1,14 @@
 """
-SLA engine — remediation deadlines and the guidance text shown with them.
+SLA engine — remediation guidance by severity.
 
-Thresholds follow common enterprise SLA policies. The scan engine used to keep
-its own copy of this policy with different deadlines (7/14/30/60 days); this
-module is now the only place where they are defined.
+The deadline of a finding follows its business priority, not its severity
+alone (app.business_context.priority), so the text saved with a finding
+names no number of days: the priority, and so the deadline, can change
+when the client's business context does.
 """
 from __future__ import annotations
 
 from app.risk.severity import Severity
-
-SLA_DAYS: dict[Severity, int] = {
-    Severity.CRITICAL: 2,
-    Severity.HIGH: 7,
-    Severity.MEDIUM: 30,
-    Severity.LOW: 90,
-    Severity.INFO: 365,
-}
 
 _GUIDANCE: dict[Severity, str] = {
     Severity.CRITICAL: (
@@ -37,17 +30,11 @@ _GUIDANCE: dict[Severity, str] = {
 }
 
 
-def assign_sla_days(severity: Severity | str) -> int:
-    """Number of days allowed to remediate a finding of the given severity."""
-    parsed = severity if isinstance(severity, Severity) else Severity.parse(severity)
-    return SLA_DAYS[parsed or Severity.INFO]
-
-
 def sla_policy_text(severity: Severity) -> str | None:
     """Remediation policy paragraph for a finding, None for informational ones."""
     if severity is Severity.INFO:
         return None
     return (
-        f"[SLA POLICY] This is a {severity.value.upper()} severity vulnerability "
-        f"with a {SLA_DAYS[severity]}-day remediation SLA. {_GUIDANCE[severity]}"
+        f"[SLA POLICY] This is a {severity.value.upper()} severity vulnerability. "
+        f"Its remediation deadline follows its business priority (P1-P4). {_GUIDANCE[severity]}"
     )

@@ -16,6 +16,8 @@ import { ContextWindow } from "./design/ClientPicker.jsx";
 import { Access } from "./design/Access.jsx";
 import { RootOverview, RootPlatform } from "./design/Root.jsx";
 import { Probes } from "./design/Probes.jsx";
+import { BusinessContextPage } from "./design/BusinessContext.jsx";
+import { WorkloadPage } from "./design/Workload.jsx";
 import { Icons } from "./design/icons.jsx";
 import { CLIENT_PAGES, DEFAULT_PAGE, isRootSession, parseRoute, resolveRoute, routeHash } from "./design/routes.js";
 import {
@@ -318,6 +320,8 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
     if (p === "attack-graph") return ["Attack Graph"];
     if (p === "analytics")    return ["Analytics"];
     if (p === "settings")     return ["Settings"];
+    if (p === "business-context") return ["Business context"];
+    if (p === "workload")     return ["To handle first"];
     return [];
   })(page);
 
@@ -343,6 +347,8 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
           {page === "attack-graph"&& <AttackGraph/>}
           {page === "analytics"  && <Analytics/>}
           {page === "settings"    && <Settings initialTab={settingsTab}/>}
+          {page === "business-context" && <BusinessContextPage/>}
+          {page === "workload"    && <WorkloadPage openDrawer={setDrawerFinding}/>}
         </div>
       </div>
       {drawerFinding && <FindingDrawer finding={drawerFinding} close={() => setDrawerFinding(null)}

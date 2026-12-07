@@ -1,7 +1,7 @@
 """
 Finding processing — turns raw plugin findings into scored findings ready to
 be persisted: confidence capping, CVSS enrichment, filtering, risk score,
-final severity, SLA and compliance mapping.
+final severity, business priority, SLA and compliance mapping.
 
 Pure domain logic: every external lookup is injected, so the whole pipeline
 is unit-testable without a database.
@@ -14,10 +14,12 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from app.business_context.domain import UNKNOWN, EffectiveContext
+from app.business_context.priority import Priority, decide
 from app.cve.ids import finding_cve_ids
-from app.risk.risk_engine import DEFAULT_CRITICALITY, RiskFactors, compute_risk
+from app.risk.risk_engine import RiskFactors, compute_risk
 from app.risk.severity import Severity
-from app.risk.sla_engine import assign_sla_days, sla_policy_text
+from app.risk.sla_engine import sla_policy_text
 from app.scan_jobs.filtering import FindingFilterPolicy
 from app.scan_jobs.validation import FindingValidation, ValidationState
 from app.scanner.plugins.base import Finding
@@ -33,6 +35,13 @@ class CvssEnricher(Protocol):
 
 
 ComplianceMapper = Callable[[str | None, str], list[str]]
+# Business context of what a finding hits, from its device and account ids
+# (None for a scan finding, which hits its job's target).
+ContextLookup = Callable[[int | None, int | None], EffectiveContext]
+
+
+def _unknown_context(device_id: int | None, account_id: int | None) -> EffectiveContext:
+    return UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -52,6 +61,7 @@ class ProcessedFinding:
     compliance: list[str]
     is_kev: bool
     cve: str | None
+    priority: Priority | None = None
     device_id: int | None = None
     directory_account_id: int | None = None
     # Every CVE the finding names (app.cve.ids): links it to Threat Intel.
@@ -74,12 +84,12 @@ class FindingProcessor:
         self,
         filter_policy: FindingFilterPolicy,
         compliance_mapper: ComplianceMapper,
-        criticality: int = DEFAULT_CRITICALITY,
+        context_for: ContextLookup = _unknown_context,
         cvss_enricher: CvssEnricher | None = None,
     ) -> None:
         self._filter = filter_policy
         self._map_compliance = compliance_mapper
-        self._criticality = criticality
+        self._context_for = context_for
         self._enricher = cvss_enricher
 
     @property
@@ -131,12 +141,12 @@ class FindingProcessor:
                 cvss=cvss,
                 kev=finding.is_kev,
                 exploit_known=finding.is_kev,
-                criticality=self._criticality,
                 confidence=confidence,
                 plugin_severity=Severity.parse(finding.severity),
             )
         )
         severity = Severity.from_score(risk)
+        business = decide(severity, self._context_for(finding.device_id, finding.directory_account_id))
         return ProcessedFinding(
             plugin_id=finding.plugin_id,
             title=finding.title,
@@ -149,10 +159,11 @@ class FindingProcessor:
             cvss=cvss,
             risk_score=risk,
             confidence=confidence,
-            sla_days=assign_sla_days(severity),
+            sla_days=business.sla_days,
             compliance=self._map_compliance(finding.cve, finding.plugin_id),
             is_kev=finding.is_kev,
             cve=finding.cve if finding.cve and finding.cve.startswith("CVE-") else None,
+            priority=business.priority,
             device_id=finding.device_id,
             directory_account_id=finding.directory_account_id,
             cve_ids=finding_cve_ids(

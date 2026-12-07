@@ -16,6 +16,9 @@ from redis import Redis
 
 from sqlalchemy.orm import Session
 
+from app.business_context.domain import EffectiveContext
+from app.business_context.index import FindingSubject
+from app.business_context.refresh import refresh_after_job
 from app.compliance.mapper import map_compliance_by_cve_or_category
 from app.core.config import settings
 from app.core.job_queue import CVE_CATALOG_SYNC_TIMEOUT, get_job_queue
@@ -38,7 +41,6 @@ from app.inventory.audit.rules import default_rules
 from app.inventory.audit.service import InventoryAudit
 from app.inventory.collector import InventoryCollector
 from app.inventory.repository import SqlAlertHistory, SqlInventoryRepository
-from app.risk.risk_engine import parse_criticality
 from app.scan_jobs.ai_trigger import SqlAutoAnalysisTrigger
 from app.scan_jobs.assignment import ScanReport
 from app.scan_jobs.executors import default_executors
@@ -79,6 +81,15 @@ def finalize_scan_report(job_id: int, report: dict) -> None:
         logger.error("Unreadable report for job #%d: %s", job_id, exc)
         return
     build_scan_job_runner().finalize(job_id, parsed)
+
+
+def run_cmdb_sync(workspace_id: int) -> None:
+    """Read a client's CMDB tool (GLPI) and replace its CMDB items."""
+    from app.business_context.cmdb_connector import sync
+    from app.business_context.glpi import GlpiClient
+
+    status = sync(SessionLocal, workspace_id, GlpiClient)
+    logger.info("CMDB sync of workspace #%d: %s", workspace_id, status)
 
 
 def run_cve_catalog_sync() -> None:
@@ -154,6 +165,7 @@ def build_scan_job_runner() -> ScanJobRunner:
         },
         credentials=lambda workspace_id: SqlCredentialVault(SessionLocal, workspace_id),
         reference=SqlReferenceData(SessionLocal),
+        after_done=partial(refresh_after_job, SessionLocal),
     )
 
 
@@ -178,13 +190,16 @@ def _build_finding_processor(
     job: ScanJobSnapshot,
     profile: ScanProfile,
 ) -> FindingProcessor:
-    asset_options = profile.options.get("asset")
-    criticality = asset_options.get("criticality") if isinstance(asset_options, dict) else None
     compliance_rows = repository.compliance_rows()
+    contexts = repository.business_contexts(job.workspace_id)
+
+    def context_for(device_id: int | None, account_id: int | None) -> EffectiveContext:
+        return contexts.context_for(FindingSubject(job.target, job.asset_id, device_id, account_id))
+
     return FindingProcessor(
         filter_policy=FindingFilterPolicy.from_profile_options(profile.options),
         compliance_mapper=lambda cve, plugin_id: map_compliance_by_cve_or_category(cve, plugin_id, compliance_rows),
-        criticality=parse_criticality(criticality),
+        context_for=context_for,
         cvss_enricher=cvss_enricher,
     )
 

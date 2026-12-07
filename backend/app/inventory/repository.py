@@ -293,6 +293,7 @@ def issues_of(db: Session, link: Any, linked_id: int, job_id: int) -> list[dict[
             "evidence": f.evidence,
             "references": json.loads(f.references_json or "[]"),
             "status": f.status,
+            "priority": f.priority,
             "sla_days": f.sla_days,
             "fingerprint": f.fingerprint,
             "job_id": f.job_id,
