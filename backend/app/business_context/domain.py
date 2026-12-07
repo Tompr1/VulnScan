@@ -4,8 +4,9 @@ exposed to the internet, which environment it belongs to.
 
 The same context comes from several sources (a person, the client's CMDB, a
 guess from what scans saw) and hangs on several kinds of subjects (a folder of
-assets, a scan target, an Intune device, a directory account). Resolving it
-is pure: the most specific subject that knows a field wins, and on one subject
+assets, a scan target, an Intune device, a directory account, a network
+zone). Resolving it is pure: the most specific subject that knows a field
+wins, and on one subject
 a person beats the CMDB, which beats a guess. A suggestion nobody validated
 yet counts for nothing.
 """
@@ -58,6 +59,7 @@ class SubjectKind(StrEnum):
     TARGET = "target"    # a scan target registered on an asset
     DEVICE = "device"    # an Intune device
     ACCOUNT = "account"  # a directory (Entra) account
+    ZONE = "zone"        # a network range: what scan targets in it inherit
 
 
 @dataclass(frozen=True)

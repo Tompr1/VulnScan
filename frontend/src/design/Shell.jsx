@@ -23,6 +23,7 @@ const CLIENT_NAV = (counts) => [
     { id: "analytics", label: "Analytics", icon: Icons.Activity },
   ]},
   { section: "Configuration", items: [
+    { id: "business-context", label: "Business context", icon: Icons.Target },
     { id: "credentials", label: "Credentials", icon: Icons.Key, count: counts.credentials },
     { id: "settings", label: "Settings", icon: Icons.Settings },
   ]},

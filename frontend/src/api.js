@@ -292,6 +292,13 @@ export const businessContextApi = {
   get:             (kind, id)       => api(`/business-context/${kind}/${id}`),
   set:             (kind, id, body) => api(`/business-context/${kind}/${id}`, { method: "PUT", body }),
   clear:           (kind, id)       => api(`/business-context/${kind}/${id}`, { method: "DELETE" }),
+  profile:         ()               => api("/business-context/profile"),
+  setProfile:      (body)           => api("/business-context/profile", { method: "PUT", body }),
+  overview:        ()               => api("/business-context/overview"),
+  createService:   (body)           => api("/business-context/services", { method: "POST", body }),
+  createZone:      (body)           => api("/business-context/zones", { method: "POST", body }),
+  updateZone:      (id, body)       => api(`/business-context/zones/${id}`, { method: "PATCH", body }),
+  deleteZone:      (id)             => api(`/business-context/zones/${id}`, { method: "DELETE" }),
 };
 
 // ── Reports ──────────────────────────────────────────────────────────

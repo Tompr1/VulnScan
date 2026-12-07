@@ -722,11 +722,32 @@ class ProbeEvent(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
 
+# Exactly one subject column of business_contexts is set (also used by the
+# startup migration that adds a subject kind).
+ONE_SUBJECT_CHECK = " + ".join(
+    f"CASE WHEN {column} IS NULL THEN 0 ELSE 1 END"
+    for column in ("asset_id", "asset_target_id", "device_id", "directory_account_id", "network_zone_id")
+).join(("(", ") = 1"))
+
+
+class NetworkZone(Base):
+    """A network range of a client (a DMZ, the production servers' VLAN…):
+    its business context applies to the scan targets whose address is in it."""
+
+    __tablename__ = "network_zones"
+    __table_args__ = (UniqueConstraint("workspace_id", "cidr", name="uq_network_zone_workspace_cidr"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    cidr: Mapped[str] = mapped_column(String(64))  # normalised: 10.1.0.0/16
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class BusinessContext(Base):
     """What one source (a person, the client's CMDB, an inference) says about
     the business context of one subject: an asset or folder, a scan target,
-    an Intune device or a directory account (app.business_context). Exactly
-    one subject column is set."""
+    an Intune device, a directory account or a network zone
+    (app.business_context). Exactly one subject column is set."""
 
     __tablename__ = "business_contexts"
     __table_args__ = (
@@ -734,13 +755,8 @@ class BusinessContext(Base):
         UniqueConstraint("asset_target_id", "source", name="uq_business_context_target_source"),
         UniqueConstraint("device_id", "source", name="uq_business_context_device_source"),
         UniqueConstraint("directory_account_id", "source", name="uq_business_context_account_source"),
-        CheckConstraint(
-            "(CASE WHEN asset_id IS NULL THEN 0 ELSE 1 END"
-            " + CASE WHEN asset_target_id IS NULL THEN 0 ELSE 1 END"
-            " + CASE WHEN device_id IS NULL THEN 0 ELSE 1 END"
-            " + CASE WHEN directory_account_id IS NULL THEN 0 ELSE 1 END) = 1",
-            name="ck_business_context_one_subject",
-        ),
+        UniqueConstraint("network_zone_id", "source", name="uq_business_context_zone_source"),
+        CheckConstraint(ONE_SUBJECT_CHECK, name="ck_business_context_one_subject"),
         CheckConstraint("criticality IS NULL OR criticality BETWEEN 1 AND 5", name="ck_business_context_criticality"),
         CheckConstraint("source IN ('manual', 'cmdb', 'inferred')", name="ck_business_context_source"),
         CheckConstraint("status IN ('validated', 'suggested')", name="ck_business_context_status"),
@@ -756,6 +772,9 @@ class BusinessContext(Base):
     )
     directory_account_id: Mapped[int | None] = mapped_column(
         ForeignKey("directory_accounts.id", ondelete="CASCADE"), nullable=True
+    )
+    network_zone_id: Mapped[int | None] = mapped_column(
+        ForeignKey("network_zones.id", ondelete="CASCADE"), nullable=True
     )
     source: Mapped[str] = mapped_column(String(16))      # manual | cmdb | inferred
     status: Mapped[str] = mapped_column(String(16), default="validated")  # validated | suggested

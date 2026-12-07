@@ -1,0 +1,174 @@
+// Business context — pure helpers (no React, no fetch), tested under
+// `node --test` (frontend/tests/businessContextModel.test.mjs).
+//
+// A client's business context says how critical each thing it owns is,
+// whether it is exposed to the internet and which environment it belongs to.
+// It is said on folders (critical services), scan targets, devices, accounts
+// and network zones; what is inside a folder or a zone inherits it.
+
+export const CRITICALITY = [
+  { value: 1, label: "Minimal", hint: "Nobody notices an outage" },
+  { value: 2, label: "Low", hint: "Some inconvenience, easy workaround" },
+  { value: 3, label: "Medium", hint: "A team is slowed down" },
+  { value: 4, label: "High", hint: "A key activity stops" },
+  { value: 5, label: "Vital", hint: "The business stops, legal or safety impact" },
+];
+
+export const EXPOSURE = [
+  { value: "internet", label: "Internet-facing" },
+  { value: "internal", label: "Internal network" },
+  { value: "isolated", label: "Isolated network" },
+];
+
+export const ENVIRONMENT = [
+  { value: "production", label: "Production" },
+  { value: "staging", label: "Staging" },
+  { value: "test", label: "Test" },
+];
+
+export const CMDB_TOOLS = [
+  { value: "glpi", label: "GLPI" },
+  { value: "servicenow", label: "ServiceNow" },
+  { value: "itop", label: "iTop" },
+  { value: "other", label: "Another tool / a spreadsheet" },
+];
+
+export const SECTORS = [
+  { value: "health", label: "Health" },
+  { value: "finance", label: "Banking, insurance" },
+  { value: "public", label: "Public sector" },
+  { value: "industry", label: "Industry" },
+  { value: "energy", label: "Energy, utilities" },
+  { value: "retail", label: "Retail" },
+  { value: "services", label: "Services" },
+  { value: "education", label: "Education, research" },
+  { value: "other", label: "Other" },
+];
+
+export const REGULATIONS = [
+  { value: "nis2_essential", label: "NIS2 — essential entity" },
+  { value: "nis2_important", label: "NIS2 — important entity" },
+  { value: "hds", label: "HDS (health data hosting)" },
+  { value: "pci_dss", label: "PCI DSS (card payments)" },
+  { value: "dora", label: "DORA (financial sector)" },
+  { value: "gdpr_sensitive", label: "GDPR — sensitive personal data" },
+  { value: "iso27001", label: "ISO 27001 certified" },
+];
+
+const KIND_LABELS = { asset: "folder", target: "target", device: "device", account: "account", zone: "network zone" };
+
+export const CONTEXT_FIELDS = ["criticality", "exposure", "environment", "business_service", "owner"];
+
+/** "Vital (5)", "Medium (3, default)" */
+export function criticalityLabel(value, known = true) {
+  const level = CRITICALITY.find(c => c.value === value);
+  if (!level) return "—";
+  return known ? `${level.label} (${value})` : `${level.label} (${value}, default)`;
+}
+
+export function labelOf(options, value) {
+  return options.find(o => o.value === value)?.label || value || "—";
+}
+
+/** Where an inherited value was said: "from folder ERP", "from network zone DMZ (…)". */
+export function originText(origin, self) {
+  if (!origin) return "";
+  if (self && origin.kind === self.kind && origin.id === self.id) return origin.source === "manual" ? "set here" : `set here by the ${origin.source}`;
+  const what = `${KIND_LABELS[origin.kind] || origin.kind} ${origin.name || `#${origin.id}`}`;
+  return origin.source === "manual" ? `from ${what}` : `from ${what} (${origin.source})`;
+}
+
+/** The short chips shown next to a name: ["Vital", "Internet"] — nothing for an unknown context. */
+export function contextChips(context) {
+  if (!context) return [];
+  const chips = [];
+  if (context.criticality_known !== false && context.criticality != null) {
+    chips.push({ key: "criticality", text: CRITICALITY.find(c => c.value === context.criticality)?.label || "",
+                 tone: context.criticality >= 4 ? "hot" : "plain" });
+  }
+  if (context.exposure === "internet") chips.push({ key: "exposure", text: "Internet", tone: "hot" });
+  else if (context.exposure === "isolated") chips.push({ key: "exposure", text: "Isolated", tone: "plain" });
+  if (context.environment && context.environment !== "production") {
+    chips.push({ key: "environment", text: labelOf(ENVIRONMENT, context.environment), tone: "plain" });
+  }
+  return chips;
+}
+
+/** The form's values from a manual entry (empty strings for "inherit"). */
+export function formFromEntry(entry) {
+  const form = {};
+  for (const field of CONTEXT_FIELDS) form[field] = entry?.[field] ?? "";
+  return form;
+}
+
+/** The PUT body from the form: blank means "not said here". */
+export function bodyFromForm(form) {
+  const body = {};
+  for (const field of CONTEXT_FIELDS) {
+    const value = typeof form[field] === "string" ? form[field].trim() : form[field];
+    if (value === "" || value == null) continue;
+    body[field] = field === "criticality" ? Number(value) : value;
+  }
+  return body;
+}
+
+export function isEmptyBody(body) {
+  return Object.keys(body).length === 0;
+}
+
+/** Asset deadlines form ({P1: "", …}) → {P1: 1} for PATCH /assets/<id>; null clears them. */
+export function slaFromForm(form) {
+  const out = {};
+  for (const p of ["P1", "P2", "P3", "P4"]) {
+    const n = Number(String(form[p] ?? "").trim());
+    if (String(form[p] ?? "").trim() !== "" && Number.isInteger(n) && n >= 1 && n <= 3650) out[p] = n;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export function slaFormFrom(overrides) {
+  const form = {};
+  for (const p of ["P1", "P2", "P3", "P4"]) form[p] = overrides?.[p] != null ? String(overrides[p]) : "";
+  return form;
+}
+
+/** A CIDR as people type it: "10.1.0.0/16", or a bare IPv4 (taken as /32). */
+export function looksLikeCidr(text) {
+  const value = (text || "").trim();
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(\/(\d{1,2}))?$/.exec(value);
+  if (v4) {
+    return v4.slice(1, 5).every(n => Number(n) <= 255) && (v4[6] === undefined || Number(v4[6]) <= 32);
+  }
+  return /^[0-9a-f:]+(\/\d{1,3})?$/i.test(value) && value.includes(":");
+}
+
+// ── Set-up wizard ──────────────────────────────────────────────────────────
+
+export const WIZARD_STEPS = [
+  { id: "cmdb", title: "CMDB" },
+  { id: "client", title: "The client" },
+  { id: "services", title: "Critical services" },
+  { id: "zones", title: "Network zones" },
+  { id: "summary", title: "Summary" },
+];
+
+/** May the wizard leave this step? (the CMDB question needs an answer). */
+export function canLeaveStep(step, profile) {
+  if (step === "cmdb") return profile.has_cmdb === false || (profile.has_cmdb === true && !!profile.cmdb_tool);
+  return true;
+}
+
+/** What the summary tells the MSP to do next, from the profile. */
+export function nextSteps(profile, counts) {
+  const steps = [];
+  if (profile.has_cmdb) {
+    const tool = labelOf(CMDB_TOOLS, profile.cmdb_tool);
+    steps.push(`Importing from ${tool} is not available yet: what you describe here stays, and the import will complete it.`);
+  } else {
+    steps.push("Without a CMDB, v0cday will propose criticalities from what scans find (domain controllers, databases, exposed services…); you validate the vital ones.");
+  }
+  if (!counts.services) steps.push("No critical service yet: add the client's vital applications as folders, then put their targets in them.");
+  if (!counts.zones) steps.push("No network zone yet: describing the DMZ and the server ranges gives every scan target there its context.");
+  steps.push("Fine-tune any folder, target, device or account from its page (\"Business context\" button).");
+  return steps;
+}

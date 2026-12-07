@@ -9,6 +9,8 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_role
+from app.business_context.domain import Subject, SubjectKind
+from app.business_context.index import FindingSubject
 from app.business_context.priority import invalid_sla_overrides
 from app.business_context.repository import BusinessContextRepository
 from app.db import models
@@ -485,9 +487,12 @@ def asset_targets(
         })
         aliases[reg.target] = reg
 
+    contexts = BusinessContextRepository(db).load_index(user["ws"])
     out = []
     for slot in by_target.values():
         reg = aliases.get(slot["target"])
+        context = (contexts.context_of(Subject(SubjectKind.TARGET, reg.id)) if reg
+                   else contexts.context_for(FindingSubject(slot["target"], asset_id)))
         out.append({
             **slot,
             # Registered targets carry a business context (/business-context/target/<id>).
@@ -495,6 +500,13 @@ def asset_targets(
             "name": reg.name if reg else None,
             "credential_id": reg.credential_id if reg else None,
             "last_scan_at": slot["last_scan_at"].isoformat() if slot["last_scan_at"] else None,
+            # What the target inherits or was told (app.business_context).
+            "context": {
+                "criticality": context.criticality,
+                "criticality_known": context.values.criticality is not None,
+                "exposure": context.values.exposure.value if context.values.exposure else None,
+                "environment": context.values.environment.value if context.values.environment else None,
+            },
         })
     out.sort(key=lambda x: x["target"])
     return out
@@ -538,4 +550,4 @@ def rename_target(
         db.add(reg)
     reg.name = _alias(body.name or "", target)
     db.commit()
-    return {"target": target, "name": reg.name}
+    return {"id": reg.id, "target": target, "name": reg.name}

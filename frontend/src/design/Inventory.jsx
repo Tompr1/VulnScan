@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Icons, Sev, Status, Empty } from "./icons.jsx";
 import { inventoryApi, canEdit, isAdmin } from "../api.js";
+import { ContextSummary } from "./BusinessContext.jsx";
 import {
   PLATFORMS, ageText, compareDevices, compareIssues, describeChange, evidencePairs,
   filterBySeverity, platformLabel, ruleLabel, severityRank, summarizeFleet,
@@ -239,6 +240,7 @@ function DeviceDetail({ id, back }) {
             {` · last check-in ${ageText(device.last_check_in_at)}`}
           </div>
         </div>
+        <div className="actions"><ContextSummary kind="device" id={device.id} title={device.name}/></div>
       </div>
 
       <AuditInfo audit={device.last_audit}/>

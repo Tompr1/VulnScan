@@ -4,15 +4,17 @@ subject a finding hits.
 
 A scan finding hits its job's target: the matching target of the job's asset
 when there is one, else the asset itself, then the asset's folders up to the
-root. With no asset, every asset holding that target is a candidate and the
-most critical one counts. A device or account finding hits that device or
-account.
+root, then the network zones its address is in, the narrowest first. With no
+asset, every asset holding that target is a candidate and the most critical
+one counts. A device or account finding hits that device or account.
 """
 from __future__ import annotations
 
+import ipaddress
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from app.business_context.domain import (
     ContextEntry,
@@ -22,9 +24,30 @@ from app.business_context.domain import (
     resolve,
 )
 
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
 
 def normalize_target(target: str) -> str:
     return target.strip().lower()
+
+
+def target_network(target: str) -> Network | None:
+    """The addresses a scan target names: an IP, a CIDR, an IP with a port or
+    in a URL. A host name names none (it is not resolved)."""
+    text = (target or "").strip()
+    if "://" in text:
+        try:
+            text = urlsplit(text).hostname or ""
+        except ValueError:
+            return None
+    elif text.startswith("[") and "]" in text:  # [2001:db8::1]:443
+        text = text[1:text.index("]")]
+    elif text.count(":") == 1:  # 10.0.0.5:8080
+        text = text.split(":", 1)[0]
+    try:
+        return ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -39,6 +62,19 @@ class TargetNode:
     id: int
     asset_id: int
     target: str
+
+
+@dataclass(frozen=True)
+class ZoneNode:
+    id: int
+    cidr: str
+
+    @property
+    def network(self) -> Network | None:
+        try:
+            return ipaddress.ip_network(self.cidr, strict=False)
+        except ValueError:
+            return None
 
 
 @dataclass(frozen=True)
@@ -58,6 +94,7 @@ class ContextIndex:
         assets: Iterable[AssetNode] = (),
         targets: Iterable[TargetNode] = (),
         client_sla_days: Mapping[str, int] | None = None,
+        zones: Iterable[ZoneNode] = (),
     ) -> None:
         self._client_sla_days = dict(client_sla_days or {})
         self._entries: dict[Subject, list[ContextEntry]] = defaultdict(list)
@@ -72,14 +109,23 @@ class ContextIndex:
             key = normalize_target(node.target)
             self._target_by_asset.setdefault((node.asset_id, key), node)
             self._targets_by_value[key].append(node)
+        # Narrowest first: a /24 inside a /16 says more than the /16.
+        self._zones = sorted(
+            ((zone.id, zone.network) for zone in zones if zone.network is not None),
+            key=lambda item: (-item[1].prefixlen, item[0]),
+        )
 
     def chain_of(self, subject: Subject) -> list[Subject]:
         """``subject`` then everything it inherits from, nearest first."""
         if subject.kind is SubjectKind.TARGET:
             node = self._targets_by_id.get(subject.id)
-            return [subject, *self._asset_chain(node.asset_id)] if node else [subject]
+            if node is None:
+                return [subject]
+            return [subject, *self._asset_chain(node.asset_id), *self._zones_of(target_network(node.target))]
         if subject.kind is SubjectKind.ASSET:
             return self._asset_chain(subject.id) or [subject]
+        if subject.kind is SubjectKind.ZONE:
+            return self._zones_of(dict(self._zones).get(subject.id)) or [subject]
         return [subject]
 
     def context_of(self, subject: Subject) -> EffectiveContext:
@@ -99,13 +145,25 @@ class ContextIndex:
         if finding.account_id is not None:
             return [[Subject(SubjectKind.ACCOUNT, finding.account_id)]]
         key = normalize_target(finding.target)
+        zones = self._zones_of(target_network(finding.target))
         if finding.asset_id is not None:
             node = self._target_by_asset.get((finding.asset_id, key))
             head = [Subject(SubjectKind.TARGET, node.id)] if node else []
-            return [head + self._asset_chain(finding.asset_id)]
-        return [
-            [Subject(SubjectKind.TARGET, node.id), *self._asset_chain(node.asset_id)]
+            return [head + self._asset_chain(finding.asset_id) + zones]
+        chains = [
+            [Subject(SubjectKind.TARGET, node.id), *self._asset_chain(node.asset_id), *zones]
             for node in self._targets_by_value.get(key, ())
+        ]
+        return chains or [zones]
+
+    def _zones_of(self, network: Network | None) -> list[Subject]:
+        """The zones holding every address of ``network``, narrowest first."""
+        if network is None:
+            return []
+        return [
+            Subject(SubjectKind.ZONE, zone_id)
+            for zone_id, zone in self._zones
+            if zone.version == network.version and network.subnet_of(zone)
         ]
 
     def _resolve(self, chain: Sequence[Subject]) -> EffectiveContext:

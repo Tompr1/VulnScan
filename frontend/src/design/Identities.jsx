@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Icons, Sev, Empty } from "./icons.jsx";
 import { identitiesApi, isAdmin } from "../api.js";
+import { ContextSummary } from "./BusinessContext.jsx";
 import { ageText, compareIssues, severityRank } from "./inventoryModel.js";
 import {
   ACCOUNT_FILTERS, IDENTITY_RULE_LABELS, compareAccounts, describeAccountChange, exposureTags, filterAccounts,
@@ -333,6 +334,9 @@ function AccountDetail({ id, back, openDevice }) {
             {account.job_title ? ` · ${account.job_title}` : ""}
             {` · last sign-in ${signIn == null ? "unknown" : ageText(signIn)}`}
           </div>
+        </div>
+        <div className="actions">
+          <ContextSummary kind="account" id={account.id} title={account.display_name || account.user_principal_name}/>
         </div>
       </div>
 

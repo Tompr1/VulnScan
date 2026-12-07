@@ -14,7 +14,7 @@
 
 export const CLIENT_PAGES = [
   "dashboard", "assets", "inventory", "identities", "jobs", "profiles", "reports",
-  "credentials", "threat-intel", "attack-graph", "analytics", "settings",
+  "credentials", "threat-intel", "attack-graph", "analytics", "settings", "business-context",
 ];
 export const ROOT_PAGES = ["overview", "access", "probes", "datasets", "threat-intel", "leak-sources", "platform"];
 export const DEFAULT_PAGE = "dashboard";

@@ -99,7 +99,7 @@ def test_une_cible_critique_passe_ses_constats_ouverts_en_p1(client, session_fac
     assert corps["findings_updated"] == 1
     assert corps["entries"]["manual"]["criticality"] == 5
     assert corps["entries"]["manual"]["status"] == "validated"
-    assert corps["effective"]["origins"]["criticality"] == {"kind": "target", "id": CIBLE_ERP, "source": "manual"}
+    assert corps["effective"]["origins"]["criticality"] == {"kind": "target", "id": CIBLE_ERP, "source": "manual", "name": "ERP (10.0.0.5)"}
     assert priorites(session_factory) == {
         HAUTE: ("P1", 2, 7.5),           # le risque technique ne bouge pas
         INFO: (None, 365, 7.5),
@@ -117,7 +117,7 @@ def test_un_dossier_transmet_son_contexte_a_ses_sous_dossiers_et_cibles(client, 
 
     assert cible["entries"] == {}
     assert cible["effective"]["exposure"] == "internet"
-    assert cible["effective"]["origins"]["owner"] == {"kind": "asset", "id": DATACENTER, "source": "manual"}
+    assert cible["effective"]["origins"]["owner"] == {"kind": "asset", "id": DATACENTER, "source": "manual", "name": "Datacenter"}
     assert (cible["effective"]["criticality"], cible["effective"]["criticality_known"]) == (3, False)
     assert priorites(session_factory)[HAUTE][:2] == ("P1", 2)
 
@@ -212,7 +212,7 @@ def test_la_priorite_d_un_constat_est_expliquee(client):
         "Severity high on a subject of criticality 4: P2.",
         "Exposed to the internet: more urgent.",
     ]
-    assert corps["context"]["origins"]["criticality"] == {"kind": "asset", "id": SERVEURS, "source": "manual"}
+    assert corps["context"]["origins"]["criticality"] == {"kind": "asset", "id": SERVEURS, "source": "manual", "name": "Serveurs"}
 
 
 def test_l_explication_d_un_constat_d_un_autre_client_est_introuvable(client):

@@ -1,17 +1,22 @@
 """
-Business context of a client's assets, targets, devices and accounts, and
-why a finding has its priority.
+Business context of a client: its profile (CMDB or not, sector,
+regulations), its critical services, its network zones, what a person says
+about each folder, target, device, account or zone, and why a finding has
+its priority.
 
 A person's entry ("manual") is the only one written here; CMDB imports and
-inferences write their own sources. Every change recomputes the priority of
-the client's open findings.
+inferences write their own sources. Every change that can move a priority
+recomputes the client's open findings.
 """
 from __future__ import annotations
 
+import ipaddress
+from dataclasses import replace
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -28,6 +33,7 @@ from app.business_context.domain import (
     SubjectKind,
 )
 from app.business_context.priority import decide, policy_summary
+from app.business_context.profile import CmdbTool, Onboarding, Regulation, Sector
 from app.business_context.repository import BusinessContextRepository, subject_of
 from app.db import models
 from app.risk.severity import Severity
@@ -61,11 +67,177 @@ class ContextBody(BaseModel):
         )
 
 
+class ProfileBody(BaseModel):
+    """Only the fields sent change."""
+
+    onboarding: Onboarding | None = None
+    has_cmdb: bool | None = None
+    cmdb_tool: CmdbTool | None = None
+    sector: Sector | None = None
+    regulations: list[Regulation] | None = None
+
+    @model_validator(mode="after")
+    def _tool_needs_a_cmdb(self) -> ProfileBody:
+        if self.cmdb_tool is not None and self.has_cmdb is False:
+            raise ValueError("cmdb_tool needs has_cmdb")
+        return self
+
+
+def _required_name(value: str | None) -> str | None:
+    if value is None:  # ZoneUpdate: "name" not changed
+        return None
+    if not value.strip():
+        raise ValueError("name is required")
+    return value.strip()
+
+
+def _normalized_cidr(value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        return str(ipaddress.ip_network(value.strip(), strict=False))
+    except ValueError:
+        raise ValueError("cidr must be an IP network such as 10.1.0.0/16") from None
+
+
+class ZoneBody(ContextBody):
+    name: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
+    cidr: str = Field(min_length=1, max_length=64)
+
+    _check_name = field_validator("name")(classmethod(lambda cls, value: _required_name(value)))
+    _check_cidr = field_validator("cidr")(classmethod(lambda cls, value: _normalized_cidr(value)))
+
+
+class ZoneUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=MAX_TEXT_LENGTH)
+    cidr: str | None = Field(default=None, min_length=1, max_length=64)
+
+    _check_name = field_validator("name")(classmethod(lambda cls, value: _required_name(value)))
+    _check_cidr = field_validator("cidr")(classmethod(lambda cls, value: _normalized_cidr(value)))
+
+
+class ServiceBody(ContextBody):
+    """A critical service of the client: a folder of assets carrying its
+    context, so what is put in it inherits that context."""
+
+    name: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
+    criticality: int = Field(ge=1, le=5)
+    parent_id: int | None = None
+
+    _check_name = field_validator("name")(classmethod(lambda cls, value: _required_name(value)))
+
+
+# ── Policy, profile, overview ───────────────────────────────────────────────
+
 @router.get("/policy")
 def priority_policy(user=Depends(_READERS)):
     """How priorities are decided: the matrix, the steps, the deadlines."""
     return policy_summary()
 
+
+@router.get("/profile")
+def get_profile(user=Depends(_READERS), db: Session = Depends(get_db)):
+    return BusinessContextRepository(db).profile(user["ws"]).to_json()
+
+
+@router.put("/profile")
+def set_profile(body: ProfileBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """Change the fields sent; naming a CMDB tool says the client has one."""
+    repository = BusinessContextRepository(db)
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("cmdb_tool") is not None:
+        changes["has_cmdb"] = True
+    profile = repository.profile(user["ws"]).with_changes(**changes, updated_at=datetime.now(timezone.utc))
+    repository.save_profile(user["ws"], profile)
+    return profile.to_json()
+
+
+@router.get("/overview")
+def overview(user=Depends(_READERS), db: Session = Depends(get_db)):
+    """The client's business context at a glance: its profile, its zones,
+    and everything a person described."""
+    repository = BusinessContextRepository(db)
+    entries = repository.described(user["ws"])
+    names = repository.names(user["ws"], [e.subject for e in entries])
+    described = [
+        {"kind": e.subject.kind.value, "id": e.subject.id, "name": names[e.subject], **_values(e.values)}
+        for e in entries if e.subject.kind is not SubjectKind.ZONE and e.subject in names
+    ]
+    return {
+        "profile": repository.profile(user["ws"]).to_json(),
+        "zones": _zones(repository, user["ws"], entries),
+        "described": described,
+    }
+
+
+# ── Critical services and network zones ─────────────────────────────────────
+
+@router.post("/services", status_code=201)
+def create_service(body: ServiceBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """A folder for a critical service, with its context."""
+    repository = BusinessContextRepository(db)
+    if body.parent_id is not None and not repository.subject_exists(user["ws"], Subject(SubjectKind.ASSET, body.parent_id)):
+        raise HTTPException(404, "Parent folder not found")
+    folder = models.Asset(workspace_id=user["ws"], name=body.name, parent_id=body.parent_id, owner=body.owner or "")
+    db.add(folder)
+    db.flush()
+    subject = Subject(SubjectKind.ASSET, folder.id)
+    values = replace(body.values(), business_service=body.business_service or body.name)
+    repository.save(user["ws"], subject, ContextSource.MANUAL, values, user_id=user.get("uid"))
+    db.commit()
+    return {"asset_id": folder.id, **_describe(repository, user["ws"], subject)}
+
+
+@router.get("/zones")
+def list_zones(user=Depends(_READERS), db: Session = Depends(get_db)):
+    repository = BusinessContextRepository(db)
+    return _zones(repository, user["ws"], repository.described(user["ws"]))
+
+
+@router.post("/zones", status_code=201)
+def create_zone(body: ZoneBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """A network zone and what it says about the targets in it."""
+    repository = BusinessContextRepository(db)
+    if repository.zone_with_cidr(user["ws"], body.cidr) is not None:
+        raise HTTPException(409, f"A zone already covers {body.cidr}")
+    zone = models.NetworkZone(workspace_id=user["ws"], name=body.name, cidr=body.cidr)
+    db.add(zone)
+    db.flush()
+    repository.save(user["ws"], Subject(SubjectKind.ZONE, zone.id), ContextSource.MANUAL, body.values(),
+                    user_id=user.get("uid"))
+    return _zone_saved(db, repository, user["ws"], zone)
+
+
+@router.patch("/zones/{zone_id}")
+def update_zone(zone_id: int, body: ZoneUpdate, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """Rename a zone or change its range (its context: PUT /zone/<id>)."""
+    repository = BusinessContextRepository(db)
+    zone = repository.zone(user["ws"], zone_id)
+    if zone is None:
+        raise HTTPException(404, "Zone not found")
+    if body.cidr is not None and body.cidr != zone.cidr:
+        if repository.zone_with_cidr(user["ws"], body.cidr) is not None:
+            raise HTTPException(409, f"A zone already covers {body.cidr}")
+        zone.cidr = body.cidr
+    if body.name is not None:
+        zone.name = body.name
+    return _zone_saved(db, repository, user["ws"], zone)
+
+
+@router.delete("/zones/{zone_id}")
+def delete_zone(zone_id: int, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    repository = BusinessContextRepository(db)
+    zone = repository.zone(user["ws"], zone_id)
+    if zone is None:
+        raise HTTPException(404, "Zone not found")
+    repository.delete_zone(zone)
+    db.flush()
+    changed = repository.recompute_priorities(user["ws"])
+    db.commit()
+    return {"ok": True, "findings_updated": changed}
+
+
+# ── Why a finding has its priority ──────────────────────────────────────────
 
 @router.get("/findings/{finding_id}")
 def finding_priority(finding_id: int, user=Depends(_READERS), db: Session = Depends(get_db)):
@@ -78,7 +250,8 @@ def finding_priority(finding_id: int, user=Depends(_READERS), db: Session = Depe
     if row is None:
         raise HTTPException(404, "Finding not found")
     finding, asset_id = row
-    context = BusinessContextRepository(db).load_index(user["ws"]).context_for(subject_of(finding, asset_id))
+    repository = BusinessContextRepository(db)
+    context = repository.load_index(user["ws"]).context_for(subject_of(finding, asset_id))
     decision = decide(Severity.parse(finding.severity) or Severity.INFO, context)
     return {
         "finding_id": finding.id,
@@ -90,9 +263,11 @@ def finding_priority(finding_id: int, user=Depends(_READERS), db: Session = Depe
             "sla_days": decision.sla_days,
             "reasons": list(decision.reasons),
         },
-        "context": _effective(context),
+        "context": _effective(context, _origin_names(repository, user["ws"], context)),
     }
 
+
+# ── One subject ─────────────────────────────────────────────────────────────
 
 @router.get("/{subject_kind}/{subject_id}")
 def get_context(subject_kind: SubjectKind, subject_id: int, user=Depends(_READERS), db: Session = Depends(get_db)):
@@ -126,6 +301,8 @@ def clear_context(subject_kind: SubjectKind, subject_id: int, user=Depends(_WRIT
     return {**_describe(repository, user["ws"], subject), "findings_updated": changed}
 
 
+# ── Helpers ─────────────────────────────────────────────────────────────────
+
 def _existing(db: Session, workspace_id: int, kind: SubjectKind, subject_id: int) -> Subject:
     subject = Subject(kind, subject_id)
     if not BusinessContextRepository(db).subject_exists(workspace_id, subject):
@@ -136,13 +313,38 @@ def _existing(db: Session, workspace_id: int, kind: SubjectKind, subject_id: int
 def _describe(repository: BusinessContextRepository, workspace_id: int, subject: Subject) -> dict[str, Any]:
     index = repository.load_index(workspace_id)
     updated = repository.updated_at(workspace_id, subject)
+    context = index.context_of(subject)
+    names = _origin_names(repository, workspace_id, context, extra=[subject])
     return {
-        "subject": {"kind": subject.kind.value, "id": subject.id},
+        "subject": {"kind": subject.kind.value, "id": subject.id, "name": names.get(subject)},
         "entries": {
             entry.source.value: _entry(entry, updated.get(entry.source.value)) for entry in index.entries_of(subject)
         },
-        "effective": _effective(index.context_of(subject)),
+        "effective": _effective(context, names),
     }
+
+
+def _origin_names(
+    repository: BusinessContextRepository, workspace_id: int, context: EffectiveContext, extra=()
+) -> dict[Subject, str]:
+    return repository.names(workspace_id, [*(o.subject for o in context.origins.values()), *extra])
+
+
+def _zone_saved(db: Session, repository: BusinessContextRepository, workspace_id: int, zone: models.NetworkZone):
+    db.flush()
+    changed = repository.recompute_priorities(workspace_id)
+    db.commit()
+    return {**_zones(repository, workspace_id, repository.described(workspace_id), only=zone.id)[0],
+            "findings_updated": changed}
+
+
+def _zones(repository: BusinessContextRepository, workspace_id: int, entries, only: int | None = None):
+    said = {e.subject.id: e for e in entries if e.subject.kind is SubjectKind.ZONE}
+    return [
+        {"id": zone.id, "name": zone.name, "cidr": zone.cidr,
+         "context": _values(said[zone.id].values) if zone.id in said else None}
+        for zone in repository.zones(workspace_id) if only is None or zone.id == only
+    ]
 
 
 def _entry(entry: ContextEntry, updated_at) -> dict[str, Any]:
@@ -153,13 +355,17 @@ def _entry(entry: ContextEntry, updated_at) -> dict[str, Any]:
     }
 
 
-def _effective(context: EffectiveContext) -> dict[str, Any]:
+def _effective(context: EffectiveContext, names: dict[Subject, str] | None = None) -> dict[str, Any]:
+    names = names or {}
     return {
         **_values(context.values),
         "criticality": context.criticality,
         "criticality_known": context.values.criticality is not None,
         "origins": {
-            name: {"kind": origin.subject.kind.value, "id": origin.subject.id, "source": origin.source.value}
+            name: {
+                "kind": origin.subject.kind.value, "id": origin.subject.id, "source": origin.source.value,
+                "name": names.get(origin.subject),
+            }
             for name, origin in context.origins.items()
         },
         "sla_overrides": dict(context.sla_overrides),
@@ -174,4 +380,3 @@ def _values(values: ContextValues) -> dict[str, Any]:
         "business_service": values.business_service,
         "owner": values.owner,
     }
-

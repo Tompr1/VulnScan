@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect } from "react";
 import { Icons, Sev, Pip, Risk, Status, Donut, Sparkline } from "./icons.jsx";
 import { scanApi, settingsApi, threatIntelApi } from "../api.js";
 import { LiveActivityFeed } from "./Login.jsx";
+import { SetupReminder } from "./BusinessContext.jsx";
 
 function TiMiniTile({ label, value, accent, hint, onClick }) {
   return (
@@ -119,6 +120,7 @@ export function Dashboard({ openDrawer, setPage }) {
 
   return (
     <>
+      <SetupReminder open={() => setPage("business-context")}/>
       <div className="ph">
         <div>
           <h1>Posture overview</h1>

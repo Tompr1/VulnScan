@@ -366,6 +366,19 @@ def _run_migrations(db: Session) -> None:
         """
         CREATE INDEX IF NOT EXISTS ix_findings_priority ON findings (priority);
         """,
+        # Network zones carry a business context too (network_zones: create_all).
+        """
+        ALTER TABLE business_contexts
+            ADD COLUMN IF NOT EXISTS network_zone_id INTEGER REFERENCES network_zones(id) ON DELETE CASCADE;
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_business_context_zone_source
+            ON business_contexts (network_zone_id, source);
+        """,
+        f"""
+        ALTER TABLE business_contexts DROP CONSTRAINT IF EXISTS ck_business_context_one_subject,
+            ADD CONSTRAINT ck_business_context_one_subject CHECK ({models.ONE_SUBJECT_CHECK});
+        """,
         # Findings saved before priorities existed: no business context was
         # known then, and without one the priority is the severity. New
         # findings always get theirs when saved, so this only ever touches
