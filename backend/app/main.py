@@ -379,6 +379,11 @@ def _run_migrations(db: Session) -> None:
         ALTER TABLE business_contexts DROP CONSTRAINT IF EXISTS ck_business_context_one_subject,
             ADD CONSTRAINT ck_business_context_one_subject CHECK ({models.ONE_SUBJECT_CHECK});
         """,
+        # Suggestions a person turned down (app.business_context.inference).
+        """
+        ALTER TABLE business_contexts DROP CONSTRAINT IF EXISTS ck_business_context_status,
+            ADD CONSTRAINT ck_business_context_status CHECK (status IN ('validated', 'suggested', 'rejected'));
+        """,
         # Findings saved before priorities existed: no business context was
         # known then, and without one the priority is the severity. New
         # findings always get theirs when saved, so this only ever touches

@@ -416,3 +416,51 @@ def test_un_job_execute_ailleurs_aboutit_au_meme_resultat_qu_en_local():
         return h.repository.status_of(10), [(f.title, f.severity, f.risk_score) for f in h.repository.saved[10]]
 
     assert outcome(remote) == outcome(local)
+
+
+# ── Contexte métier suggéré, relu après chaque job ───────────────────────────
+
+def runner_with_refresh(refresh, executor=None):
+    h = Harness(executor=executor)
+    h.runner = ScanJobRunner(
+        repository=h.repository,
+        executors={ScanType.INTERNAL: h.executor},
+        processor_factory=lambda job, profile: FindingProcessor(FindingFilterPolicy(), no_compliance),
+        notifier=h.notifier,
+        graph_factory=lambda: h.graph,
+        ai_trigger=h.ai_trigger,
+        clock=h.clock.utc_now,
+        after_done=refresh,
+    )
+    h.add_job()
+    return h
+
+
+def test_un_job_termine_relit_le_contexte_metier_de_son_client():
+    clients = []
+    h = runner_with_refresh(clients.append)
+
+    h.runner.run(10)
+
+    assert (h.repository.jobs[10].status, clients) == ("done", [WS])
+
+
+def test_un_echec_de_la_relecture_ne_fait_pas_echouer_le_job():
+    def en_panne(_workspace_id):
+        raise RuntimeError("base indisponible")
+
+    h = runner_with_refresh(en_panne)
+
+    h.runner.run(10)
+
+    assert h.repository.jobs[10].status == "done"
+    assert h.notifier.completed, "la fin du scan est annoncée malgré tout"
+
+
+def test_un_job_en_echec_ne_relit_rien():
+    clients = []
+    h = runner_with_refresh(clients.append, executor=StubExecutor(error=ConnectionError("host unreachable")))
+
+    h.runner.run(10)
+
+    assert (h.repository.jobs[10].status, clients) == ("failed", [])

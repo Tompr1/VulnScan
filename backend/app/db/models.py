@@ -759,7 +759,7 @@ class BusinessContext(Base):
         CheckConstraint(ONE_SUBJECT_CHECK, name="ck_business_context_one_subject"),
         CheckConstraint("criticality IS NULL OR criticality BETWEEN 1 AND 5", name="ck_business_context_criticality"),
         CheckConstraint("source IN ('manual', 'cmdb', 'inferred')", name="ck_business_context_source"),
-        CheckConstraint("status IN ('validated', 'suggested')", name="ck_business_context_status"),
+        CheckConstraint("status IN ('validated', 'suggested', 'rejected')", name="ck_business_context_status"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)

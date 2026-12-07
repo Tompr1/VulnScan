@@ -9,7 +9,7 @@ import { Modal, useSubmit } from "./Access.jsx";
 import {
   CMDB_TOOLS, CRITICALITY, ENVIRONMENT, EXPOSURE, REGULATIONS, SECTORS, WIZARD_STEPS,
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
-  nextSteps, originText, slaFormFrom, slaFromForm,
+  nextSteps, originText, slaFormFrom, slaFromForm, groupSuggestions, proposalText, refreshText, subjectsOf,
 } from "./businessContextModel.js";
 
 const KIND_TITLES = { asset: "folder", target: "target", device: "device", account: "account", zone: "network zone" };
@@ -167,8 +167,9 @@ export function ContextModal({ kind, id, title, close, onSaved }) {
       {data && <ContextFields form={form} setForm={setForm} effective={data.effective} self={self} disabled={!editable}/>}
       {data && Object.entries(data.entries).filter(([source]) => source !== "manual").map(([source, entry]) => (
         <div key={source} className="form-help">
-          {source === "cmdb" ? "From the CMDB" : "Suggested by inference"}: {criticalityLabel(entry.criticality)}
-          {entry.status === "suggested" ? " — waiting for validation" : ""}. A value set here wins.
+          {source === "cmdb" ? "From the CMDB" : "Suggested by v0cday"}: {proposalText(entry)}
+          {entry.status === "suggested" ? " — waiting for validation (Business context → Suggestions)" : ""}
+          {entry.status === "rejected" ? " — turned down" : ""}. A value set here wins.
         </div>
       ))}
       {kind === "asset" && asset && (
@@ -233,6 +234,8 @@ export function BusinessContextPage() {
           The set-up was skipped: priorities follow severities until services, zones or assets are described.
         </div>
       )}
+
+      <SuggestionsCard editable={editable} onChanged={refresh}/>
 
       <div style={{display: "grid", gridTemplateColumns: "1fr 2fr", gap: 16, marginBottom: 16}}>
         <div className="card">
@@ -604,13 +607,124 @@ function SummaryStep({ profile, services, zones }) {
   );
 }
 
+// ── Suggestions ────────────────────────────────────────────────────────────
+
+const SUGGESTION_TABS = [
+  ["pending", "To review"], ["applied", "Applied"], ["rejected", "Turned down"], ["overridden", "Your value wins"],
+];
+
+/** What v0cday suggests from scans, devices and accounts, and the person's
+ * decisions: a criticality of 4 or 5 waits here until accepted. */
+function SuggestionsCard({ editable, onChanged }) {
+  const [items, setItems] = useState(null);
+  const [tab, setTab] = useState("pending");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try { setItems((await businessContextApi.suggestions()).items); setError(""); }
+    catch (e) { setError(e.message); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const run = async (action) => {
+    setBusy(true); setError(""); setMessage("");
+    try { setMessage(await action()); await load(); await onChanged?.(); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const refresh = () => run(async () => refreshText(await businessContextApi.refreshSuggestions()));
+  const decide = (decision, list) => run(async () => {
+    const r = await businessContextApi.decide(decision, subjectsOf(list));
+    const what = decision === "accept" ? "accepted" : "turned down";
+    const findings = r.findings_updated ? ` ${r.findings_updated} open finding${r.findings_updated > 1 ? "s" : ""} changed priority.` : "";
+    return `${r.updated} suggestion${r.updated > 1 ? "s" : ""} ${what}.${findings}`;
+  });
+
+  if (items === null) return error ? <div style={{color: "var(--err)", fontSize: 13, marginBottom: 16}}>{error}</div> : null;
+  const groups = groupSuggestions(items);
+  const shown = groups[tab] || [];
+  return (
+    <div className="card" style={{marginBottom: 16}}>
+      <div className="card-head" style={{display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12}}>
+        <div>
+          <div className="card-title">Suggestions
+            {groups.pending.length > 0 && <span className="tag brand" style={{height: 20, fontSize: 11, marginLeft: 8}}>{groups.pending.length} to review</span>}
+          </div>
+          <div style={{fontSize: 12, color: "var(--text-3)", marginTop: 2}}>
+            Read from scans (open ports, names), the device inventory and the directory. Criticality 4–5 waits for you; the rest applies at once.
+          </div>
+        </div>
+        <div style={{display: "flex", gap: 8}}>
+          {editable && tab === "pending" && groups.pending.length > 1 && (
+            <button className="btn btn-sm" disabled={busy} onClick={() => decide("accept", groups.pending)}><Icons.Check size={11}/> Accept all</button>
+          )}
+          {editable && <button className="btn btn-sm" disabled={busy} onClick={refresh}><Icons.Refresh size={11} className={busy ? "spin" : ""}/> Read again</button>}
+        </div>
+      </div>
+      <div style={{padding: "10px 16px 0"}}><div className="tabs">
+        {SUGGESTION_TABS.filter(([key]) => key !== "overridden" || groups.overridden.length).map(([key, label]) => (
+          <button key={key} className={`tab ${tab === key ? "active" : ""}`} onClick={() => setTab(key)}>
+            {label} <span className="badge">{groups[key].length}</span>
+          </button>
+        ))}
+      </div></div>
+      {(message || error) && (
+        <div style={{padding: "10px 16px 0", fontSize: 12.5, color: error ? "var(--err)" : "var(--text-1)"}}>{error || message}</div>
+      )}
+      <div className="card-body flush">
+        {shown.length === 0
+          ? <div className="empty" style={{padding: 22}}>{
+              tab === "pending" ? (items.length ? "Nothing to review." : "No suggestion yet: scans with open ports, an Intune inventory or an Entra directory bring them.")
+                                : "None."}</div>
+          : (
+            <table className="tbl">
+              <thead><tr><th>Subject</th><th style={{width: 230}}>Suggested</th><th>Why</th><th style={{width: 170}}></th></tr></thead>
+              <tbody>
+                {shown.map(item => (
+                  <tr key={`${item.kind}-${item.id}`}>
+                    <td>
+                      <div style={{color: "var(--text-0)", fontWeight: 500}}>{item.name}</div>
+                      <div className="muted" style={{fontSize: 11.5}}>{KIND_TITLES[item.kind]}</div>
+                    </td>
+                    <td>{proposalText(item)}</td>
+                    <td style={{fontSize: 12.5, color: "var(--text-2)"}}>
+                      {item.reasons.map(r => <div key={r}>{r}</div>)}
+                    </td>
+                    <td style={{textAlign: "right", whiteSpace: "nowrap"}}>
+                      {editable && item.status !== "validated" && (
+                        <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => decide("accept", [item])}><Icons.Check size={11}/> Accept</button>
+                      )}
+                      {editable && item.status !== "rejected" && (
+                        <button className="btn btn-sm" style={{marginLeft: 6}} disabled={busy} onClick={() => decide("reject", [item])}><Icons.X size={11}/> {item.status === "validated" ? "Withdraw" : "Reject"}</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+      </div>
+    </div>
+  );
+}
+
 // ── Reminder ───────────────────────────────────────────────────────────────
 
-/** Shown on the dashboard while the client's set-up was neither done nor skipped. */
+/** Shown on the dashboard while the client's set-up was neither done nor
+ * skipped, then while suggestions wait for a person. */
 export function SetupReminder({ open }) {
   const [profile, setProfile] = useState(null);
-  useEffect(() => { businessContextApi.profile().then(setProfile).catch(() => {}); }, []);
-  if (!canEdit() || !profile || profile.onboarding !== "pending") return null;
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    if (!canEdit()) return;
+    businessContextApi.profile().then(setProfile).catch(() => {});
+    businessContextApi.suggestions().then(r => setPending(r.pending)).catch(() => {});
+  }, []);
+  if (!canEdit() || !profile) return null;
+  const setup = profile.onboarding === "pending";
+  if (!setup && !pending) return null;
   const later = async () => {
     try { setProfile(await businessContextApi.setProfile({ onboarding: "skipped" })); } catch {}
   };
@@ -619,11 +733,16 @@ export function SetupReminder({ open }) {
                                   borderColor: "var(--brand-line)", background: "var(--brand-soft)"}}>
       <Icons.Target size={18} color="var(--brand)"/>
       <div style={{flex: 1}}>
-        <div style={{fontWeight: 600, color: "var(--text-0)", fontSize: 13.5}}>Set up this client's business context</div>
-        <div style={{fontSize: 12.5, color: "var(--text-2)"}}>CMDB or not, critical services, network zones: two minutes so findings get the right priority.</div>
+        <div style={{fontWeight: 600, color: "var(--text-0)", fontSize: 13.5}}>
+          {setup ? "Set up this client's business context" : `${pending} criticality suggestion${pending > 1 ? "s" : ""} to review`}
+        </div>
+        <div style={{fontSize: 12.5, color: "var(--text-2)"}}>
+          {setup ? "CMDB or not, critical services, network zones: two minutes so findings get the right priority."
+                 : "Domain controllers, servers, administrators… found by v0cday: their findings move up once you accept."}
+        </div>
       </div>
-      <button className="btn btn-sm" onClick={later}>Not now</button>
-      <button className="btn btn-sm btn-primary" onClick={open}>Set up</button>
+      {setup && <button className="btn btn-sm" onClick={later}>Not now</button>}
+      <button className="btn btn-sm btn-primary" onClick={open}>{setup ? "Set up" : "Review"}</button>
     </div>
   );
 }

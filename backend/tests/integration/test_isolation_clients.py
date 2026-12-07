@@ -150,6 +150,9 @@ CORPS = {
     ("POST", "/business-context/zones"): {"name": "pirate", "cidr": "10.10.0.0/16", "criticality": 5},
     ("POST", "/business-context/services"): {"name": "pirate", "criticality": 5},
     ("PUT", "/business-context/profile"): {"has_cmdb": True, "cmdb_tool": "glpi"},
+    ("POST", "/business-context/suggestions/decide"): {
+        "decision": "accept", "subjects": [{"kind": "device", "id": V.appareil}, {"kind": "account", "id": V.compte_annuaire}],
+    },
     # Sans corps, le test d'intégration relit la configuration enregistrée.
     ("POST", "/integrations/{provider}/test"): None,
 }
@@ -333,6 +336,8 @@ def donnees(db, workspace, tmp_path):
                                       detected_at=maintenant),
         models.BusinessContext(workspace_id=VOISIN, asset_id=V.asset, source="manual", criticality=5,
                                business_service="erp-voisin", owner="dsi@voisin.example"),
+        models.BusinessContext(workspace_id=VOISIN, device_id=V.appareil, source="inferred", status="suggested",
+                               criticality=4, reason="suggestion-voisin"),
         models.BusinessContext(workspace_id=VOISIN, network_zone_id=V.zone, source="manual", exposure="internet",
                                business_service="dmz-voisin"),
         models.LeakExposure(workspace_id=VOISIN, connection_id=V.connexion, email="compta@voisin.example",

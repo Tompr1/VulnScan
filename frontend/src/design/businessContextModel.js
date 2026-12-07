@@ -165,10 +165,52 @@ export function nextSteps(profile, counts) {
     const tool = labelOf(CMDB_TOOLS, profile.cmdb_tool);
     steps.push(`Importing from ${tool} is not available yet: what you describe here stays, and the import will complete it.`);
   } else {
-    steps.push("Without a CMDB, v0cday will propose criticalities from what scans find (domain controllers, databases, exposed services…); you validate the vital ones.");
+    steps.push("Without a CMDB, v0cday suggests criticalities from what scans, the device inventory and the directory reveal (domain controllers, databases, administrators…); you validate the vital ones under “Suggestions”.");
   }
   if (!counts.services) steps.push("No critical service yet: add the client's vital applications as folders, then put their targets in them.");
   if (!counts.zones) steps.push("No network zone yet: describing the DMZ and the server ranges gives every scan target there its context.");
   steps.push("Fine-tune any folder, target, device or account from its page (\"Business context\" button).");
   return steps;
+}
+
+// ── Suggestions (inferred from scans, devices, accounts) ───────────────────
+
+/** Suggestions by what is left to do: to review, applied, turned down, and
+ * those a person's own criticality overrides anyway. */
+export function groupSuggestions(items) {
+  const groups = { pending: [], applied: [], rejected: [], overridden: [] };
+  for (const item of items || []) {
+    if (item.status === "rejected") groups.rejected.push(item);
+    else if (item.overridden && item.status === "suggested") groups.overridden.push(item);
+    else if (item.status === "suggested") groups.pending.push(item);
+    else groups.applied.push(item);
+  }
+  return groups;
+}
+
+/** "Vital (5) · Internet-facing · Test" */
+export function proposalText(values) {
+  const parts = [];
+  if (values?.criticality != null) parts.push(criticalityLabel(values.criticality));
+  if (values?.exposure) parts.push(labelOf(EXPOSURE, values.exposure));
+  if (values?.environment) parts.push(labelOf(ENVIRONMENT, values.environment));
+  return parts.join(" · ") || "—";
+}
+
+/** What a refresh did, in one sentence. */
+export function refreshText(result) {
+  const parts = [];
+  if (result.suggested) parts.push(`${result.suggested} new to review`);
+  if (result.applied) parts.push(`${result.applied} applied`);
+  if (result.removed) parts.push(`${result.removed} withdrawn`);
+  if (!parts.length) return "Nothing new: the suggestions are up to date.";
+  const findings = result.findings_updated
+    ? ` ${result.findings_updated} open finding${result.findings_updated > 1 ? "s" : ""} changed priority.`
+    : "";
+  return `Suggestions: ${parts.join(", ")}.${findings}`;
+}
+
+/** The subjects to send to /suggestions/decide. */
+export function subjectsOf(items) {
+  return (items || []).map(i => ({ kind: i.kind, id: i.id }));
 }

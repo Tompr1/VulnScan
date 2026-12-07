@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 
 import {
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
-  nextSteps, originText, slaFormFrom, slaFromForm, EXPOSURE,
+  nextSteps, originText, slaFormFrom, slaFromForm, EXPOSURE, groupSuggestions, proposalText, refreshText, subjectsOf,
 } from "../src/design/businessContextModel.js";
 
 test("la criticité se lit en clair, avec le défaut signalé", () => {
@@ -75,6 +75,34 @@ test("le résumé dit quoi faire ensuite selon le profil", () => {
   assert.equal(avecGlpi.length, 2);
 
   const sansCmdb = nextSteps({ has_cmdb: false }, { services: 0, zones: 0 });
-  assert.match(sansCmdb[0], /propose criticalities/);
+  assert.match(sansCmdb[0], /suggests criticalities/);
   assert.equal(sansCmdb.length, 4);
+});
+
+test("les suggestions se rangent selon ce qu'il reste à faire", () => {
+  const items = [
+    { kind: "target", id: 1, status: "suggested", overridden: false },
+    { kind: "device", id: 2, status: "suggested", overridden: true },
+    { kind: "target", id: 3, status: "validated", overridden: false },
+    { kind: "account", id: 4, status: "rejected", overridden: true },
+  ];
+  const g = groupSuggestions(items);
+  assert.deepEqual([g.pending, g.overridden, g.applied, g.rejected].map(l => l.map(i => i.id)), [[1], [2], [3], [4]]);
+  assert.deepEqual(groupSuggestions(undefined), { pending: [], applied: [], rejected: [], overridden: [] });
+  assert.deepEqual(subjectsOf(items.slice(0, 2)), [{ kind: "target", id: 1 }, { kind: "device", id: 2 }]);
+});
+
+test("une proposition se lit en une ligne", () => {
+  assert.equal(proposalText({ criticality: 5, exposure: "internet", environment: "test" }), "Vital (5) · Internet-facing · Test");
+  assert.equal(proposalText({ exposure: "internet" }), "Internet-facing");
+  assert.equal(proposalText({}), "—");
+});
+
+test("le résultat d'une relecture se lit en une phrase", () => {
+  assert.equal(refreshText({ suggested: 2, applied: 1, removed: 0, findings_updated: 3 }),
+    "Suggestions: 2 new to review, 1 applied. 3 open findings changed priority.");
+  assert.equal(refreshText({ suggested: 0, applied: 0, removed: 1, findings_updated: 1 }),
+    "Suggestions: 1 withdrawn. 1 open finding changed priority.");
+  assert.equal(refreshText({ suggested: 0, applied: 0, removed: 0, unchanged: 4, findings_updated: 0 }),
+    "Nothing new: the suggestions are up to date.");
 });

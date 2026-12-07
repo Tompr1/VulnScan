@@ -13,7 +13,7 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -34,6 +34,7 @@ from app.business_context.domain import (
 )
 from app.business_context.priority import decide, policy_summary
 from app.business_context.profile import CmdbTool, Onboarding, Regulation, Sector
+from app.business_context import suggestions
 from app.business_context.repository import BusinessContextRepository, subject_of
 from app.db import models
 from app.risk.severity import Severity
@@ -167,6 +168,7 @@ def overview(user=Depends(_READERS), db: Session = Depends(get_db)):
         "profile": repository.profile(user["ws"]).to_json(),
         "zones": _zones(repository, user["ws"], entries),
         "described": described,
+        "suggestions_pending": suggestions.pending_count(db, user["ws"]),
     }
 
 
@@ -235,6 +237,46 @@ def delete_zone(zone_id: int, user=Depends(_WRITERS), db: Session = Depends(get_
     changed = repository.recompute_priorities(user["ws"])
     db.commit()
     return {"ok": True, "findings_updated": changed}
+
+
+# ── Suggestions (inferred from scans, devices and accounts) ─────────────────
+
+class SubjectRef(BaseModel):
+    kind: SubjectKind
+    id: int
+
+
+class DecisionBody(BaseModel):
+    decision: Literal["accept", "reject"]
+    subjects: list[SubjectRef] = Field(min_length=1, max_length=1000)
+
+
+@router.get("/suggestions")
+def list_suggestions(user=Depends(_READERS), db: Session = Depends(get_db)):
+    """What v0cday suggests and why: "suggested" ones wait for a person
+    (criticality 4-5), "validated" ones apply, "rejected" ones were turned
+    down. "overridden": a person's own criticality wins anyway."""
+    items = suggestions.list_suggestions(db, user["ws"])
+    pending = sum(1 for i in items if i["status"] == "suggested" and not i["overridden"])
+    return {"items": items, "pending": pending}
+
+
+@router.post("/suggestions/refresh")
+def refresh_suggestions(user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """Read the client's scans, devices and accounts again now."""
+    return suggestions.refresh_suggestions(db, user["ws"]).to_json()
+
+
+@router.post("/suggestions/decide")
+def decide_suggestions(body: DecisionBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """Accept or reject suggestions (another client's are ignored)."""
+    changed = suggestions.decide(
+        db, user["ws"], (Subject(s.kind, s.id) for s in body.subjects), body.decision == "accept", user.get("uid"),
+    )
+    db.flush()
+    findings_updated = BusinessContextRepository(db).recompute_priorities(user["ws"]) if changed else 0
+    db.commit()
+    return {"updated": changed, "findings_updated": findings_updated}
 
 
 # ── Why a finding has its priority ──────────────────────────────────────────

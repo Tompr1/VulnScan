@@ -5,7 +5,14 @@ import ssl
 import httpx
 
 # Ports to check for port scan
-COMMON_PORTS = [21, 22, 25, 53, 80, 443, 445, 3306, 5432, 6379, 8080, 8443, 9200, 27017]
+# Services worth testing, plus ports that tell a server's role, from which
+# its business criticality is suggested (app.business_context.inference):
+# Kerberos/LDAP (domain controller), SQL Server/Oracle (database), ESXi,
+# vCenter and Proxmox (hypervisor), Veeam (backup), mail, printers.
+COMMON_PORTS = [
+    21, 22, 25, 53, 80, 88, 110, 143, 389, 443, 445, 587, 636, 902, 993, 1433, 1521, 3306, 5432, 5480, 6379,
+    8006, 8080, 8443, 9100, 9200, 9392, 27017,
+]
 
 
 async def tcp_open(host: str, port: int, timeout: float) -> bool:

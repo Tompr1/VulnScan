@@ -72,6 +72,7 @@ class ScanJobRunner:
         announcers: Mapping[ScanType, CompletionAnnouncer] | None = None,
         credentials: VaultFactory | None = None,
         reference: ReferenceData | None = None,
+        after_done: Callable[[int], object] | None = None,
     ) -> None:
         self._repository = repository
         self._executors = executors
@@ -83,6 +84,10 @@ class ScanJobRunner:
         self._clock = clock
         self._announcers = dict(announcers or {})
         self._assigner = JobAssigner(repository, credentials or (lambda _workspace_id: InMemoryCredentialVault()))
+        # Called with the client's id once a job is done: what the job learnt
+        # (open ports, devices, accounts) refreshes its suggested business
+        # context (app.business_context.suggestions).
+        self._after_done = after_done
 
     # ── Use cases ────────────────────────────────────────────────────────
 
@@ -161,6 +166,7 @@ class ScanJobRunner:
             min_confidence_threshold=processor.min_confidence,
         ), finished_at)
         logger.info("Job #%d done: %d saved, %d dropped of %d", job.id, len(processed.saved), processed.dropped, processed.total)
+        self._refresh_after(job)
 
         summary = build_summary(
             job.id, job.target, job.scan_type, processed.saved, processed.severity_counts(), job.created_at, finished_at,
@@ -213,6 +219,14 @@ class ScanJobRunner:
             announcer.announce(job, saved, summary)
         except Exception as exc:  # the job itself succeeded: an alert failure must not fail it
             logger.warning("Completion announcement failed for job #%d: %s", job.id, exc)
+
+    def _refresh_after(self, job: ScanJobSnapshot) -> None:
+        if self._after_done is None:
+            return
+        try:
+            self._after_done(job.workspace_id)
+        except Exception as exc:  # the job itself succeeded: never fail it here
+            logger.warning("Business context refresh failed after job #%d: %s", job.id, exc)
 
     def _queue_ai_analysis(self, job: ScanJobSnapshot, saved_findings: int) -> None:
         try:

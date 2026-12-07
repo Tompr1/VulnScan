@@ -52,6 +52,9 @@ class ContextStatus(StrEnum):
     VALIDATED = "validated"
     # Proposed (by inference) and waiting for a person: not applied.
     SUGGESTED = "suggested"
+    # Proposed and turned down by a person: not applied, not proposed again
+    # while the facts stay the same.
+    REJECTED = "rejected"
 
 
 class SubjectKind(StrEnum):

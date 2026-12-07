@@ -299,6 +299,9 @@ export const businessContextApi = {
   createZone:      (body)           => api("/business-context/zones", { method: "POST", body }),
   updateZone:      (id, body)       => api(`/business-context/zones/${id}`, { method: "PATCH", body }),
   deleteZone:      (id)             => api(`/business-context/zones/${id}`, { method: "DELETE" }),
+  suggestions:     ()               => api("/business-context/suggestions"),
+  refreshSuggestions: ()            => api("/business-context/suggestions/refresh", { method: "POST" }),
+  decide:          (decision, subjects) => api("/business-context/suggestions/decide", { method: "POST", body: { decision, subjects } }),
 };
 
 // ── Reports ──────────────────────────────────────────────────────────
