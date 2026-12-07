@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { Icons, Status } from "./icons.jsx";
+import { Icons, Status, Prio } from "./icons.jsx";
 import { scanApi, credentialsApi, datasetsApi, settingsApi, integrationsApi, aiApi, slaApi, threatIntelApi, notificationPrefsApi, autoAiApi, slaAlertApi, autoReportApi, inventoryApi, canEdit, isAdmin, isGlobalAdmin } from "../api.js";
 
 function countPluginSelection(json) {
@@ -2058,6 +2058,10 @@ function IntegrationConfigModal({ app, close, onSaved }) {
   );
 }
 
+// Each SLA row is keyed by the severity that has this priority when nothing
+// is known of the asset (app.business_context.priority on the backend).
+const SLA_ROW_PRIORITY = { critical: "P1", high: "P2", medium: "P3", low: "P4", info: null };
+
 const NOTIFY_CHANNEL_OPTIONS = [
   "@security-leads", "@asset-owner", "@soc-team", "@devops",
   "#security-alerts", "#incidents", "email:security@company.com", "webhook",
@@ -2162,7 +2166,7 @@ function SLAPolicies() {
         <div>
           <div className="card-title">SLA Policies</div>
           <div className="card-sub" style={{marginTop: 0}}>
-            Define remediation deadlines per severity. Findings are flagged as <span style={{color: "var(--err)"}}>overdue</span> when the SLA expires without resolution.
+            Define remediation deadlines per business priority. A finding's priority comes from its severity and from what it hits (criticality, exposure, environment); with no business context, P1 is a critical finding, P2 high, P3 medium, P4 low. A deadline set on an asset wins over these. Findings are flagged as <span style={{color: "var(--err)"}}>overdue</span> when the SLA expires without resolution.
           </div>
         </div>
         <button className="btn btn-sm"><Icons.Download size={12}/> Export policy</button>
@@ -2172,7 +2176,7 @@ function SLAPolicies() {
         <table className="tbl" style={{marginBottom: 24}}>
           <thead>
             <tr>
-              <th style={{width: 110}}>Severity</th>
+              <th style={{width: 150}}>Priority</th>
               <th style={{width: 130}}>Initial response</th>
               <th style={{width: 140}}>Time to remediate</th>
               <th style={{width: 110}}>Escalate</th>
@@ -2182,7 +2186,12 @@ function SLAPolicies() {
           <tbody>
             {policies.map(p => (
               <tr key={p.sev}>
-                <td><span className={`sev sev-${p.sev}`}>{p.sev}</span></td>
+                <td>
+                  <div style={{display: "flex", alignItems: "center", gap: 8}}>
+                    <Prio p={SLA_ROW_PRIORITY[p.sev] || null}/>
+                    <span style={{fontSize: 11.5, color: "var(--text-3)"}}>{p.sev === "info" ? "informational" : `≈ ${p.sev}`}</span>
+                  </div>
+                </td>
                 <td>
                   <div style={{display: "flex", alignItems: "center", gap: 6}}>
                     <input className="form-input mono" type="number" value={p.hours}

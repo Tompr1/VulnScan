@@ -284,6 +284,16 @@ export const assetsApi = {
   renameTarget: (id, body) => api(`/assets/${id}/targets`, { method: "PATCH", body }),
 };
 
+// ── Business context & priorities ───────────────────────────────────
+// kind: asset | target | device | account
+export const businessContextApi = {
+  policy:          ()               => api("/business-context/policy"),
+  findingPriority: (id)             => api(`/business-context/findings/${id}`),
+  get:             (kind, id)       => api(`/business-context/${kind}/${id}`),
+  set:             (kind, id, body) => api(`/business-context/${kind}/${id}`, { method: "PUT", body }),
+  clear:           (kind, id)       => api(`/business-context/${kind}/${id}`, { method: "DELETE" }),
+};
+
 // ── Reports ──────────────────────────────────────────────────────────
 export const reportsApi = {
   list:        ()                  => api("/reports"),

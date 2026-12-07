@@ -4,10 +4,13 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_role
+from app.business_context.priority import invalid_sla_overrides
+from app.business_context.repository import BusinessContextRepository
 from app.db import models
 from app.discovery.known_targets import known_targets
 
@@ -24,7 +27,23 @@ class AssetCreate(BaseModel):
     default_profile_id: int | None = None
     default_credential_id: int | None = None
     tags: list[str] | None = None
+    # Remediation deadline in days by priority: {"P1": 1, "P3": 45}.
     sla_overrides: dict | None = None
+
+    @field_validator("sla_overrides")
+    @classmethod
+    def _check_sla(cls, value: dict | None) -> dict | None:
+        return _checked_sla_overrides(value)
+
+
+def _checked_sla_overrides(value: dict | None) -> dict | None:
+    if value:
+        invalid = invalid_sla_overrides(value)
+        if invalid:
+            raise ValueError(
+                f"sla_overrides takes days (1-3650) by priority P1-P4; invalid: {', '.join(invalid)}"
+            )
+    return value
 
 
 class AssetUpdate(BaseModel):
@@ -36,6 +55,11 @@ class AssetUpdate(BaseModel):
     default_credential_id: int | None = None
     tags: list[str] | None = None
     sla_overrides: dict | None = None
+
+    @field_validator("sla_overrides")
+    @classmethod
+    def _check_sla(cls, value: dict | None) -> dict | None:
+        return _checked_sla_overrides(value)
 
 
 def _serialize(a: models.Asset, db: Session) -> dict:
@@ -302,6 +326,10 @@ def update_asset(
         a.tags_json = json.dumps(data["tags"] or [])
     if "sla_overrides" in data:
         a.sla_overrides_json = json.dumps(data["sla_overrides"]) if data["sla_overrides"] else None
+    if "parent_id" in data or "sla_overrides" in data:
+        # The asset inherits another folder's context, or other deadlines.
+        db.flush()
+        BusinessContextRepository(db).recompute_priorities(user["ws"])
 
     db.commit()
     db.refresh(a)
@@ -333,7 +361,18 @@ def delete_asset(
         models.ScanJob.asset_id == asset_id,
     ).update({models.ScanJob.asset_id: None}, synchronize_session="fetch")
 
+    # The business context said about the asset and its targets goes with it
+    # (the foreign keys cascade too; SQLite does not enforce them).
+    target_ids = select(models.AssetTarget.id).where(
+        models.AssetTarget.workspace_id == user["ws"], models.AssetTarget.asset_id == asset_id
+    )
+    db.execute(delete(models.BusinessContext).where(
+        models.BusinessContext.workspace_id == user["ws"],
+        or_(models.BusinessContext.asset_id == asset_id, models.BusinessContext.asset_target_id.in_(target_ids)),
+    ))
     db.delete(a)
+    db.flush()
+    BusinessContextRepository(db).recompute_priorities(user["ws"])
     db.commit()
     return {"ok": True, "deleted_asset_id": asset_id}
 
@@ -451,6 +490,8 @@ def asset_targets(
         reg = aliases.get(slot["target"])
         out.append({
             **slot,
+            # Registered targets carry a business context (/business-context/target/<id>).
+            "id": reg.id if reg else None,
             "name": reg.name if reg else None,
             "credential_id": reg.credential_id if reg else None,
             "last_scan_at": slot["last_scan_at"].isoformat() if slot["last_scan_at"] else None,

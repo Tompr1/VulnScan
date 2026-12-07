@@ -33,6 +33,7 @@ from app.api.routes_inventory import router as inventory_router
 from app.api.routes_identities import router as identities_router
 from app.api.routes_leak_sources import router as leak_sources_router
 from app.api.routes_access import router as access_router
+from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
 from app.api.validation import install_validation_error_handler
@@ -356,6 +357,24 @@ def _run_migrations(db: Session) -> None:
         ALTER TABLE asset_targets
             ADD COLUMN IF NOT EXISTS name VARCHAR(255),
             ADD COLUMN IF NOT EXISTS credential_id INTEGER REFERENCES credentials(id) ON DELETE SET NULL;
+        """,
+        # Business priority P1-P4 (app.business_context; the
+        # business_contexts table comes from create_all).
+        """
+        ALTER TABLE findings ADD COLUMN IF NOT EXISTS priority VARCHAR(2);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_findings_priority ON findings (priority);
+        """,
+        # Findings saved before priorities existed: no business context was
+        # known then, and without one the priority is the severity. New
+        # findings always get theirs when saved, so this only ever touches
+        # the old ones and is harmless at every boot.
+        """
+        UPDATE findings SET priority = CASE severity
+            WHEN 'critical' THEN 'P1' WHEN 'high' THEN 'P2'
+            WHEN 'medium' THEN 'P3' WHEN 'low' THEN 'P4' END
+        WHERE priority IS NULL AND severity IN ('critical', 'high', 'medium', 'low');
         """,
         # Threat Intel "present on my fleet": link the findings saved before
         # finding_cves existed (create_all) to the CVEs their text names —
@@ -1172,6 +1191,7 @@ app.include_router(identities_router)
 app.include_router(leak_sources_router)
 app.include_router(inventory_router)
 app.include_router(access_router)
+app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)
 

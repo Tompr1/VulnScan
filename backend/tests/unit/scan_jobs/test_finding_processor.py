@@ -1,5 +1,7 @@
 import pytest
 
+from app.business_context.domain import ContextValues, EffectiveContext, Exposure
+from app.business_context.priority import Priority
 from app.risk.severity import Severity
 from app.scan_jobs.filtering import FindingFilterPolicy
 from app.scan_jobs.processing import FindingProcessor
@@ -122,8 +124,8 @@ def test_la_politique_sla_est_ajoutee_apres_la_remediation_du_plugin():
     saved = process_one(finding("Header", severity="medium", remediation="Add the header."))
 
     assert saved.remediation == (
-        "Add the header.\n\n[SLA POLICY] This is a MEDIUM severity vulnerability with a 30-day "
-        "remediation SLA. Plan patching during the next maintenance window. Review if compensating "
+        "Add the header.\n\n[SLA POLICY] This is a MEDIUM severity vulnerability. Its remediation "
+        "deadline follows its business priority (P1-P4). Plan patching during the next maintenance window. Review if compensating "
         "controls are already in place."
     )
 
@@ -194,3 +196,41 @@ def test_les_cve_d_un_constat_sont_relevees_pour_le_threat_intel():
     saved = process_one(raw)
 
     assert saved.cve_ids == ("CVE-2021-40438", "CVE-2021-41524", "CVE-2021-41773", "CVE-2021-42013", "CVE-2021-44790")
+
+
+# ── Priorité métier ───────────────────────────────────────────────────────────
+
+def test_sans_contexte_metier_la_priorite_suit_la_severite_et_le_delai_aussi():
+    saved = process_one(finding("Debug console", severity="high"))
+
+    assert (saved.priority, saved.sla_days) == (Priority.P2, 7)
+
+
+def test_un_constat_informatif_n_a_pas_de_priorite():
+    saved = process_one(finding("Banner", severity="info"))
+
+    assert (saved.priority, saved.sla_days) == (None, 365)
+
+
+def test_la_criticite_change_la_priorite_mais_pas_le_risque_technique():
+    critique = EffectiveContext(ContextValues(criticality=5, exposure=Exposure.INTERNET), sla_overrides={"P1": 1})
+
+    saved = process_one(finding("Debug console", severity="medium"), context_for=lambda device, account: critique)
+
+    assert (saved.risk_score, saved.severity) == (5.5, Severity.MEDIUM)
+    assert (saved.priority, saved.sla_days) == (Priority.P1, 1)
+
+
+def test_le_contexte_est_demande_pour_l_appareil_ou_le_compte_du_constat():
+    demandes = []
+
+    def contexte(device, account):
+        demandes.append((device, account))
+        return EffectiveContext()
+
+    processor(context_for=contexte).process(
+        [finding("Device", device_id=40), finding("Account", directory_account_id=50), finding("Scan")],
+        TARGET, suppressed=set(),
+    )
+
+    assert demandes == [(40, None), (None, 50), (None, None)]

@@ -26,7 +26,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import or_, select
 
 from app.api import (
-    routes_access, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_credentials,
+    routes_access, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_business_context,
+    routes_credentials,
     routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_identities, routes_integrations,
     routes_inventory, routes_leak_sources, routes_probe_agent, routes_probes, routes_reports, routes_scan,
     routes_settings, routes_threat_intel, routes_web_auth,
@@ -55,7 +56,7 @@ ROUTERS = [
     routes_auth, routes_credentials, routes_datasets, routes_scan, routes_settings, routes_graph,
     routes_integrations, routes_ai, routes_api_scanner, routes_iac_scanner, routes_web_auth,
     routes_threat_intel, routes_assets, routes_reports, routes_events, routes_analytics, routes_inventory,
-    routes_access, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources,
+    routes_access, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources, routes_business_context,
 ]
 
 
@@ -115,6 +116,9 @@ VALEURS_DE_CHEMIN = {
     "probe_id": V.sonde,
     "workspace_id": VOISIN,
     "discovery_id": V.decouverte,
+    "finding_id": V.finding,
+    "subject_kind": "asset",
+    "subject_id": V.asset,
 }
 
 # Paramètres de requête → objet du voisin visé.
@@ -139,6 +143,7 @@ CORPS = {
     ("PUT", "/probes/clients/{workspace_id}/execution"): {"scan_types": ["internal"]},
     ("POST", "/probes"): {"workspace_id": VOISIN, "name": "pirate"},
     ("POST", "/analytics/discover"): {"network_range": "10.0.0.0/30"},
+    ("PUT", "/business-context/{subject_kind}/{subject_id}"): {"criticality": 5, "owner": "pirate"},
     # Sans corps, le test d'intégration relit la configuration enregistrée.
     ("POST", "/integrations/{provider}/test"): None,
 }
@@ -179,6 +184,11 @@ APPELS_CROISES = [
     ("GET", f"/reports/{V.job_client}/download", {"params": {"template_id": V.modele_rapport}}),
     ("GET", "/analytics/diff", {"params": {"job_a": V.job_client, "job_b": V.job}}),
     ("GET", "/analytics/compare", {"params": {"job_a": V.job_client, "job_b": V.job}}),
+    *[
+        (methode, f"/business-context/{genre}/{ident}", {"json": {"criticality": 5}} if methode == "PUT" else {})
+        for genre, ident in (("target", V.cible_asset), ("device", V.appareil), ("account", V.compte_annuaire))
+        for methode in ("GET", "PUT", "DELETE")
+    ],
 ]
 
 
@@ -310,6 +320,8 @@ def donnees(db, workspace, tmp_path):
                                      detected_at=maintenant),
         models.DirectoryAccountChange(account_id=V.compte_annuaire, kind="role_assigned", subject="role-voisin",
                                       detected_at=maintenant),
+        models.BusinessContext(workspace_id=VOISIN, asset_id=V.asset, source="manual", criticality=5,
+                               business_service="erp-voisin", owner="dsi@voisin.example"),
         models.LeakExposure(workspace_id=VOISIN, connection_id=V.connexion, email="compta@voisin.example",
                             source="hibp", leak="fuite-voisin", title="Fuite voisin", password_exposed=True),
         models.CredentialRiskDetection(workspace_id=VOISIN, connection_id=V.connexion, detection_id="det-voisin",

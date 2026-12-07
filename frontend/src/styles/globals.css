@@ -581,6 +581,26 @@ table { border-collapse: collapse; width: 100%; }
 .pip-low      { background: var(--sev-low); }
 .pip-info     { background: var(--sev-info); }
 
+/* Business priority P1 (first) … P4: outlined, so it never reads as a severity. */
+.prio {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+.prio-P1 { color: var(--sev-critical); background: var(--sev-critical-bg); }
+.prio-P2 { color: var(--sev-high);     background: var(--sev-high-bg); }
+.prio-P3 { color: var(--sev-medium);   background: var(--sev-medium-bg); }
+.prio-P4 { color: var(--sev-low);      background: var(--sev-low-bg); }
+.prio-none { color: var(--text-3); border-color: var(--line-strong); }
+
 .kev {
   display: inline-flex;
   align-items: center;

@@ -71,6 +71,13 @@ export function Sev({ s }) {
   return <span className={`sev sev-${s}`}>{s}</span>;
 }
 
+// Business priority of a finding (P1 first … P4), from its severity and
+// what it hits; "—" for informational findings, which have none.
+export function Prio({ p, title }) {
+  if (!p) return <span className="prio prio-none" title={title || "No priority (informational)"}>—</span>;
+  return <span className={`prio prio-${p}`} title={title || `Business priority ${p}`}>{p}</span>;
+}
+
 export function Pip({ s }) {
   return <span className={`pip pip-${s}`} />;
 }

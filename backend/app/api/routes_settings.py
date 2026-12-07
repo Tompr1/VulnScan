@@ -1,6 +1,7 @@
 """
 Settings API — manage platform configuration from the UI.
 """
+import copy
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.access.domain import Role
 from app.access.repository import SqlAccessRepository
 from app.api.deps import get_db, require_global_admin, require_role, require_shared_reader
+from app.business_context.repository import BusinessContextRepository
 from app.core.config import settings
 from app.core.password import PASSWORD_MIN_LENGTH, hash_password, verify_password
 from app.core.platform_settings import (
@@ -498,13 +500,16 @@ def _redact_url(url: str) -> str:
 
 # ─── SLA Policies ─────────────────────────────────────────────────────────────
 
+# The days of each row are the client's remediation deadline for a business
+# priority (app.business_context.priority): "sev" is the severity that gets
+# that priority on an asset of unknown context, kept as the row's key.
 DEFAULT_SLA = {
     "policies": [
-        {"sev": "critical", "days": 2,  "hours": 4,  "escalate": True,  "notify": ["@security-leads"]},
-        {"sev": "high",     "days": 7,  "hours": 24, "escalate": True,  "notify": ["@asset-owner"]},
-        {"sev": "medium",   "days": 30, "hours": 72, "escalate": False, "notify": ["@asset-owner"]},
-        {"sev": "low",      "days": 90, "hours": 0,  "escalate": False, "notify": []},
-        {"sev": "info",     "days": 365,"hours": 0,  "escalate": False, "notify": []},
+        {"sev": "critical", "priority": "P1",   "days": 2,  "hours": 4,  "escalate": True,  "notify": ["@security-leads"]},
+        {"sev": "high",     "priority": "P2",   "days": 7,  "hours": 24, "escalate": True,  "notify": ["@asset-owner"]},
+        {"sev": "medium",   "priority": "P3",   "days": 30, "hours": 72, "escalate": False, "notify": ["@asset-owner"]},
+        {"sev": "low",      "priority": "P4",   "days": 90, "hours": 0,  "escalate": False, "notify": []},
+        {"sev": "info",     "priority": "none", "days": 365,"hours": 0,  "escalate": False, "notify": []},
     ],
     "breach_action": "notify",                # notify | ticket | page | block
     "business_hours_only": False,
@@ -515,7 +520,7 @@ DEFAULT_SLA = {
 
 @router.get("/sla")
 def get_sla(user=Depends(require_role("admin")), db: Session = Depends(get_db)):
-    return get_workspace_setting(db, user["ws"], "sla", DEFAULT_SLA)
+    return get_workspace_setting(db, user["ws"], "sla", copy.deepcopy(DEFAULT_SLA))
 
 
 class SLAUpdate(BaseModel):
@@ -528,17 +533,26 @@ class SLAUpdate(BaseModel):
 
 @router.put("/sla")
 def put_sla(body: SLAUpdate, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
-    current = get_workspace_setting(db, user["ws"], "sla", DEFAULT_SLA)
+    # A copy: updating the defaults themselves would change every client's.
+    current = get_workspace_setting(db, user["ws"], "sla", copy.deepcopy(DEFAULT_SLA))
     incoming = body.dict(exclude_unset=True)
     current.update(incoming)
     set_workspace_setting(db, user["ws"], "sla", current)
+    _apply_deadlines(db, user["ws"])
     return current
 
 
 @router.post("/sla/reset")
 def reset_sla(user=Depends(require_role("admin")), db: Session = Depends(get_db)):
     set_workspace_setting(db, user["ws"], "sla", DEFAULT_SLA)
+    _apply_deadlines(db, user["ws"])
     return DEFAULT_SLA
+
+
+def _apply_deadlines(db: Session, workspace_id: int) -> None:
+    """The open findings take the client's new deadlines."""
+    BusinessContextRepository(db).recompute_priorities(workspace_id)
+    db.commit()
 
 
 # ── Notification Preferences ───────────────────────────────────────────────

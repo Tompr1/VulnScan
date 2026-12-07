@@ -275,6 +275,10 @@ class Finding(Base):
 
     compliance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_kev: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Business priority P1 (first) … P4, from the severity and the business
+    # context of what the finding hits (app.business_context). None for
+    # informational findings. The risk score stays technical.
+    priority: Mapped[str | None] = mapped_column(String(2), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     # Set on inventory audit findings: the device page the alert links to.
     device_id: Mapped[int | None] = mapped_column(
@@ -716,3 +720,53 @@ class ProbeEvent(Base):
     job_id: Mapped[int | None] = mapped_column(ForeignKey("scan_jobs.id", ondelete="SET NULL"), nullable=True)
     detail: Mapped[str] = mapped_column(Text, default="")
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
+class BusinessContext(Base):
+    """What one source (a person, the client's CMDB, an inference) says about
+    the business context of one subject: an asset or folder, a scan target,
+    an Intune device or a directory account (app.business_context). Exactly
+    one subject column is set."""
+
+    __tablename__ = "business_contexts"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "source", name="uq_business_context_asset_source"),
+        UniqueConstraint("asset_target_id", "source", name="uq_business_context_target_source"),
+        UniqueConstraint("device_id", "source", name="uq_business_context_device_source"),
+        UniqueConstraint("directory_account_id", "source", name="uq_business_context_account_source"),
+        CheckConstraint(
+            "(CASE WHEN asset_id IS NULL THEN 0 ELSE 1 END"
+            " + CASE WHEN asset_target_id IS NULL THEN 0 ELSE 1 END"
+            " + CASE WHEN device_id IS NULL THEN 0 ELSE 1 END"
+            " + CASE WHEN directory_account_id IS NULL THEN 0 ELSE 1 END) = 1",
+            name="ck_business_context_one_subject",
+        ),
+        CheckConstraint("criticality IS NULL OR criticality BETWEEN 1 AND 5", name="ck_business_context_criticality"),
+        CheckConstraint("source IN ('manual', 'cmdb', 'inferred')", name="ck_business_context_source"),
+        CheckConstraint("status IN ('validated', 'suggested')", name="ck_business_context_status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    asset_id: Mapped[int | None] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), nullable=True)
+    asset_target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("asset_targets.id", ondelete="CASCADE"), nullable=True
+    )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_devices.id", ondelete="CASCADE"), nullable=True
+    )
+    directory_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("directory_accounts.id", ondelete="CASCADE"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(String(16))      # manual | cmdb | inferred
+    status: Mapped[str] = mapped_column(String(16), default="validated")  # validated | suggested
+    criticality: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1 … 5
+    exposure: Mapped[str | None] = mapped_column(String(16), nullable=True)  # internet | internal | isolated
+    environment: Mapped[str | None] = mapped_column(String(16), nullable=True)  # production | staging | test
+    business_service: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Why an inference or a CMDB says so (shown next to a suggestion).
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

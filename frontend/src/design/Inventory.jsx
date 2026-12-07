@@ -342,7 +342,7 @@ function IssueBody({ issue }) {
         </div>
       )}
       <div style={{marginTop: 12, fontSize: 11.5, color: "var(--text-3)"}}>
-        Status {issue.status}{issue.sla_days != null ? ` · SLA ${issue.sla_days} days` : ""} · finding #{issue.id} (job #{issue.job_id})
+        Status {issue.status}{issue.priority ? ` · priority ${issue.priority}` : ""}{issue.sla_days != null ? ` · SLA ${issue.sla_days} days` : ""} · finding #{issue.id} (job #{issue.job_id})
       </div>
     </div>
   );

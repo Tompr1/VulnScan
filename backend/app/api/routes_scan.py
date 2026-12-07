@@ -385,6 +385,7 @@ def job_detail(
                 "confidence": f.confidence,
                 "is_kev": f.is_kev,
                 "status": f.status,
+                "priority": f.priority,
                 "sla_days": f.sla_days,
                 "compliance_json": f.compliance_json,
                 "created_at": f.created_at.isoformat() if f.created_at else None,

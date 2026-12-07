@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Icons, Sev, Risk, Status } from "./icons.jsx";
-import { scanApi, aiApi, canEdit } from "../api.js";
+import { Icons, Sev, Risk, Status, Prio } from "./icons.jsx";
+import { scanApi, aiApi, businessContextApi, canEdit } from "../api.js";
 import { parseProgress } from "./Jobs.jsx";
 import { ReportPreviewModal } from "./Assets.jsx";
 
@@ -15,6 +15,7 @@ function adaptFinding(f, target) {
     cvss: f.cvss_base,
     confidence: f.confidence,
     sla: f.sla_days,
+    priority: f.priority ?? null,
     kev: !!f.is_kev,
     cve: extractCve(f.references_json),
     desc: f.description,
@@ -150,6 +151,7 @@ export function JobDetail({ job: jobProp, back, openDrawer }) {
           <table className="tbl">
             <thead>
               <tr>
+                <th style={{width: 70}}>Priority</th>
                 <th style={{width: 90}}>Severity</th>
                 <th>Finding</th>
                 <th style={{width: 200}}>Host</th>
@@ -161,6 +163,7 @@ export function JobDetail({ job: jobProp, back, openDrawer }) {
             <tbody>
               {visible.map(f => (
                 <tr key={f.id} className="clickable" onClick={() => openDrawer({ ...f, _jobId: job.id })}>
+                  <td><Prio p={f.priority}/></td>
                   <td><div style={{display: "flex", gap: 6, alignItems: "center"}}><Sev s={f.severity}/>{f.kev && <span className="kev">KEV</span>}</div></td>
                   <td>
                     <div style={{color: "var(--text-0)", fontWeight: 500, fontSize: 13.5}}>{f.title}</div>
@@ -622,11 +625,53 @@ function AIResultModal({ analysisId, close }) {
   );
 }
 
+const CONTEXT_LABELS = {
+  exposure: { internet: "Internet-facing", internal: "Internal network", isolated: "Isolated network" },
+  environment: { production: "Production", staging: "Staging", test: "Test" },
+};
+
+// Why a finding has its priority: the reasons, and the business context it
+// was read from (criticality, exposure, environment, service, owner).
+function PriorityWhy({ why }) {
+  const c = why.context || {};
+  const current = why.current || {};
+  const changed = current.priority !== why.priority || current.sla_days !== why.sla_days;
+  return (
+    <div style={{marginTop: 24}}>
+      <div className="eyebrow">Why this priority</div>
+      <ul style={{margin: "6px 0 0", paddingLeft: 18, fontSize: 13, lineHeight: 1.7, color: "var(--text-1)"}}>
+        {(current.reasons || []).map(r => <li key={r}>{r}</li>)}
+      </ul>
+      {changed && (
+        <div style={{marginTop: 6, fontSize: 12, color: "var(--text-3)"}}>
+          With today's context it would be {current.priority || "no priority"} ({current.sla_days} days): closed findings keep their history.
+        </div>
+      )}
+      <dl className="dl" style={{marginTop: 10}}>
+        <dt>Criticality</dt><dd>{c.criticality}/5{c.criticality_known ? "" : " (not set)"}</dd>
+        {c.exposure && <><dt>Exposure</dt><dd>{CONTEXT_LABELS.exposure[c.exposure] || c.exposure}</dd></>}
+        {c.environment && <><dt>Environment</dt><dd>{CONTEXT_LABELS.environment[c.environment] || c.environment}</dd></>}
+        {c.business_service && <><dt>Service</dt><dd>{c.business_service}</dd></>}
+        {c.owner && <><dt>Owner</dt><dd>{c.owner}</dd></>}
+      </dl>
+    </div>
+  );
+}
+
 export function FindingDrawer({ finding, close, openDevice, openAccount }) {
   const [tab, setTab] = useState("overview");
   const [aiMatch, setAiMatch] = useState(null); // {entry, analysis} or null
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState("");
+  const [why, setWhy] = useState(null); // why the finding has its priority
+
+  useEffect(() => {
+    setWhy(null);
+    if (!finding?.id) return;
+    let live = true;
+    businessContextApi.findingPriority(finding.id).then(r => { if (live) setWhy(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [finding?.id]);
 
   if (!finding) return null;
   const f = finding;
@@ -703,6 +748,7 @@ export function FindingDrawer({ finding, close, openDevice, openAccount }) {
         <div style={{padding: "20px 24px 0"}}>
           <h2 style={{fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600, color: "var(--text-0)", letterSpacing: "-0.01em", lineHeight: 1.3}}>{f.title}</h2>
           <div style={{display: "flex", gap: 16, marginTop: 12, flexWrap: "wrap"}}>
+            <div><div style={{fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em"}}>Priority</div><div style={{marginTop: 4}}><Prio p={why ? why.priority : f.priority}/></div></div>
             <div><div style={{fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em"}}>Risk</div><div style={{marginTop: 4}}><Risk score={f.risk}/></div></div>
             <div><div style={{fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em"}}>CVSS</div><div className="mono" style={{marginTop: 4, fontSize: 14, color: "var(--text-0)", fontWeight: 600}}>{f.cvss != null ? f.cvss : "—"}</div></div>
             <div><div style={{fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em"}}>Confidence</div><div className="mono" style={{marginTop: 4, fontSize: 14, color: "var(--text-0)", fontWeight: 600}}>{f.confidence != null ? `${(f.confidence * 100).toFixed(0)}%` : "—"}</div></div>
@@ -725,6 +771,7 @@ export function FindingDrawer({ finding, close, openDevice, openAccount }) {
           {tab === "overview" && (
             <div>
               <div style={{fontSize: 14, lineHeight: 1.7, color: "var(--text-1)", whiteSpace: "pre-wrap"}}>{f.desc || "No description available."}</div>
+              {why && <PriorityWhy why={why}/>}
               <div style={{marginTop: 24}}>
                 <div className="eyebrow">Details</div>
                 <dl className="dl">
