@@ -155,6 +155,11 @@ def normalize(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text))
 
 
+def slug(text: str, limit: int = 60) -> str:
+    """For a file name: "Société Łódź" → "societe-odz"."""
+    return normalize(text).replace(" ", "-")[:limit].strip("-")
+
+
 def guess_mapping(headers: Sequence[str]) -> dict[str, int | None]:
     """For each field, the index of the column that seems to hold it (each
     column used once; GLPI's "Item - Name" style prefixes are tolerated)."""
@@ -402,8 +407,8 @@ def match(records: Sequence[CmdbRecord], candidates: Iterable[Candidate]) -> Mat
     return Matches({i: tuple(s) for i, s in by_record.items()}, by_subject)
 
 
-def target_keys(target: str) -> set[str]:
-    """What recognizes a scan target: its address, or its host name."""
+def target_host(target: str) -> str:
+    """The host of a scan target: "https://[fe80::1]:8443/x" → "fe80::1"."""
     text = (target or "").strip()
     if "://" in text:
         text = text.split("://", 1)[1]
@@ -412,6 +417,12 @@ def target_keys(target: str) -> set[str]:
         text = text[1:text.index("]")]
     elif text.count(":") == 1:
         text = text.split(":", 1)[0]
+    return text
+
+
+def target_keys(target: str) -> set[str]:
+    """What recognizes a scan target: its address, or its host name."""
+    text = target_host(target)
     addresses = parse_addresses(text)
     if addresses:
         return {f"ip:{addresses[0]}"}

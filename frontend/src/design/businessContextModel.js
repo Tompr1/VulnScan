@@ -308,3 +308,62 @@ export function glpiStatusText(connection, now = new Date()) {
   const prefix = connection.last_sync_status === "error" ? "Last sync failed" : "Synced";
   return `${prefix} ${when(connection.last_sync_at)}${connection.last_sync_message ? `: ${connection.last_sync_message}` : "."}`;
 }
+
+// ── What to handle first ───────────────────────────────────────────────────
+
+export const PRIORITY_KEYS = ["P1", "P2", "P3", "P4", "none"];
+export const REPORT_FORMATS = [
+  { value: "pdf", label: "PDF" }, { value: "xlsx", label: "Excel" },
+  { value: "csv", label: "CSV" }, { value: "md", label: "Markdown" },
+];
+
+/** The deadline of a finding, as people say it. */
+export function deadlineText(item) {
+  const left = item?.days_left;
+  if (left == null) return "No deadline";
+  if (left < -1) return `${-left} days late`;
+  if (left === -1) return "1 day late";
+  if (left === 0) return "Due today";
+  if (left === 1) return "Due tomorrow";
+  return `In ${left} days`;
+}
+
+/** The filters in force, one chip each (the list is of all findings when none). */
+export function filterChips(filters) {
+  const chips = [];
+  if (filters.withoutService) chips.push({ key: "service", label: "Without a business service" });
+  else if (filters.service != null) chips.push({ key: "service", label: `Service: ${filters.service}` });
+  if (filters.priority) chips.push({ key: "priority", label: filters.priority === "none" ? "No priority" : filters.priority });
+  if (filters.overdue) chips.push({ key: "overdue", label: "Past their deadline" });
+  return chips;
+}
+
+/** Remove one chip's filter. */
+export function withoutFilter(filters, key) {
+  if (key === "service") { const { service, withoutService, ...rest } = filters; return rest; }
+  const { [key]: _, ...rest } = filters;
+  return rest;
+}
+
+/** A line for the dashboard: what is open first and what is late. */
+export function workloadHeadline(counts) {
+  if (!counts) return "";
+  const urgent = (counts.P1?.open || 0) + (counts.P2?.open || 0);
+  const late = PRIORITY_KEYS.reduce((n, k) => n + (counts[k]?.overdue || 0), 0);
+  if (!urgent && !late) return "Nothing urgent: no P1 or P2 finding open, no deadline passed.";
+  const parts = [];
+  if (urgent) parts.push(`${urgent} P1–P2 finding${urgent > 1 ? "s" : ""} open`);
+  if (late) parts.push(`${late} past ${late > 1 ? "their" : "its"} deadline`);
+  return `${parts.join(", ")}.`;
+}
+
+/** Query of the workload view: only the filters that are set. */
+export function workloadQuery({ service, withoutService, priority, overdue, limit } = {}) {
+  const params = new URLSearchParams();
+  if (withoutService) params.set("without_service", "true");
+  else if (service != null) params.set("service", service);
+  if (priority) params.set("priority", priority);
+  if (overdue) params.set("overdue", "true");
+  if (limit) params.set("limit", String(limit));
+  return params.toString();
+}

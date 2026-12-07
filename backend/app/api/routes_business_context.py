@@ -16,7 +16,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -35,7 +36,7 @@ from app.business_context.domain import (
 )
 from app.business_context.priority import decide, policy_summary
 from app.business_context.profile import CmdbTool, Onboarding, Regulation, Sector
-from app.business_context import cmdb_connector, cmdb_store, suggestions
+from app.business_context import cmdb_connector, cmdb_export, cmdb_store, service_report, suggestions, workload
 from app.business_context.glpi import ITEMTYPES, GlpiClient, GlpiError, GlpiSettings, api_url
 from app.core.crypto import encrypt_str
 from app.core.job_queue import CmdbSyncQueue, QueueUnavailableError, get_job_queue
@@ -366,6 +367,74 @@ def cmdb_add_targets(body: AddTargetsBody, user=Depends(_WRITERS), db: Session =
         raise HTTPException(404, "Folder not found")
     added = cmdb_store.add_targets(db, user["ws"], body.item_ids, body.asset_id)
     return {"added": added, **cmdb_store.sync_cmdb(db, user["ws"]).to_json()}
+
+
+# ── What to handle first, reports per business service, CMDB export ────────
+
+@router.get("/workload")
+def workload_view(
+    service: str | None = Query(None, max_length=255),
+    without_service: bool = False,
+    priority: str | None = Query(None, pattern="^(P1|P2|P3|P4|none)$"),
+    overdue: bool = False,
+    limit: int = Query(200, ge=1, le=1000),
+    user=Depends(_READERS), db: Session = Depends(get_db),
+):
+    """The client's current open findings, the first to handle first: by
+    business priority, then deadline. Counts and services are of all of
+    them; the list follows the filters."""
+    now = datetime.now(timezone.utc)
+    items = workload.open_findings(db, user["ws"], now)
+    overview = workload.summary(items, now)
+    if service is not None or without_service:
+        items = workload.of_service(items, None if without_service else service)
+    if priority:
+        items = [i for i in items if i.priority == priority]
+    if overdue:
+        items = [i for i in items if i.overdue(now)]
+    return {
+        "now": now.isoformat(), **overview, "total": len(items),
+        "items": [workload.to_json(i, now) for i in items[:limit]],
+    }
+
+
+@router.get("/services/report")
+def service_report_download(
+    service: str | None = Query(None, max_length=255),
+    format: str = Query("pdf", pattern="^(pdf|xlsx|csv|md)$"),
+    user=Depends(_READERS), db: Session = Depends(get_db),
+):
+    """The report of one business service (left out: the findings without
+    one), for its owners."""
+    now = datetime.now(timezone.utc)
+    items = workload.of_service(workload.open_findings(db, user["ws"], now), service)
+    report = service_report.ServiceReport(_client_name(db, user["ws"]), (service or "").strip() or None, items, now)
+    media_type, extension = service_report.FORMATS[format]
+    return _download(service_report.render(report, format), media_type, report.file_name(extension))
+
+
+@router.get("/cmdb/export")
+def cmdb_export_download(
+    format: str = Query("xlsx", pattern="^(csv|xlsx)$"),
+    user=Depends(_READERS), db: Session = Depends(get_db),
+):
+    """The light CMDB: every scanned host and managed device with its
+    business context, in columns the CMDB import reads back."""
+    now = datetime.now(timezone.utc)
+    table = cmdb_export.rows(db, user["ws"], workload.open_findings(db, user["ws"], now))
+    media_type, extension = cmdb_export.FORMATS[format]
+    return _download(cmdb_export.render(table, format), media_type,
+                     cmdb_export.file_name(_client_name(db, user["ws"]), extension, now))
+
+
+def _client_name(db: Session, workspace_id: int) -> str:
+    workspace = db.get(models.Workspace, workspace_id)
+    return workspace.name if workspace is not None else f"Client #{workspace_id}"
+
+
+def _download(content: bytes, media_type: str, file_name: str) -> Response:
+    return Response(content, media_type=media_type,
+                    headers={"Content-Disposition": f'attachment; filename="{file_name}"'})
 
 
 # ── CMDB tool connection (GLPI) ─────────────────────────────────────────────

@@ -695,6 +695,7 @@ function CmdbCard({ editable, onChanged }) {
             {admin && <button className={`btn btn-sm ${glpi ? "" : "btn-primary"}`} onClick={() => setGlpiOpen(true)}>
               <Icons.External size={11}/> {glpi ? "GLPI settings" : "Connect GLPI"}
             </button>}
+            <CmdbExportButton onError={setError}/>
             <button className={`btn btn-sm ${glpi ? "" : "btn-primary"}`} onClick={() => inputRef.current?.click()}>
               <Icons.Download size={11} style={{transform: "rotate(180deg)"}}/> {imported ? "Import a file" : "Import a CMDB export"}
             </button>
@@ -725,6 +726,21 @@ function CmdbCard({ editable, onChanged }) {
                               onSaved={async (text) => { setGlpiOpen(false); setMessage(text); await load(); }}/>}
       {file && <CmdbImportModal file={file} close={() => setFile(null)}
                                 onImported={async (text) => { setFile(null); setMessage(text); setTab("matched"); await load(); await onChanged?.(); }}/>}
+    </div>
+  );
+}
+
+/** The light CMDB as v0cday knows it, to hand over or edit and import back. */
+function CmdbExportButton({ onError }) {
+  const [busy, setBusy] = useState(false);
+  const run = async (fmt) => {
+    setBusy(true);
+    try { await businessContextApi.exportCmdb(fmt); } catch (e) { onError(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{display: "flex"}} title="Every scanned host and managed device with its business context: a first CMDB to hand over, or to edit and import back">
+      <button className="btn btn-sm" disabled={busy} onClick={() => run("xlsx")}><Icons.Download size={11}/> Export</button>
+      <button className="btn btn-sm" disabled={busy} onClick={() => run("csv")} style={{marginLeft: -1}}>CSV</button>
     </div>
   );
 }

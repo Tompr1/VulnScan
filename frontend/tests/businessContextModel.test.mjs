@@ -6,6 +6,7 @@ import {
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
   nextSteps, originText, slaFormFrom, slaFromForm, EXPOSURE, groupSuggestions, proposalText, refreshText, subjectsOf,
   canImport, importText, withColumn, glpiForm, glpiBody, glpiStatusText,
+  deadlineText, filterChips, withoutFilter, workloadHeadline, workloadQuery,
 } from "../src/design/businessContextModel.js";
 
 test("la criticité se lit en clair, avec le défaut signalé", () => {
@@ -149,4 +150,37 @@ test("l'état de la dernière synchro se lit en une ligne", () => {
   assert.equal(glpiStatusText({ last_sync_status: "error", last_sync_at: "2026-12-06T09:00:00Z", last_sync_message: "Bad token." }, now),
     "Last sync failed 27 h ago: Bad token.");
   assert.equal(glpiStatusText({ last_sync_status: "ok", last_sync_at: "2026-12-01T12:00:00Z" }, now), "Synced 6 days ago.");
+});
+
+test("l'échéance d'un finding se dit en jours", () => {
+  assert.deepEqual([-28, -1, 0, 1, 5, null].map(days_left => deadlineText({ days_left })),
+    ["28 days late", "1 day late", "Due today", "Due tomorrow", "In 5 days", "No deadline"]);
+});
+
+test("chaque filtre actif devient une puce qu'on peut retirer", () => {
+  const filtres = { service: "ERP", priority: "none", overdue: true };
+  assert.deepEqual(filterChips(filtres).map(c => c.label), ["Service: ERP", "No priority", "Past their deadline"]);
+  assert.deepEqual(filterChips({ withoutService: true, service: "x" }).map(c => c.label), ["Without a business service"]);
+  assert.deepEqual(filterChips({ service: "" }).map(c => c.label), ["Service: "]);
+  assert.deepEqual(withoutFilter(filtres, "service"), { priority: "none", overdue: true });
+  assert.deepEqual(withoutFilter({ withoutService: true, overdue: true }, "service"), { overdue: true });
+  assert.deepEqual(withoutFilter(filtres, "overdue"), { service: "ERP", priority: "none" });
+});
+
+test("le tableau de bord résume l'urgent et le retard", () => {
+  const vide = { P1: { open: 0, overdue: 0 }, P2: { open: 0, overdue: 0 }, P3: { open: 4, overdue: 0 } };
+  assert.equal(workloadHeadline(vide), "Nothing urgent: no P1 or P2 finding open, no deadline passed.");
+  assert.equal(workloadHeadline({ P1: { open: 1, overdue: 1 }, P3: { open: 2, overdue: 1 } }),
+    "1 P1–P2 finding open, 2 past their deadline.");
+  assert.equal(workloadHeadline({ P2: { open: 3, overdue: 0 } }), "3 P1–P2 findings open.");
+  assert.equal(workloadHeadline({ P4: { open: 1, overdue: 1 } }), "1 past its deadline.");
+  assert.equal(workloadHeadline(null), "");
+});
+
+test("la requête de la vue ne porte que les filtres posés", () => {
+  assert.equal(workloadQuery({}), "");
+  assert.equal(workloadQuery({ service: "ERP & Paie", priority: "P1", overdue: true, limit: 5 }),
+    "service=ERP+%26+Paie&priority=P1&overdue=true&limit=5");
+  assert.equal(workloadQuery({ withoutService: true, service: "x" }), "without_service=true");
+  assert.equal(workloadQuery({ service: "" }), "service=");
 });

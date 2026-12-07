@@ -1,3 +1,4 @@
+import { workloadQuery } from "./design/businessContextModel.js";
 // API client — wraps fetch with bearer-token auth + JSON handling.
 //
 // VITE_API_URL behavior:
@@ -312,7 +313,29 @@ export const businessContextApi = {
   saveGlpi:        (body)           => api("/business-context/cmdb/glpi", { method: "PUT", body }),
   syncGlpi:        ()               => api("/business-context/cmdb/glpi/sync", { method: "POST" }),
   forgetGlpi:      ()               => api("/business-context/cmdb/glpi", { method: "DELETE" }),
+  workload:        (params = {})    => api(`/business-context/workload?${workloadQuery(params)}`),
+  serviceReport:   (service, fmt)   => downloadFile(`/business-context/services/report?${new URLSearchParams(
+                                         service == null ? { format: fmt } : { service, format: fmt })}`, `service.${fmt}`),
+  exportCmdb:      (fmt)            => downloadFile(`/business-context/cmdb/export?format=${fmt}`, `cmdb.${fmt}`),
 };
+
+/** Download a file the API makes (it needs the session's token). */
+async function downloadFile(path, fallbackName) {
+  const token = getToken();
+  const res = await fetch(`${API}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { const body = await res.json(); msg = typeof body.detail === "string" ? body.detail : msg; } catch {}
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const m = (res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = m ? m[1] : fallbackName;
+  document.body.appendChild(a); a.click();
+  a.remove(); URL.revokeObjectURL(url);
+}
 
 function cmdbForm(file, mapping, scale) {
   const form = new FormData();
