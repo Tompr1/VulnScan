@@ -10,6 +10,7 @@ import {
   CMDB_TOOLS, CRITICALITY, ENVIRONMENT, EXPOSURE, REGULATIONS, SECTORS, WIZARD_STEPS,
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
   nextSteps, originText, slaFormFrom, slaFromForm, groupSuggestions, proposalText, refreshText, subjectsOf,
+  CMDB_FIELDS, canImport, importText, withColumn,
 } from "./businessContextModel.js";
 
 const KIND_TITLES = { asset: "folder", target: "target", device: "device", account: "account", zone: "network zone" };
@@ -236,6 +237,7 @@ export function BusinessContextPage() {
       )}
 
       <SuggestionsCard editable={editable} onChanged={refresh}/>
+      <CmdbCard editable={editable} onChanged={refresh}/>
 
       <div style={{display: "grid", gridTemplateColumns: "1fr 2fr", gap: 16, marginBottom: 16}}>
         <div className="card">
@@ -604,6 +606,246 @@ function SummaryStep({ profile, services, zones }) {
         {nextSteps(profile, { services: services.length, zones: zones.length }).map(s => <li key={s}>{s}</li>)}
       </ul>
     </>
+  );
+}
+
+// ── CMDB ───────────────────────────────────────────────────────────────────
+
+const CMDB_TABS = [["matched", "Recognized"], ["never_scanned", "Never scanned"], ["not_in_cmdb", "Not in the CMDB"]];
+
+/** The client's last CMDB import and its reconciliation with what v0cday
+ * scans and manages. */
+function CmdbCard({ editable, onChanged }) {
+  const [data, setData] = useState(null);
+  const [tab, setTab] = useState("matched");
+  const [file, setFile] = useState(null);       // chosen file: opens the import window
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const inputRef = React.useRef(null);
+
+  const load = useCallback(async () => {
+    try { setData(await businessContextApi.cmdb()); setError(""); }
+    catch (e) { setError(e.message); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const forget = async () => {
+    if (!confirm("Forget the CMDB import? Its items and the context they gave are removed (what people set stays).")) return;
+    try { await businessContextApi.forgetCmdb(); setMessage("CMDB import forgotten."); await load(); await onChanged?.(); }
+    catch (e) { setError(e.message); }
+  };
+
+  if (!data) return error ? <div style={{color: "var(--err)", fontSize: 13, marginBottom: 16}}>{error}</div> : null;
+  const imported = data.import;
+  const groups = {
+    matched: data.items.filter(i => i.matches.length),
+    never_scanned: data.items.filter(i => !i.matches.length),
+    not_in_cmdb: data.not_in_cmdb,
+  };
+  return (
+    <div className="card" style={{marginBottom: 16}}>
+      <div className="card-head" style={{display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12}}>
+        <div>
+          <div className="card-title">CMDB</div>
+          <div style={{fontSize: 12, color: "var(--text-3)", marginTop: 2}}>
+            {imported
+              ? `${imported.file_name || "Import"} · ${new Date(imported.imported_at).toLocaleString("en-US", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})} · ${data.counts.items} items, ${data.counts.matched} recognized`
+              : "Import the client's CMDB export (CSV or Excel from GLPI, ServiceNow, iTop or a spreadsheet): its criticalities go to the targets and devices it describes."}
+          </div>
+        </div>
+        {editable && (
+          <div style={{display: "flex", gap: 8}}>
+            {imported && <button className="btn btn-sm" onClick={forget}><Icons.Trash size={11}/> Forget</button>}
+            <button className="btn btn-sm btn-primary" onClick={() => inputRef.current?.click()}>
+              <Icons.Download size={11} style={{transform: "rotate(180deg)"}}/> {imported ? "Import again" : "Import a CMDB export"}
+            </button>
+            <input ref={inputRef} type="file" accept=".csv,.txt,.xlsx,.xlsm" style={{display: "none"}}
+                   onChange={e => { setFile(e.target.files?.[0] || null); e.target.value = ""; }}/>
+          </div>
+        )}
+      </div>
+      {(message || error) && <div style={{padding: "10px 16px 0", fontSize: 12.5, color: error ? "var(--err)" : "var(--text-1)"}}>{error || message}</div>}
+      {imported && (
+        <>
+          <div style={{padding: "10px 16px 0"}}><div className="tabs">
+            {CMDB_TABS.map(([key, label]) => (
+              <button key={key} className={`tab ${tab === key ? "active" : ""}`} onClick={() => setTab(key)}>
+                {label} <span className="badge">{groups[key].length}</span>
+              </button>
+            ))}
+          </div></div>
+          <div className="card-body flush">
+            {tab === "not_in_cmdb"
+              ? <NotInCmdbTable rows={groups.not_in_cmdb}/>
+              : <CmdbItemsTable items={groups[tab]} selectable={editable && tab === "never_scanned"}
+                                onAdded={async (text) => { setMessage(text); await load(); await onChanged?.(); }}/>}
+          </div>
+        </>
+      )}
+      {file && <CmdbImportModal file={file} close={() => setFile(null)}
+                                onImported={async (text) => { setFile(null); setMessage(text); setTab("matched"); await load(); await onChanged?.(); }}/>}
+    </div>
+  );
+}
+
+function CmdbItemsTable({ items, selectable, onAdded }) {
+  const [selected, setSelected] = useState([]);
+  const [folders, setFolders] = useState([]);
+  const [folder, setFolder] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (selectable) assetsApi.list().then(list => setFolders(list.map(a => ({ value: a.id, label: a.name })))).catch(() => {});
+  }, [selectable]);
+  if (!items.length) return <div className="empty" style={{padding: 22}}>None.</div>;
+  const toggle = (id) => setSelected(selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id]);
+  const add = async () => {
+    setBusy(true); setError("");
+    try {
+      const r = await businessContextApi.cmdbAddTargets(selected, Number(folder));
+      setSelected([]);
+      await onAdded(`${r.added} scan target${r.added === 1 ? "" : "s"} added to the folder.`);
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      {selectable && (
+        <div style={{display: "flex", gap: 8, alignItems: "center", padding: "10px 16px", borderBottom: "1px solid var(--line)", fontSize: 12.5}}>
+          <span className="muted">Put the selected items in a folder as scan targets:</span>
+          <select className="form-input" style={{height: 28, maxWidth: 220}} value={folder} onChange={e => setFolder(e.target.value)}>
+            <option value="">Choose a folder…</option>
+            {folders.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
+          </select>
+          <button className="btn btn-sm btn-primary" disabled={busy || !folder || !selected.length} onClick={add}>
+            <Icons.Plus size={11}/> Add {selected.length || ""}
+          </button>
+          {error && <span style={{color: "var(--err)"}}>{error}</span>}
+        </div>
+      )}
+      <table className="tbl">
+        <thead><tr>
+          {selectable && <th style={{width: 34}}></th>}
+          <th>Item</th><th style={{width: 230}}>Context</th><th>Service · owner</th><th>{selectable ? "Row" : "Recognized as"}</th>
+        </tr></thead>
+        <tbody>
+          {items.map(item => (
+            <tr key={item.id}>
+              {selectable && <td><input type="checkbox" checked={selected.includes(item.id)} onChange={() => toggle(item.id)}
+                                        disabled={!item.addresses.length && !item.name}/></td>}
+              <td>
+                <div style={{color: "var(--text-0)", fontWeight: 500}}>{item.name || item.addresses[0] || item.serial}</div>
+                <div className="mono muted" style={{fontSize: 11.5}}>{[...item.addresses, item.serial].filter(Boolean).join(" · ")}</div>
+                {item.problems.map(p => <div key={p} style={{fontSize: 11.5, color: "var(--sev-medium)"}}>{p}</div>)}
+              </td>
+              <td>{proposalText(item)}</td>
+              <td style={{fontSize: 12.5}}>{[item.business_service, item.owner].filter(Boolean).join(" · ") || <span className="muted">—</span>}</td>
+              <td style={{fontSize: 12.5}}>
+                {selectable ? <span className="muted">{item.row}</span> : item.matches.map(m => (
+                  <div key={`${m.kind}-${m.id}-${m.name}`}>{m.name} <span className="muted">{KIND_TITLES[m.kind]}{m.folder ? ` in ${m.folder}` : ""}</span></div>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function NotInCmdbTable({ rows }) {
+  if (!rows.length) return <div className="empty" style={{padding: 22}}>Everything scanned or managed is in the CMDB.</div>;
+  return (
+    <table className="tbl">
+      <thead><tr><th>Scanned or managed, missing from the CMDB</th><th style={{width: 140}}>Kind</th><th>Folder</th></tr></thead>
+      <tbody>
+        {rows.map(r => (
+          <tr key={`${r.kind}-${r.id}-${r.name}-${r.asset_id}`}>
+            <td style={{color: "var(--text-0)"}}>{r.name}</td>
+            <td className="muted" style={{fontSize: 12.5}}>{KIND_TITLES[r.kind]}</td>
+            <td style={{fontSize: 12.5}}>{r.folder || <span className="muted">—</span>}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Which column holds what, checked on the first items before importing. */
+function CmdbImportModal({ file, close, onImported }) {
+  const [preview, setPreview] = useState(null);
+  const [mapping, setMapping] = useState(null);
+  const [scale, setScale] = useState("ascending");
+  const [loadError, setLoadError] = useState("");
+
+  const read = useCallback(async (nextMapping, nextScale) => {
+    try {
+      const r = await businessContextApi.cmdbPreview(file, nextMapping, nextScale);
+      setPreview(r); setMapping(r.mapping); setScale(r.scale); setLoadError("");
+    } catch (e) { setLoadError(e.message); }
+  }, [file]);
+  useEffect(() => { read(null, null); }, [read]);
+
+  const { submit, submitting, error } = useSubmit(async () => {
+    const r = await businessContextApi.cmdbImport(file, mapping, scale);
+    await onImported(importText(r));
+  }, async () => {});
+
+  const change = (field, value) => { const next = withColumn(mapping, field, value); setMapping(next); read(next, scale); };
+  return (
+    <Modal title={`Import ${file.name}`} icon={Icons.FileText} close={close} onSubmit={submit} width={900}
+           submitting={submitting} error={error || loadError} submitLabel="Import" submittingLabel="Importing…"
+           canSubmit={!!preview && canImport(mapping)}>
+      {!preview && !loadError && <div className="muted" style={{fontSize: 13}}>Reading the file…</div>}
+      {preview && (
+        <>
+          <div className="form-help" style={{marginTop: -4}}>
+            {preview.rows} rows. Check which column holds what: each item is recognized by its name, IP address or serial number.
+            This import replaces the previous one; what people set by hand still wins.
+          </div>
+          <div style={{display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10}}>
+            {CMDB_FIELDS.map(f => (
+              <Field key={f.value} label={f.label}>
+                <select className="form-input" value={mapping?.[f.value] ?? ""} onChange={e => change(f.value, e.target.value)}>
+                  <option value="">— none —</option>
+                  {preview.headers.map((h, i) => <option key={i} value={i}>{h}</option>)}
+                </select>
+              </Field>
+            ))}
+          </div>
+          {mapping?.criticality != null && (
+            <Field label="Criticality scale">
+              <div style={{display: "flex", gap: 8}}>
+                {[["ascending", "5 is the most critical"], ["descending", "1 is the most critical (ServiceNow)"]].map(([value, label]) => (
+                  <button key={value} type="button" className={`btn btn-sm ${scale === value ? "btn-primary" : ""}`}
+                          onClick={() => { setScale(value); read(mapping, value); }}>{label}</button>
+                ))}
+              </div>
+            </Field>
+          )}
+          <div>
+            <div className="eyebrow" style={{marginBottom: 6}}>First items, as they will be read</div>
+            <table className="tbl">
+              <thead><tr><th>Item</th><th>Context</th><th>Service · owner</th></tr></thead>
+              <tbody>
+                {preview.preview.map(r => (
+                  <tr key={r.row}>
+                    <td>
+                      <div style={{color: "var(--text-0)"}}>{r.name || r.addresses[0] || r.serial}</div>
+                      <div className="mono muted" style={{fontSize: 11.5}}>{[...r.addresses, r.serial].filter(Boolean).join(" · ")}</div>
+                    </td>
+                    <td>
+                      {proposalText(r)}
+                      {r.problems.map(p => <div key={p} style={{fontSize: 11.5, color: "var(--sev-medium)"}}>{p}</div>)}
+                    </td>
+                    <td style={{fontSize: 12.5}}>{[r.business_service, r.owner].filter(Boolean).join(" · ") || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
 

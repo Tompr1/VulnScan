@@ -167,6 +167,22 @@ class BusinessContextRepository:
         row.updated_by_user_id = user_id
         row.updated_at = datetime.now(timezone.utc)
 
+    def rows_of(self, workspace_id: int, source: ContextSource) -> dict[Subject, models.BusinessContext]:
+        """The rows ``source`` wrote for the client, by subject."""
+        rows = {}
+        for row in self._db.scalars(select(models.BusinessContext).where(
+            models.BusinessContext.workspace_id == workspace_id,
+            models.BusinessContext.source == source.value,
+        ).order_by(models.BusinessContext.id)):
+            subject = next(
+                (Subject(kind, getattr(row, column)) for kind, column in _SUBJECT_COLUMN.items()
+                 if getattr(row, column) is not None),
+                None,
+            )
+            if subject is not None:
+                rows[subject] = row
+        return rows
+
     def updated_at(self, workspace_id: int, subject: Subject) -> dict[str, datetime]:
         rows = self._db.scalars(self._query(workspace_id, subject)).all()
         return {row.source: row.updated_at for row in rows}

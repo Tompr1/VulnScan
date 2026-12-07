@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
@@ -34,7 +34,7 @@ from app.business_context.inference import (
     suggest_for_device,
     suggest_for_target,
 )
-from app.business_context.repository import _SUBJECT_COLUMN, BusinessContextRepository, _entry
+from app.business_context.repository import BusinessContextRepository, _entry
 from app.db import models
 
 logger = logging.getLogger(__name__)
@@ -86,11 +86,6 @@ def refresh_suggestions(db: Session, workspace_id: int) -> RefreshResult:
     if changed:
         logger.info("Workspace #%d: suggestions %s", workspace_id, counts)
     return RefreshResult(**counts, findings_updated=findings_updated)
-
-
-def refresh_in_new_session(session_factory: Callable[[], Session], workspace_id: int) -> RefreshResult:
-    with session_factory() as db:
-        return refresh_suggestions(db, workspace_id)
 
 
 def list_suggestions(db: Session, workspace_id: int) -> list[dict]:
@@ -256,19 +251,7 @@ def _account_suggestions(db: Session, workspace_id: int) -> dict[Subject, Sugges
 
 
 def _inferred_rows(db: Session, workspace_id: int) -> dict[Subject, models.BusinessContext]:
-    rows = {}
-    for row in db.scalars(select(models.BusinessContext).where(
-        models.BusinessContext.workspace_id == workspace_id,
-        models.BusinessContext.source == ContextSource.INFERRED.value,
-    ).order_by(models.BusinessContext.id)):
-        subject = next(
-            (Subject(kind, getattr(row, column)) for kind, column in _SUBJECT_COLUMN.items()
-             if getattr(row, column) is not None),
-            None,
-        )
-        if subject is not None:
-            rows[subject] = row
-    return rows
+    return BusinessContextRepository(db).rows_of(workspace_id, ContextSource.INFERRED)
 
 
 def _json_list(raw: str | None) -> list:

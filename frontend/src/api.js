@@ -302,7 +302,20 @@ export const businessContextApi = {
   suggestions:     ()               => api("/business-context/suggestions"),
   refreshSuggestions: ()            => api("/business-context/suggestions/refresh", { method: "POST" }),
   decide:          (decision, subjects) => api("/business-context/suggestions/decide", { method: "POST", body: { decision, subjects } }),
+  cmdb:            ()               => api("/business-context/cmdb"),
+  cmdbPreview:     (file, mapping, scale) => api("/business-context/cmdb/preview", { method: "POST", body: cmdbForm(file, mapping, scale) }),
+  cmdbImport:      (file, mapping, scale) => api("/business-context/cmdb/import", { method: "POST", body: cmdbForm(file, mapping, scale) }),
+  forgetCmdb:      ()               => api("/business-context/cmdb", { method: "DELETE" }),
+  cmdbAddTargets:  (item_ids, asset_id) => api("/business-context/cmdb/add-targets", { method: "POST", body: { item_ids, asset_id } }),
 };
+
+function cmdbForm(file, mapping, scale) {
+  const form = new FormData();
+  form.append("file", file);
+  if (mapping) form.append("mapping", JSON.stringify(mapping));
+  if (scale) form.append("scale", scale);
+  return form;
+}
 
 // ── Reports ──────────────────────────────────────────────────────────
 export const reportsApi = {

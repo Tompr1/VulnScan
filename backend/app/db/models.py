@@ -743,6 +743,28 @@ class NetworkZone(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class CmdbItem(Base):
+    """A configuration item of the client's last CMDB import: what it says
+    and the row it came from. Its business context goes to the scan targets
+    and devices it matches (app.business_context.cmdb_store)."""
+
+    __tablename__ = "cmdb_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    row_number: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    addresses: Mapped[str] = mapped_column(Text, default="")  # space separated
+    serial: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    criticality: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    environment: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    exposure: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    business_service: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    problems: Mapped[str] = mapped_column(Text, default="")  # one per line
+    raw_json: Mapped[str] = mapped_column(Text, default="{}")  # the row as exported
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class BusinessContext(Base):
     """What one source (a person, the client's CMDB, an inference) says about
     the business context of one subject: an asset or folder, a scan target,

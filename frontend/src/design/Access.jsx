@@ -511,7 +511,7 @@ const DATA_LABELS = {
   inventory_device_apps: "device apps", inventory_device_changes: "device changes",
   inventory_audit_runs: "inventory audits", access_grants: "access grants", client_group_members: "client group memberships",
   workspace_settings: "settings", audit_logs: "audit log entries",
-  business_contexts: "business context entries", network_zones: "network zones",
+  business_contexts: "business context entries", network_zones: "network zones", cmdb_items: "CMDB items",
 };
 
 /** Deleting a client: shows everything that goes with it, then asks for its name. */

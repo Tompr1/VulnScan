@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
   nextSteps, originText, slaFormFrom, slaFromForm, EXPOSURE, groupSuggestions, proposalText, refreshText, subjectsOf,
+  canImport, importText, withColumn,
 } from "../src/design/businessContextModel.js";
 
 test("la criticité se lit en clair, avec le défaut signalé", () => {
@@ -71,7 +72,7 @@ test("l'assistant ne quitte la question CMDB qu'avec une réponse complète", ()
 
 test("le résumé dit quoi faire ensuite selon le profil", () => {
   const avecGlpi = nextSteps({ has_cmdb: true, cmdb_tool: "glpi" }, { services: 2, zones: 1 });
-  assert.match(avecGlpi[0], /^Importing from GLPI is not available yet/);
+  assert.match(avecGlpi[0], /^Import its GLPI export \(CSV or Excel\)/);
   assert.equal(avecGlpi.length, 2);
 
   const sansCmdb = nextSteps({ has_cmdb: false }, { services: 0, zones: 0 });
@@ -105,4 +106,20 @@ test("le résultat d'une relecture se lit en une phrase", () => {
     "Suggestions: 1 withdrawn. 1 open finding changed priority.");
   assert.equal(refreshText({ suggested: 0, applied: 0, removed: 0, unchanged: 4, findings_updated: 0 }),
     "Nothing new: the suggestions are up to date.");
+});
+
+test("un import a besoin d'une colonne pour reconnaître chaque élément", () => {
+  assert.equal(canImport({ name: null, address: null, serial: null, criticality: 2 }), false);
+  assert.equal(canImport({ address: 0 }), true);
+  assert.equal(canImport({ serial: 0 }), true);
+  assert.equal(canImport(null), false);
+  assert.deepEqual(withColumn({ name: 0 }, "criticality", "3"), { name: 0, criticality: 3 });
+  assert.deepEqual(withColumn({ name: 0 }, "name", ""), { name: null });
+});
+
+test("le résultat d'un import se lit en une phrase", () => {
+  assert.equal(importText({ items: 4, matched_items: 3, findings_updated: 1, import: { skipped_count: 1 } }),
+    "4 items imported, 3 recognized among what v0cday scans or manages, 1 row skipped. 1 open finding changed priority.");
+  assert.equal(importText({ items: 1, matched_items: 0, findings_updated: 0, import: { skipped_count: 0 } }),
+    "1 item imported, 0 recognized among what v0cday scans or manages.");
 });

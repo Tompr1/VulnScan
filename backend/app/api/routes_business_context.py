@@ -11,11 +11,12 @@ recomputes the client's open findings.
 from __future__ import annotations
 
 import ipaddress
+import json
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -34,7 +35,20 @@ from app.business_context.domain import (
 )
 from app.business_context.priority import decide, policy_summary
 from app.business_context.profile import CmdbTool, Onboarding, Regulation, Sector
-from app.business_context import suggestions
+from app.business_context import cmdb_store, suggestions
+from app.business_context.cmdb import (
+    ASCENDING,
+    DESCENDING,
+    MAX_FILE_BYTES,
+    CmdbFileError,
+    CmdbRecord,
+    Table,
+    check_mapping,
+    guess_mapping,
+    guess_scale,
+    parse_records,
+    read_table,
+)
 from app.business_context.repository import BusinessContextRepository, subject_of
 from app.db import models
 from app.risk.severity import Severity
@@ -277,6 +291,119 @@ def decide_suggestions(body: DecisionBody, user=Depends(_WRITERS), db: Session =
     findings_updated = BusinessContextRepository(db).recompute_priorities(user["ws"]) if changed else 0
     db.commit()
     return {"updated": changed, "findings_updated": findings_updated}
+
+
+# ── CMDB import and reconciliation ──────────────────────────────────────────
+
+class AddTargetsBody(BaseModel):
+    item_ids: list[int] = Field(min_length=1, max_length=1000)
+    asset_id: int
+
+
+@router.post("/cmdb/preview")
+async def cmdb_preview(
+    file: UploadFile = File(...), mapping: str | None = Form(None), scale: str | None = Form(None),
+    user=Depends(_WRITERS),
+):
+    """The columns of an export, which field each one seems to hold (or the
+    mapping sent), and its first items read with it. Stores nothing."""
+    table = await _uploaded_table(file)
+    columns = _mapping(mapping, table) if mapping else guess_mapping(table.headers)
+    scale = _scale(scale) if scale else _guessed_scale(table, columns)
+    parsed = parse_records(Table(table.headers, table.rows[:8]), columns, scale)
+    return {
+        "file_name": file.filename,
+        "headers": list(table.headers),
+        "mapping": columns,
+        "scale": scale,
+        "rows": len(table.rows),
+        "preview": [_record(r) for r in parsed.records[:5]],
+        "can_import": any(columns[f] is not None for f in ("name", "address", "serial")),
+    }
+
+
+@router.post("/cmdb/import")
+async def cmdb_import(
+    file: UploadFile = File(...), mapping: str = Form(...), scale: str = Form(ASCENDING),
+    user=Depends(_WRITERS), db: Session = Depends(get_db),
+):
+    """Replace the client's CMDB items with this export and give their
+    context to the targets and devices they match."""
+    table = await _uploaded_table(file)
+    columns = _mapping(mapping, table)
+    scale = _scale(scale)
+    parsed = parse_records(table, columns, scale)
+    if not parsed.records:
+        raise HTTPException(422, "No item could be read: every row lacks a name, an IP address and a serial number.")
+    cmdb_store.save_import(db, user["ws"], file.filename or "", table, columns, scale, parsed, user.get("uid"))
+    repository = BusinessContextRepository(db)
+    profile = repository.profile(user["ws"])
+    if profile.has_cmdb is not True:
+        repository.save_profile(user["ws"], profile.with_changes(has_cmdb=True, updated_at=datetime.now(timezone.utc)))
+    result = cmdb_store.sync_cmdb(db, user["ws"])
+    return {"import": cmdb_store.import_summary(db, user["ws"]), **result.to_json()}
+
+
+@router.get("/cmdb")
+def cmdb_reconciliation(user=Depends(_READERS), db: Session = Depends(get_db)):
+    """The last import, its items and what each matches, and what is
+    scanned or managed but missing from the CMDB."""
+    return cmdb_store.reconciliation(db, user["ws"])
+
+
+@router.delete("/cmdb")
+def cmdb_forget(user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """Forget the import: its items and the context they gave."""
+    return cmdb_store.forget_import(db, user["ws"]).to_json()
+
+
+@router.post("/cmdb/add-targets")
+def cmdb_add_targets(body: AddTargetsBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """Put items of the CMDB in a folder as scan targets (they get their
+    context at once, and are scanned with the folder)."""
+    if not BusinessContextRepository(db).subject_exists(user["ws"], Subject(SubjectKind.ASSET, body.asset_id)):
+        raise HTTPException(404, "Folder not found")
+    added = cmdb_store.add_targets(db, user["ws"], body.item_ids, body.asset_id)
+    return {"added": added, **cmdb_store.sync_cmdb(db, user["ws"]).to_json()}
+
+
+async def _uploaded_table(file: UploadFile) -> Table:
+    content = await file.read(MAX_FILE_BYTES + 1)
+    try:
+        return read_table(file.filename or "", content)
+    except CmdbFileError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+def _mapping(raw: str, table: Table) -> dict[str, int | None]:
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "mapping must be a JSON object: field → column index") from None
+    try:
+        return check_mapping(value, len(table.headers))
+    except CmdbFileError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+def _scale(value: str) -> str:
+    if value not in (ASCENDING, DESCENDING):
+        raise HTTPException(422, f"scale must be {ASCENDING} or {DESCENDING}")
+    return value
+
+
+def _guessed_scale(table: Table, columns: dict[str, int | None]) -> str:
+    index = columns.get("criticality")
+    return guess_scale(row[index] for row in table.rows) if index is not None else ASCENDING
+
+
+def _record(record: CmdbRecord) -> dict[str, Any]:
+    return {
+        "row": record.row, "name": record.name, "addresses": list(record.addresses), "serial": record.serial,
+        **_values(record.values), "problems": list(record.problems),
+    }
 
 
 # ── Why a finding has its priority ──────────────────────────────────────────

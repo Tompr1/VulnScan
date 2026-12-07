@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.business_context.domain import EffectiveContext
 from app.business_context.index import FindingSubject
-from app.business_context.suggestions import refresh_in_new_session
+from app.business_context.refresh import refresh_after_job
 from app.compliance.mapper import map_compliance_by_cve_or_category
 from app.core.config import settings
 from app.core.job_queue import CVE_CATALOG_SYNC_TIMEOUT, get_job_queue
@@ -156,7 +156,7 @@ def build_scan_job_runner() -> ScanJobRunner:
         },
         credentials=lambda workspace_id: SqlCredentialVault(SessionLocal, workspace_id),
         reference=SqlReferenceData(SessionLocal),
-        after_done=partial(refresh_in_new_session, SessionLocal),
+        after_done=partial(refresh_after_job, SessionLocal),
     )
 
 

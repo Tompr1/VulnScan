@@ -163,7 +163,7 @@ export function nextSteps(profile, counts) {
   const steps = [];
   if (profile.has_cmdb) {
     const tool = labelOf(CMDB_TOOLS, profile.cmdb_tool);
-    steps.push(`Importing from ${tool} is not available yet: what you describe here stays, and the import will complete it.`);
+    steps.push(`Import its ${tool} export (CSV or Excel) under “CMDB” on this page; what you describe here wins over it. A direct connection to ${tool} comes later.`);
   } else {
     steps.push("Without a CMDB, v0cday suggests criticalities from what scans, the device inventory and the directory reveal (domain controllers, databases, administrators…); you validate the vital ones under “Suggestions”.");
   }
@@ -213,4 +213,38 @@ export function refreshText(result) {
 /** The subjects to send to /suggestions/decide. */
 export function subjectsOf(items) {
   return (items || []).map(i => ({ kind: i.kind, id: i.id }));
+}
+
+// ── CMDB import ────────────────────────────────────────────────────────────
+
+export const CMDB_FIELDS = [
+  { value: "name", label: "Name / host name", identifies: true },
+  { value: "address", label: "IP address", identifies: true },
+  { value: "serial", label: "Serial number", identifies: true },
+  { value: "criticality", label: "Criticality" },
+  { value: "environment", label: "Environment" },
+  { value: "exposure", label: "Exposure" },
+  { value: "business_service", label: "Business service" },
+  { value: "owner", label: "Owner" },
+];
+
+/** A column to recognize each item by: name, IP address or serial number. */
+export function canImport(mapping) {
+  return CMDB_FIELDS.some(f => f.identifies && mapping?.[f.value] != null);
+}
+
+/** The select's value ("" for none) → the mapping's column index. */
+export function withColumn(mapping, field, value) {
+  return { ...mapping, [field]: value === "" || value == null ? null : Number(value) };
+}
+
+/** What an import did, in one sentence. */
+export function importText(result) {
+  const parts = [`${result.items} item${result.items === 1 ? "" : "s"} imported`];
+  parts.push(`${result.matched_items} recognized among what v0cday scans or manages`);
+  if (result.import?.skipped_count) parts.push(`${result.import.skipped_count} row${result.import.skipped_count > 1 ? "s" : ""} skipped`);
+  const findings = result.findings_updated
+    ? ` ${result.findings_updated} open finding${result.findings_updated > 1 ? "s" : ""} changed priority.`
+    : "";
+  return `${parts.join(", ")}.${findings}`;
 }

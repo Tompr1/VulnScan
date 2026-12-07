@@ -82,6 +82,7 @@ class Ids:
     sonde: int = 913
     compte_annuaire: int = 916
     zone: int = 917
+    element_cmdb: int = 918
     asset_client: int = 101
     job_client: int = 102
     fournisseur_ia_client: int = 103
@@ -150,6 +151,7 @@ CORPS = {
     ("POST", "/business-context/zones"): {"name": "pirate", "cidr": "10.10.0.0/16", "criticality": 5},
     ("POST", "/business-context/services"): {"name": "pirate", "criticality": 5},
     ("PUT", "/business-context/profile"): {"has_cmdb": True, "cmdb_tool": "glpi"},
+    ("POST", "/business-context/cmdb/add-targets"): {"item_ids": [V.element_cmdb], "asset_id": V.asset},
     ("POST", "/business-context/suggestions/decide"): {
         "decision": "accept", "subjects": [{"kind": "device", "id": V.appareil}, {"kind": "account", "id": V.compte_annuaire}],
     },
@@ -200,6 +202,7 @@ APPELS_CROISES = [
         for methode in ("GET", "PUT", "DELETE")
     ],
     ("POST", "/business-context/services", {"json": {"name": "pirate", "criticality": 5, "parent_id": V.asset}}),
+    ("POST", "/business-context/cmdb/add-targets", {"json": {"item_ids": [V.element_cmdb], "asset_id": V.asset_client}}),
 ]
 
 
@@ -302,6 +305,8 @@ def donnees(db, workspace, tmp_path):
         models.InventoryConnection(id=V.connexion, workspace_id=VOISIN, name="intune-voisin",
                                    tenant_id="t-voisin", client_id="c-voisin", client_secret_enc=encrypt_str("s-voisin")),
         models.NetworkZone(id=V.zone, workspace_id=VOISIN, name="dmz-voisin", cidr="10.10.0.0/16"),
+        models.CmdbItem(id=V.element_cmdb, workspace_id=VOISIN, row_number=1, name="srv-voisin", addresses="10.0.0.1",
+                        criticality=5, owner="dsi@voisin.example", raw_json='{"Nom": "srv-voisin"}'),
         models.WorkspaceSetting(workspace_id=VOISIN, key="business_profile",
                                 value_json=json.dumps({"onboarding": "done", "sector": "health", "note": "voisin"})),
         models.Probe(id=V.sonde, workspace_id=VOISIN, name="sonde-voisin", status="active",
