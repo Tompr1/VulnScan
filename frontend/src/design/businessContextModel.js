@@ -248,3 +248,63 @@ export function importText(result) {
     : "";
   return `${parts.join(", ")}.${findings}`;
 }
+
+// ── GLPI connection ────────────────────────────────────────────────────────
+
+export const GLPI_ITEMTYPES = [
+  { value: "Computer", label: "Computers" },
+  { value: "NetworkEquipment", label: "Network devices" },
+  { value: "Printer", label: "Printers" },
+  { value: "Phone", label: "Phones" },
+];
+export const SYNC_FREQUENCIES = [
+  { value: "daily", label: "Every day" },
+  { value: "weekly", label: "Every week" },
+  { value: "manual", label: "Only on demand" },
+];
+
+/** The settings form from the stored connection (tokens stay empty: the
+ * stored ones are kept unless retyped). */
+export function glpiForm(connection) {
+  return {
+    url: connection?.url?.replace(/\/apirest\.php$/, "") || "",
+    user_token: "",
+    app_token: "",
+    entity_id: connection?.entity_id ?? "",
+    itemtypes: connection?.itemtypes || ["Computer", "NetworkEquipment"],
+    sync_frequency: connection?.sync_frequency || "daily",
+  };
+}
+
+/** What the API takes: a token left empty is not sent (the stored one is
+ * kept), except removing the App-Token on purpose. */
+export function glpiBody(form, { mapping, scale, removeAppToken = false } = {}) {
+  const body = {
+    url: form.url.trim(),
+    itemtypes: form.itemtypes,
+    entity_id: form.entity_id === "" || form.entity_id == null ? null : Number(form.entity_id),
+    sync_frequency: form.sync_frequency,
+  };
+  if (form.user_token.trim()) body.user_token = form.user_token.trim();
+  if (form.app_token.trim()) body.app_token = form.app_token.trim();
+  else if (removeAppToken) body.app_token = "";
+  if (mapping) body.mapping = mapping;
+  if (scale) body.scale = scale;
+  return body;
+}
+
+/** The last sync of the connection, in one line. */
+export function glpiStatusText(connection, now = new Date()) {
+  if (!connection) return "";
+  const when = (iso) => {
+    const minutes = Math.round((now - new Date(iso)) / 60000);
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`;
+    return `${Math.round(minutes / 1440)} days ago`;
+  };
+  if (connection.last_sync_status === "queued") return "Sync in progress…";
+  if (!connection.last_sync_at) return "Never synced yet.";
+  const prefix = connection.last_sync_status === "error" ? "Last sync failed" : "Synced";
+  return `${prefix} ${when(connection.last_sync_at)}${connection.last_sync_message ? `: ${connection.last_sync_message}` : "."}`;
+}

@@ -59,9 +59,10 @@ class SyncResult:
 
 def save_import(
     db: Session, workspace_id: int, file_name: str, table: Table, mapping: dict, scale: str, parsed: ParsedTable,
-    user_id: int | None,
+    user_id: int | None, source: str = "file",
 ) -> None:
-    """Replace the client's items with this import (the caller syncs)."""
+    """Replace the client's items with this import (the caller syncs), and
+    note that the client has a CMDB."""
     db.execute(delete(models.CmdbItem).where(models.CmdbItem.workspace_id == workspace_id))
     now = datetime.now(timezone.utc)
     for record in parsed.records:
@@ -75,7 +76,12 @@ def save_import(
             raw_json=json.dumps(raw, ensure_ascii=False), imported_at=now,
         ))
     db.flush()
+    repository = BusinessContextRepository(db)
+    profile = repository.profile(workspace_id)
+    if profile.has_cmdb is not True:
+        repository.save_profile(workspace_id, profile.with_changes(has_cmdb=True, updated_at=now))
     set_workspace_setting(db, workspace_id, CMDB_SETTING_KEY, {
+        "source": source,
         "file_name": (file_name or "")[:255],
         "imported_at": now.isoformat(),
         "imported_by_user_id": user_id,

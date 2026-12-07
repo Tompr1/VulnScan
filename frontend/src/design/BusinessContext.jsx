@@ -4,13 +4,13 @@
 // target, device, account or zone (used from their own pages).
 import React, { useCallback, useEffect, useState } from "react";
 import { Icons } from "./icons.jsx";
-import { assetsApi, businessContextApi, canEdit } from "../api.js";
+import { assetsApi, businessContextApi, canEdit, isAdmin } from "../api.js";
 import { Modal, useSubmit } from "./Access.jsx";
 import {
   CMDB_TOOLS, CRITICALITY, ENVIRONMENT, EXPOSURE, REGULATIONS, SECTORS, WIZARD_STEPS,
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
   nextSteps, originText, slaFormFrom, slaFromForm, groupSuggestions, proposalText, refreshText, subjectsOf,
-  CMDB_FIELDS, canImport, importText, withColumn,
+  CMDB_FIELDS, canImport, importText, withColumn, GLPI_ITEMTYPES, SYNC_FREQUENCIES, glpiForm, glpiBody, glpiStatusText,
 } from "./businessContextModel.js";
 
 const KIND_TITLES = { asset: "folder", target: "target", device: "device", account: "account", zone: "network zone" };
@@ -619,15 +619,44 @@ function CmdbCard({ editable, onChanged }) {
   const [data, setData] = useState(null);
   const [tab, setTab] = useState("matched");
   const [file, setFile] = useState(null);       // chosen file: opens the import window
+  const [glpi, setGlpi] = useState(null);       // the client's GLPI connection, if any
+  const [glpiOpen, setGlpiOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const inputRef = React.useRef(null);
+  const admin = isAdmin();
 
   const load = useCallback(async () => {
-    try { setData(await businessContextApi.cmdb()); setError(""); }
-    catch (e) { setError(e.message); }
+    try {
+      const [cmdb, connection] = await Promise.all([businessContextApi.cmdb(), businessContextApi.glpi()]);
+      setData(cmdb); setGlpi(connection); setError("");
+    } catch (e) { setError(e.message); }
   }, []);
   useEffect(() => { load(); }, [load]);
+
+  // While a sync runs in the worker, look again every few seconds.
+  const syncing = glpi?.last_sync_status === "queued";
+  useEffect(() => {
+    if (!syncing) return undefined;
+    let tries = 0;
+    const timer = setInterval(async () => {
+      tries += 1;
+      try {
+        const connection = await businessContextApi.glpi();
+        if (connection?.last_sync_status !== "queued" || tries > 100) {
+          clearInterval(timer);
+          setMessage("");
+          await load(); await onChanged?.();
+        }
+      } catch { clearInterval(timer); }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [syncing, load, onChanged]);
+
+  const syncNow = async () => {
+    try { setGlpi(await businessContextApi.syncGlpi()); setMessage(""); setError(""); }
+    catch (e) { setError(e.message); }
+  };
 
   const forget = async () => {
     if (!confirm("Forget the CMDB import? Its items and the context they gave are removed (what people set stays).")) return;
@@ -650,14 +679,24 @@ function CmdbCard({ editable, onChanged }) {
           <div style={{fontSize: 12, color: "var(--text-3)", marginTop: 2}}>
             {imported
               ? `${imported.file_name || "Import"} · ${new Date(imported.imported_at).toLocaleString("en-US", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})} · ${data.counts.items} items, ${data.counts.matched} recognized`
-              : "Import the client's CMDB export (CSV or Excel from GLPI, ServiceNow, iTop or a spreadsheet): its criticalities go to the targets and devices it describes."}
+              : "Connect the client's GLPI, or import its CMDB export (CSV or Excel from GLPI, ServiceNow, iTop or a spreadsheet): its criticalities go to the targets and devices it describes."}
           </div>
+          {glpi && (
+            <div style={{fontSize: 12, marginTop: 4, color: glpi.last_sync_status === "error" ? "var(--err)" : "var(--text-2)"}}>
+              <Icons.External size={10}/> GLPI {glpi.url.replace(/^https?:\/\//, "").replace(/\/apirest\.php$/, "")}
+              {glpi.entity_id != null ? ` · entity ${glpi.entity_id}` : ""} · {labelOf(SYNC_FREQUENCIES, glpi.sync_frequency)} · {glpiStatusText(glpi)}
+            </div>
+          )}
         </div>
         {editable && (
-          <div style={{display: "flex", gap: 8}}>
+          <div style={{display: "flex", gap: 8, flexShrink: 0}}>
             {imported && <button className="btn btn-sm" onClick={forget}><Icons.Trash size={11}/> Forget</button>}
-            <button className="btn btn-sm btn-primary" onClick={() => inputRef.current?.click()}>
-              <Icons.Download size={11} style={{transform: "rotate(180deg)"}}/> {imported ? "Import again" : "Import a CMDB export"}
+            {glpi && <button className="btn btn-sm" disabled={syncing} onClick={syncNow}><Icons.Refresh size={11}/> {syncing ? "Syncing…" : "Sync now"}</button>}
+            {admin && <button className={`btn btn-sm ${glpi ? "" : "btn-primary"}`} onClick={() => setGlpiOpen(true)}>
+              <Icons.External size={11}/> {glpi ? "GLPI settings" : "Connect GLPI"}
+            </button>}
+            <button className={`btn btn-sm ${glpi ? "" : "btn-primary"}`} onClick={() => inputRef.current?.click()}>
+              <Icons.Download size={11} style={{transform: "rotate(180deg)"}}/> {imported ? "Import a file" : "Import a CMDB export"}
             </button>
             <input ref={inputRef} type="file" accept=".csv,.txt,.xlsx,.xlsm" style={{display: "none"}}
                    onChange={e => { setFile(e.target.files?.[0] || null); e.target.value = ""; }}/>
@@ -682,6 +721,8 @@ function CmdbCard({ editable, onChanged }) {
           </div>
         </>
       )}
+      {glpiOpen && <GlpiModal connection={glpi} close={() => setGlpiOpen(false)}
+                              onSaved={async (text) => { setGlpiOpen(false); setMessage(text); await load(); }}/>}
       {file && <CmdbImportModal file={file} close={() => setFile(null)}
                                 onImported={async (text) => { setFile(null); setMessage(text); setTab("matched"); await load(); await onChanged?.(); }}/>}
     </div>
@@ -802,49 +843,175 @@ function CmdbImportModal({ file, close, onImported }) {
             {preview.rows} rows. Check which column holds what: each item is recognized by its name, IP address or serial number.
             This import replaces the previous one; what people set by hand still wins.
           </div>
-          <div style={{display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10}}>
-            {CMDB_FIELDS.map(f => (
-              <Field key={f.value} label={f.label}>
-                <select className="form-input" value={mapping?.[f.value] ?? ""} onChange={e => change(f.value, e.target.value)}>
-                  <option value="">— none —</option>
-                  {preview.headers.map((h, i) => <option key={i} value={i}>{h}</option>)}
-                </select>
-              </Field>
-            ))}
-          </div>
-          {mapping?.criticality != null && (
-            <Field label="Criticality scale">
-              <div style={{display: "flex", gap: 8}}>
-                {[["ascending", "5 is the most critical"], ["descending", "1 is the most critical (ServiceNow)"]].map(([value, label]) => (
-                  <button key={value} type="button" className={`btn btn-sm ${scale === value ? "btn-primary" : ""}`}
-                          onClick={() => { setScale(value); read(mapping, value); }}>{label}</button>
-                ))}
-              </div>
-            </Field>
-          )}
-          <div>
-            <div className="eyebrow" style={{marginBottom: 6}}>First items, as they will be read</div>
-            <table className="tbl">
-              <thead><tr><th>Item</th><th>Context</th><th>Service · owner</th></tr></thead>
-              <tbody>
-                {preview.preview.map(r => (
-                  <tr key={r.row}>
-                    <td>
-                      <div style={{color: "var(--text-0)"}}>{r.name || r.addresses[0] || r.serial}</div>
-                      <div className="mono muted" style={{fontSize: 11.5}}>{[...r.addresses, r.serial].filter(Boolean).join(" · ")}</div>
-                    </td>
-                    <td>
-                      {proposalText(r)}
-                      {r.problems.map(p => <div key={p} style={{fontSize: 11.5, color: "var(--sev-medium)"}}>{p}</div>)}
-                    </td>
-                    <td style={{fontSize: 12.5}}>{[r.business_service, r.owner].filter(Boolean).join(" · ") || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ColumnMapping columns={preview.headers} mapping={mapping} onChange={change}/>
+          {mapping?.criticality != null && <ScaleChoice scale={scale} onChange={(value) => { setScale(value); read(mapping, value); }}/>}
+          <PreviewItems rows={preview.preview}/>
         </>
       )}
+    </Modal>
+  );
+}
+
+/** The first items of an import, as v0cday will read them. */
+function PreviewItems({ rows }) {
+  return (
+    <div>
+      <div className="eyebrow" style={{marginBottom: 6}}>First items, as they will be read</div>
+      {!rows.length ? <div className="muted" style={{fontSize: 12.5}}>No item to show with these columns.</div> : (
+        <table className="tbl">
+          <thead><tr><th>Item</th><th>Context</th><th>Service · owner</th></tr></thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={`${r.row}-${i}`}>
+                <td>
+                  <div style={{color: "var(--text-0)"}}>{r.name || r.addresses[0] || r.serial}</div>
+                  <div className="mono muted" style={{fontSize: 11.5}}>{[...r.addresses, r.serial].filter(Boolean).join(" · ")}</div>
+                </td>
+                <td>
+                  {proposalText(r)}
+                  {r.problems.map(p => <div key={p} style={{fontSize: 11.5, color: "var(--sev-medium)"}}>{p}</div>)}
+                </td>
+                <td style={{fontSize: 12.5}}>{[r.business_service, r.owner].filter(Boolean).join(" · ") || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/** Which column holds what, by its label (in GLPI, or in the file). */
+function ColumnMapping({ columns, mapping, onChange, byLabel = false }) {
+  return (
+    <div style={{display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10}}>
+      {CMDB_FIELDS.map(f => (
+        <Field key={f.value} label={f.label}>
+          <select className="form-input" value={mapping?.[f.value] ?? ""} onChange={e => onChange(f.value, e.target.value)}>
+            <option value="">— none —</option>
+            {columns.map((h, i) => <option key={`${i}-${h}`} value={byLabel ? h : i}>{h}</option>)}
+          </select>
+        </Field>
+      ))}
+    </div>
+  );
+}
+
+function ScaleChoice({ scale, onChange }) {
+  return (
+    <Field label="Criticality scale">
+      <div style={{display: "flex", gap: 8}}>
+        {[["ascending", "5 is the most critical"], ["descending", "1 is the most critical (ServiceNow)"]].map(([value, label]) => (
+          <button key={value} type="button" className={`btn btn-sm ${scale === value ? "btn-primary" : ""}`}
+                  onClick={() => onChange(value)}>{label}</button>
+        ))}
+      </div>
+    </Field>
+  );
+}
+
+/** The client's GLPI: address, tokens, entity, item types; then the
+ * columns to read, checked on its first items. */
+function GlpiModal({ connection, close, onSaved }) {
+  const [form, setForm] = useState(() => glpiForm(connection));
+  const [removeAppToken, setRemoveAppToken] = useState(false);
+  const [read, setRead] = useState(null);          // what the last test read
+  const [mapping, setMapping] = useState(connection?.mapping || null);
+  const [scale, setScale] = useState(connection?.scale || null);
+  const [testing, setTesting] = useState(false);
+  const [testError, setTestError] = useState("");
+  const update = (key, value) => setForm(f => ({ ...f, [key]: value }));
+  const stored = !!connection;
+
+  const test = async (nextMapping = mapping, nextScale = scale) => {
+    setTesting(true); setTestError("");
+    try {
+      const r = await businessContextApi.testGlpi(glpiBody(form, { mapping: nextMapping, scale: nextScale, removeAppToken }));
+      setRead(r); setMapping(r.mapping); setScale(r.scale);
+    } catch (e) { setTestError(e.message); } finally { setTesting(false); }
+  };
+
+  const { submit, submitting, error } = useSubmit(async () => {
+    await businessContextApi.saveGlpi(glpiBody(form, { mapping, scale, removeAppToken }));
+    await businessContextApi.syncGlpi();
+    await onSaved("GLPI connection saved: the first sync is running.");
+  }, async () => {});
+
+  const forget = async () => {
+    if (!confirm("Disconnect GLPI? Its tokens are forgotten; the items it brought stay until the next import.")) return;
+    try { await businessContextApi.forgetGlpi(); await onSaved("GLPI disconnected."); }
+    catch (e) { setTestError(e.message); }
+  };
+
+  const toggleType = (value) => update("itemtypes", form.itemtypes.includes(value)
+    ? form.itemtypes.filter(t => t !== value) : GLPI_ITEMTYPES.map(t => t.value).filter(t => t === value || form.itemtypes.includes(t)));
+  const changeColumn = (field, value) => { const next = { ...mapping, [field]: value || null }; setMapping(next); test(next, scale); };
+  return (
+    <Modal title={stored ? "GLPI settings" : "Connect GLPI"} icon={Icons.External} close={close} onSubmit={submit} width={900}
+           submitting={submitting} error={error || testError} submitLabel="Save and sync" submittingLabel="Saving…"
+           canSubmit={(!!read || stored) && canImport(mapping) && form.itemtypes.length > 0}>
+      <div className="form-help" style={{marginTop: -4}}>
+        v0cday reads GLPI through its REST API (Setup &gt; General &gt; API: enable it, and the login with a user token),
+        with the API token of a user who can read the chosen items (its preferences &gt; Remote access keys). Read only:
+        nothing is written to GLPI. GLPI must be reachable from v0cday.
+      </div>
+      <div style={{display: "grid", gridTemplateColumns: "2fr 1fr", gap: 10}}>
+        <Field label="Address of GLPI">
+          <input className="form-input" value={form.url} placeholder="https://glpi.example.com" onChange={e => update("url", e.target.value)}/>
+        </Field>
+        <Field label="Entity ID" help="An MSP's GLPI: the client's entity (sub-entities included). Empty: all those of the user.">
+          <input className="form-input mono" inputMode="numeric" value={form.entity_id} placeholder="all"
+                 onChange={e => update("entity_id", e.target.value.replace(/[^0-9]/g, ""))}/>
+        </Field>
+        <Field label="User API token">
+          <input className="form-input mono" type="password" autoComplete="off" value={form.user_token}
+                 placeholder={stored ? "stored: leave empty to keep it" : ""} onChange={e => update("user_token", e.target.value)}/>
+        </Field>
+        <Field label="App-Token (optional)">
+          <input className="form-input mono" type="password" autoComplete="off" value={form.app_token}
+                 placeholder={connection?.has_app_token ? "stored: leave empty to keep it" : "if the API client asks for one"}
+                 onChange={e => { update("app_token", e.target.value); setRemoveAppToken(false); }}/>
+          {connection?.has_app_token && !form.app_token && (
+            <label style={{fontSize: 11.5, display: "flex", gap: 6, marginTop: 4}} className="muted">
+              <input type="checkbox" checked={removeAppToken} onChange={e => setRemoveAppToken(e.target.checked)}/> Remove the stored App-Token
+            </label>
+          )}
+        </Field>
+      </div>
+      <div style={{display: "flex", gap: 24, alignItems: "flex-end", flexWrap: "wrap"}}>
+        <Field label="Items to read">
+          <div style={{display: "flex", gap: 14}}>
+            {GLPI_ITEMTYPES.map(t => (
+              <label key={t.value} style={{fontSize: 13, display: "flex", gap: 6, alignItems: "center"}}>
+                <input type="checkbox" checked={form.itemtypes.includes(t.value)} onChange={() => toggleType(t.value)}/> {t.label}
+              </label>
+            ))}
+          </div>
+        </Field>
+        <Field label="Sync">
+          <select className="form-input" value={form.sync_frequency} onChange={e => update("sync_frequency", e.target.value)}>
+            {SYNC_FREQUENCIES.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
+          </select>
+        </Field>
+        <button type="button" className="btn btn-sm" disabled={testing || !form.url.trim() || !form.itemtypes.length}
+                onClick={() => test(read ? mapping : (connection?.mapping || null), scale)}>
+          <Icons.Play size={11}/> {testing ? "Reading GLPI…" : read ? "Test again" : "Test and read the columns"}
+        </button>
+      </div>
+      {read && (
+        <>
+          <div className="form-help">
+            Connected. {Object.entries(read.totals).map(([t, n]) => `${n} ${labelOf(GLPI_ITEMTYPES, t).toLowerCase()}`).join(", ")}.
+            Check which GLPI column holds what: a custom field (Fields plugin) can hold the criticality.
+          </div>
+          <ColumnMapping columns={read.columns} mapping={mapping} onChange={changeColumn} byLabel/>
+          {mapping?.criticality && <ScaleChoice scale={scale} onChange={(value) => { setScale(value); test(mapping, value); }}/>}
+          <PreviewItems rows={read.preview}/>
+        </>
+      )}
+      {stored && <button type="button" className="btn btn-sm" style={{alignSelf: "flex-start"}} onClick={forget}>
+        <Icons.Trash size={11}/> Disconnect GLPI
+      </button>}
     </Modal>
   );
 }

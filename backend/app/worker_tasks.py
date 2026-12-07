@@ -83,6 +83,15 @@ def finalize_scan_report(job_id: int, report: dict) -> None:
     build_scan_job_runner().finalize(job_id, parsed)
 
 
+def run_cmdb_sync(workspace_id: int) -> None:
+    """Read a client's CMDB tool (GLPI) and replace its CMDB items."""
+    from app.business_context.cmdb_connector import sync
+    from app.business_context.glpi import GlpiClient
+
+    status = sync(SessionLocal, workspace_id, GlpiClient)
+    logger.info("CMDB sync of workspace #%d: %s", workspace_id, status)
+
+
 def run_cve_catalog_sync() -> None:
     """RQ task — imports, then keeps up to date, the NVD catalog in Postgres.
 

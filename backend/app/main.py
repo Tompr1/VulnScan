@@ -1025,6 +1025,18 @@ def _schedule_loop():
             except Exception as e_inventory:
                 logger.warning("Scheduled inventory sync error: %s", e_inventory)
 
+            # ── CMDB tool sync (GLPI) ─────────────────────────────────────
+            # Same rhythm as the inventory: daily or weekly per client.
+            try:
+                from app.business_context.cmdb_connector import queue_due_syncs as queue_due_cmdb_syncs
+                from app.core.job_queue import get_job_queue
+
+                queued = queue_due_cmdb_syncs(SessionLocal, get_job_queue().enqueue_cmdb_sync, now_utc)
+                if queued:
+                    logger.info("Scheduled CMDB sync queued for %d client(s)", queued)
+            except Exception as e_cmdb:
+                logger.warning("Scheduled CMDB sync error: %s", e_cmdb)
+
             # ── Feature 3: Database Backup ────────────────────────────────
             # Run pg_dump every 1440 ticks (≈24 hours), keep last 7 backups.
             try:

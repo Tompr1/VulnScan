@@ -29,6 +29,8 @@ CVE_CATALOG_SYNC_TASK = "app.worker_tasks.run_cve_catalog_sync"
 CVE_CATALOG_SYNC_TIMEOUT = 7200
 THREAT_INTEL_REBUILD_TASK = "app.worker_tasks.run_threat_intel_rebuild"
 THREAT_INTEL_REBUILD_TIMEOUT = 1800
+CMDB_SYNC_TASK = "app.worker_tasks.run_cmdb_sync"
+CMDB_SYNC_TIMEOUT = 900
 
 
 class QueueUnavailableError(RuntimeError):
@@ -50,6 +52,11 @@ class AiAnalysisQueue(Protocol):
 
 class CveCatalogSyncQueue(Protocol):
     def enqueue_cve_catalog_sync(self) -> None: ...
+
+
+class CmdbSyncQueue(Protocol):
+    def enqueue_cmdb_sync(self, workspace_id: int) -> None:
+        """Read the client's CMDB tool (GLPI) in a worker."""
 
 
 class ThreatIntelRebuildQueue(Protocol):
@@ -79,6 +86,9 @@ class RqJobQueue:
     def enqueue_threat_intel_rebuild(self) -> None:
         # A few seconds: ahead of a queued NVD catalog sync, which takes hours.
         self._enqueue("datasets", THREAT_INTEL_REBUILD_TASK, None, THREAT_INTEL_REBUILD_TIMEOUT, at_front=True)
+
+    def enqueue_cmdb_sync(self, workspace_id: int) -> None:
+        self._enqueue("scans", CMDB_SYNC_TASK, workspace_id, CMDB_SYNC_TIMEOUT)
 
     def _enqueue(self, queue_name: str, task: str, argument: int | None, timeout: int, *more: Any, at_front: bool = False) -> None:
         arguments = (() if argument is None else (argument,)) + more
@@ -151,6 +161,9 @@ class ProbeAwareJobQueue:
 
     def enqueue_threat_intel_rebuild(self) -> None:
         self._platform.enqueue_threat_intel_rebuild()
+
+    def enqueue_cmdb_sync(self, workspace_id: int) -> None:
+        self._platform.enqueue_cmdb_sync(workspace_id)
 
 
 def get_job_queue() -> ProbeAwareJobQueue:

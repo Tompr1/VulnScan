@@ -142,7 +142,8 @@ _HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "owner": (
         "owner", "proprietaire", "responsable", "managed by", "technician in charge", "technicien en charge",
         "group in charge", "groupe en charge", "support group", "groupe de support", "assigned to", "contact",
-        "business owner", "owned by",
+        "business owner", "owned by", "technicien en charge du materiel", "technician in charge of the hardware",
+        "groupe en charge du materiel", "group in charge of the hardware",
     ),
 }
 

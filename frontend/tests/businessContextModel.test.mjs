@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
   nextSteps, originText, slaFormFrom, slaFromForm, EXPOSURE, groupSuggestions, proposalText, refreshText, subjectsOf,
-  canImport, importText, withColumn,
+  canImport, importText, withColumn, glpiForm, glpiBody, glpiStatusText,
 } from "../src/design/businessContextModel.js";
 
 test("la criticité se lit en clair, avec le défaut signalé", () => {
@@ -122,4 +122,31 @@ test("le résultat d'un import se lit en une phrase", () => {
     "4 items imported, 3 recognized among what v0cday scans or manages, 1 row skipped. 1 open finding changed priority.");
   assert.equal(importText({ items: 1, matched_items: 0, findings_updated: 0, import: { skipped_count: 0 } }),
     "1 item imported, 0 recognized among what v0cday scans or manages.");
+});
+
+test("le formulaire GLPI part de la connexion enregistrée sans ses jetons", () => {
+  assert.deepEqual(glpiForm(null), { url: "", user_token: "", app_token: "", entity_id: "",
+    itemtypes: ["Computer", "NetworkEquipment"], sync_frequency: "daily" });
+  assert.deepEqual(glpiForm({ url: "https://g.fr/apirest.php", entity_id: 0, itemtypes: ["Computer"], sync_frequency: "weekly" }),
+    { url: "https://g.fr", user_token: "", app_token: "", entity_id: 0, itemtypes: ["Computer"], sync_frequency: "weekly" });
+});
+
+test("un jeton laissé vide n'est pas envoyé, sauf pour retirer l'App-Token", () => {
+  const form = { url: " https://g.fr ", user_token: " ", app_token: "", entity_id: "3", itemtypes: ["Computer"], sync_frequency: "daily" };
+  assert.deepEqual(glpiBody(form), { url: "https://g.fr", itemtypes: ["Computer"], entity_id: 3, sync_frequency: "daily" });
+  assert.equal(glpiBody({ ...form, entity_id: "" }).entity_id, null);
+  assert.equal(glpiBody(form, { removeAppToken: true }).app_token, "");
+  const complet = glpiBody({ ...form, user_token: "u", app_token: "a" }, { mapping: { name: "Name" }, scale: "descending" });
+  assert.deepEqual([complet.user_token, complet.app_token, complet.mapping, complet.scale], ["u", "a", { name: "Name" }, "descending"]);
+});
+
+test("l'état de la dernière synchro se lit en une ligne", () => {
+  const now = new Date("2026-12-07T12:00:00Z");
+  assert.equal(glpiStatusText({ last_sync_status: "queued" }, now), "Sync in progress…");
+  assert.equal(glpiStatusText({ last_sync_at: null }, now), "Never synced yet.");
+  assert.equal(glpiStatusText({ last_sync_status: "ok", last_sync_at: "2026-12-07T11:30:00Z", last_sync_message: "2 items read." }, now),
+    "Synced 30 min ago: 2 items read.");
+  assert.equal(glpiStatusText({ last_sync_status: "error", last_sync_at: "2026-12-06T09:00:00Z", last_sync_message: "Bad token." }, now),
+    "Last sync failed 27 h ago: Bad token.");
+  assert.equal(glpiStatusText({ last_sync_status: "ok", last_sync_at: "2026-12-01T12:00:00Z" }, now), "Synced 6 days ago.");
 });

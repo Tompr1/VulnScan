@@ -307,6 +307,11 @@ export const businessContextApi = {
   cmdbImport:      (file, mapping, scale) => api("/business-context/cmdb/import", { method: "POST", body: cmdbForm(file, mapping, scale) }),
   forgetCmdb:      ()               => api("/business-context/cmdb", { method: "DELETE" }),
   cmdbAddTargets:  (item_ids, asset_id) => api("/business-context/cmdb/add-targets", { method: "POST", body: { item_ids, asset_id } }),
+  glpi:            ()               => api("/business-context/cmdb/glpi"),
+  testGlpi:        (body)           => api("/business-context/cmdb/glpi/test", { method: "POST", body }),
+  saveGlpi:        (body)           => api("/business-context/cmdb/glpi", { method: "PUT", body }),
+  syncGlpi:        ()               => api("/business-context/cmdb/glpi/sync", { method: "POST" }),
+  forgetGlpi:      ()               => api("/business-context/cmdb/glpi", { method: "DELETE" }),
 };
 
 function cmdbForm(file, mapping, scale) {

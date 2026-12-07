@@ -135,6 +135,7 @@ class SpyJobQueue:
         self.scans: list[int] = []
         self.analyses: list[int] = []
         self.reports: list[tuple[int, dict]] = []
+        self.cmdb_syncs: list[int] = []
 
     def enqueue_scan(self, job_id: int) -> None:
         self._check()
@@ -147,6 +148,10 @@ class SpyJobQueue:
     def enqueue_ai_analysis(self, analysis_id: int) -> None:
         self._check()
         self.analyses.append(analysis_id)
+
+    def enqueue_cmdb_sync(self, workspace_id: int) -> None:
+        self._check()
+        self.cmdb_syncs.append(workspace_id)
 
     def _check(self) -> None:
         if not self.available:
@@ -676,3 +681,89 @@ class FakeInternet:
 
         monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
         return self
+
+
+# ── GLPI ──────────────────────────────────────────────────────────────────────
+
+class FakeGlpi:
+    """A GLPI REST API (apirest.php) for httpx.MockTransport: search options
+    and items per item type, tokens checked, every request kept."""
+
+    URL = "https://glpi.msp.example/apirest.php"
+    USER_TOKEN, APP_TOKEN, SESSION = "user-token", "app-token", "session-1"
+
+    def __init__(self, options=None, items=None, app_token_required=False, errors=None):
+        self.options = options if options is not None else {}   # itemtype -> listSearchOptions body
+        self.items = items if items is not None else {}         # itemtype -> [{option id: value}]
+        self.app_token_required = app_token_required
+        self.errors = errors or {}                              # path -> (status, body)
+        self.requests: list = []
+        self.entity: dict | None = None
+        self.killed = False
+
+    def __call__(self, request):
+        import httpx
+
+        self.requests.append(request)
+        path = request.url.path.split("/apirest.php/", 1)[-1]
+        if path in self.errors:
+            status, body = self.errors[path]
+            return httpx.Response(status, json=body)
+        if self.app_token_required and request.headers.get("App-Token") != self.APP_TOKEN:
+            return httpx.Response(400, json=["ERROR_WRONG_APP_TOKEN_PARAMETER", "missing"])
+        if path == "initSession":
+            if request.headers.get("Authorization") != f"user_token {self.USER_TOKEN}":
+                return httpx.Response(401, json=["ERROR_GLPI_LOGIN_USER_TOKEN", "bad"])
+            return httpx.Response(200, json={"session_token": self.SESSION})
+        if request.headers.get("Session-Token") != self.SESSION:
+            return httpx.Response(401, json=["ERROR_SESSION_TOKEN_INVALID", "no session"])
+        if path == "killSession":
+            self.killed = True
+            return httpx.Response(200, json=True)
+        if path == "changeActiveEntities":
+            import json
+
+            self.entity = json.loads(request.content)
+            return httpx.Response(200, json=True)
+        if path.startswith("listSearchOptions/"):
+            itemtype = path.split("/", 1)[1]
+            if itemtype not in self.options:
+                return httpx.Response(400, json=["ERROR_RESOURCE_NOT_FOUND_NOR_COMMONDBTM", "unknown"])
+            return httpx.Response(200, json=self.options[itemtype])
+        if path.startswith("search/"):
+            itemtype = path.split("/", 1)[1]
+            items = self.items.get(itemtype, [])
+            start, end = (int(x) for x in request.url.params["range"].split("-"))
+            if items and start >= len(items):
+                return httpx.Response(400, json=["ERROR_RANGE_EXCEED_TOTAL", "range"])
+            shown = [int(v) for k, v in request.url.params.multi_items() if k.startswith("forcedisplay")]
+            page = [{str(k): v for k, v in item.items() if k in shown or k == 1} for item in items[start:end + 1]]
+            return httpx.Response(206 if end + 1 < len(items) else 200,
+                                  json={"totalcount": len(items), "count": len(page), "data": page})
+        return httpx.Response(404, text="<html>not found</html>")
+
+    def client(self, settings=None, **changes):
+        import httpx
+
+        from app.business_context.glpi import GlpiClient, GlpiSettings
+
+        settings = settings or GlpiSettings(self.URL, self.USER_TOKEN, **changes)
+        return GlpiClient(settings, http=httpx.Client(transport=httpx.MockTransport(self)),
+                          resolve=lambda host, port: [(2, 1, 6, "", ("192.168.10.5", 0))])
+
+    def factory(self):
+        """A GlpiClient factory reaching this fake, as the API and the sync take."""
+        return lambda settings: self.client(settings)
+
+    def searches(self) -> list:
+        return [r for r in self.requests if "/search/" in r.url.path]
+
+
+def glpi_options(*groups) -> dict:
+    """listSearchOptions body: ("Group", {id: name, ...}), ... in order."""
+    body = {}
+    for n, (group, options) in enumerate(groups):
+        body[f"group{n}"] = group
+        for option_id, name in options.items():
+            body[str(option_id)] = {"name": name, "table": "t", "field": "f", "datatype": "string"}
+    return body

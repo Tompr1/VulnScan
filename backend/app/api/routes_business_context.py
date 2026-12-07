@@ -35,7 +35,11 @@ from app.business_context.domain import (
 )
 from app.business_context.priority import decide, policy_summary
 from app.business_context.profile import CmdbTool, Onboarding, Regulation, Sector
-from app.business_context import cmdb_store, suggestions
+from app.business_context import cmdb_connector, cmdb_store, suggestions
+from app.business_context.glpi import ITEMTYPES, GlpiClient, GlpiError, GlpiSettings, api_url
+from app.core.crypto import encrypt_str
+from app.core.job_queue import CmdbSyncQueue, QueueUnavailableError, get_job_queue
+from app.inventory.scheduling import SyncFrequency
 from app.business_context.cmdb import (
     ASCENDING,
     DESCENDING,
@@ -57,6 +61,7 @@ router = APIRouter(prefix="/business-context", tags=["business-context"])
 
 _READERS = require_role("admin", "analyst", "viewer")
 _WRITERS = require_role("admin", "analyst")
+_ADMINS = require_role("admin")
 
 
 class ContextBody(BaseModel):
@@ -336,10 +341,6 @@ async def cmdb_import(
     if not parsed.records:
         raise HTTPException(422, "No item could be read: every row lacks a name, an IP address and a serial number.")
     cmdb_store.save_import(db, user["ws"], file.filename or "", table, columns, scale, parsed, user.get("uid"))
-    repository = BusinessContextRepository(db)
-    profile = repository.profile(user["ws"])
-    if profile.has_cmdb is not True:
-        repository.save_profile(user["ws"], profile.with_changes(has_cmdb=True, updated_at=datetime.now(timezone.utc)))
     result = cmdb_store.sync_cmdb(db, user["ws"])
     return {"import": cmdb_store.import_summary(db, user["ws"]), **result.to_json()}
 
@@ -365,6 +366,136 @@ def cmdb_add_targets(body: AddTargetsBody, user=Depends(_WRITERS), db: Session =
         raise HTTPException(404, "Folder not found")
     added = cmdb_store.add_targets(db, user["ws"], body.item_ids, body.asset_id)
     return {"added": added, **cmdb_store.sync_cmdb(db, user["ws"]).to_json()}
+
+
+# ── CMDB tool connection (GLPI) ─────────────────────────────────────────────
+
+def glpi_client_factory():
+    """How v0cday reaches GLPI (tests plug a fake)."""
+    return GlpiClient
+
+
+def cmdb_sync_queue() -> CmdbSyncQueue:
+    return get_job_queue()
+
+
+class GlpiBody(BaseModel):
+    url: str = Field(min_length=1, max_length=512)
+    # Left out: the stored token is kept. An empty App-Token removes it.
+    user_token: str | None = Field(None, max_length=255)
+    app_token: str | None = Field(None, max_length=255)
+    entity_id: int | None = Field(None, ge=0)
+    itemtypes: list[str] = Field(default_factory=lambda: ["Computer", "NetworkEquipment"], min_length=1, max_length=4)
+    mapping: dict[str, Any] | None = None
+    scale: str | None = None
+    sync_frequency: str = SyncFrequency.DAILY.value
+    enabled: bool = True
+
+    @field_validator("itemtypes")
+    @classmethod
+    def _known_types(cls, value: list[str]) -> list[str]:
+        unknown = sorted(set(value) - set(ITEMTYPES))
+        if unknown:
+            raise ValueError(f"unknown GLPI item types: {', '.join(unknown)}")
+        return [t for t in ITEMTYPES if t in value]
+
+    @field_validator("sync_frequency")
+    @classmethod
+    def _frequency(cls, value: str) -> str:
+        if value not in {f.value for f in SyncFrequency}:
+            raise ValueError("sync_frequency must be manual, daily or weekly")
+        return value
+
+
+@router.get("/cmdb/glpi")
+def glpi_connection(user=Depends(_READERS), db: Session = Depends(get_db)):
+    """The client's GLPI connection (never its tokens), or null."""
+    return cmdb_connector.describe(cmdb_connector.connection_of(db, user["ws"]))
+
+
+@router.post("/cmdb/glpi/test")
+def glpi_test(body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_db),
+              client_factory=Depends(glpi_client_factory)):
+    """Connect with these settings (the stored tokens when left out): the
+    columns GLPI offers, which field each seems to hold, the first items."""
+    settings = _glpi_settings(body, cmdb_connector.connection_of(db, user["ws"]))
+    try:
+        mapping = cmdb_connector.clean_mapping(body.mapping)
+        result = cmdb_connector.preview(settings, mapping, _scale(body.scale) if body.scale else None, client_factory)
+    except (GlpiError, cmdb_connector.ConnectorError, CmdbFileError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {**result, "preview": [_record(r) for r in result["preview"]]}
+
+
+@router.put("/cmdb/glpi")
+def glpi_save(body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_db)):
+    """Save the client's GLPI connection and the columns to read."""
+    connection = cmdb_connector.connection_of(db, user["ws"])
+    settings = _glpi_settings(body, connection)
+    try:
+        mapping = cmdb_connector.clean_mapping(body.mapping)
+    except cmdb_connector.ConnectorError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if mapping is None:
+        raise HTTPException(422, "Choose the columns to read (test the connection first).")
+    if connection is None:
+        connection = models.CmdbConnection(workspace_id=user["ws"])
+        db.add(connection)
+    connection.url = settings.url
+    connection.user_token_enc = encrypt_str(settings.user_token)
+    connection.app_token_enc = encrypt_str(settings.app_token) if settings.app_token else None
+    connection.entity_id = settings.entity_id
+    connection.itemtypes = " ".join(settings.itemtypes)
+    connection.mapping_json = json.dumps(mapping)
+    connection.scale = _scale(body.scale or ASCENDING)
+    connection.sync_frequency = body.sync_frequency
+    connection.enabled = body.enabled
+    db.commit()
+    return cmdb_connector.describe(connection)
+
+
+@router.post("/cmdb/glpi/sync")
+def glpi_sync(user=Depends(_WRITERS), db: Session = Depends(get_db), queue: CmdbSyncQueue = Depends(cmdb_sync_queue)):
+    """Read GLPI now, in a worker; the outcome shows on the connection."""
+    connection = cmdb_connector.connection_of(db, user["ws"])
+    if connection is None:
+        raise HTTPException(404, "No GLPI connection")
+    try:
+        queue.enqueue_cmdb_sync(user["ws"])
+    except QueueUnavailableError:
+        raise HTTPException(503, "The task queue is unavailable: try again in a moment.") from None
+    cmdb_connector.mark_queued(db, connection, datetime.now(timezone.utc))
+    return cmdb_connector.describe(connection)
+
+
+@router.delete("/cmdb/glpi")
+def glpi_forget(user=Depends(_ADMINS), db: Session = Depends(get_db)):
+    """Forget the connection and its tokens. The items it brought stay
+    until the next import, or until the CMDB is forgotten."""
+    connection = cmdb_connector.connection_of(db, user["ws"])
+    if connection is not None:
+        db.delete(connection)
+        db.commit()
+    return {"deleted": connection is not None}
+
+
+def _glpi_settings(body: GlpiBody, stored: models.CmdbConnection | None) -> GlpiSettings:
+    try:
+        url = api_url(body.url)
+    except GlpiError as exc:
+        raise HTTPException(422, str(exc)) from None
+    previous = cmdb_connector.settings_of(stored) if stored is not None else None
+    if previous is not None and api_url(previous.url) != url:
+        previous = None  # stored tokens never go to another address
+    user_token = (body.user_token or "").strip() or (previous.user_token if previous else "")
+    if not user_token:
+        raise HTTPException(422, "Give the API token of a GLPI user (its preferences > Remote access keys).")
+    if body.app_token is None:
+        app_token = previous.app_token if previous else None
+    else:
+        app_token = body.app_token.strip() or None
+    return GlpiSettings(url=url, user_token=user_token, app_token=app_token, entity_id=body.entity_id,
+                        itemtypes=tuple(body.itemtypes))
 
 
 async def _uploaded_table(file: UploadFile) -> Table:

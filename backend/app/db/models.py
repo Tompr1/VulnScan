@@ -743,6 +743,32 @@ class NetworkZone(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class CmdbConnection(Base):
+    """The client's CMDB tool v0cday reads its items from (GLPI), at most one
+    per client. Tokens are stored encrypted (app.core.crypto) and never
+    returned by the API. The columns are kept by their label in the tool."""
+
+    __tablename__ = "cmdb_connections"
+    __table_args__ = (UniqueConstraint("workspace_id", name="uq_cmdb_connection_workspace"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="glpi")
+    url: Mapped[str] = mapped_column(String(512))
+    user_token_enc: Mapped[str] = mapped_column(Text)
+    app_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    itemtypes: Mapped[str] = mapped_column(String(255), default="Computer NetworkEquipment")  # space separated
+    mapping_json: Mapped[str] = mapped_column(Text, default="{}")  # field -> column label
+    scale: Mapped[str] = mapped_column(String(16), default="ascending")
+    sync_frequency: Mapped[str] = mapped_column(String(16), default="daily")  # manual | daily | weekly
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_sync_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # queued | ok | error
+    last_sync_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class CmdbItem(Base):
     """A configuration item of the client's last CMDB import: what it says
     and the row it came from. Its business context goes to the scan targets
