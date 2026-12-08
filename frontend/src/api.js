@@ -297,6 +297,7 @@ export const businessContextApi = {
   setProfile:      (body)           => api("/business-context/profile", { method: "PUT", body }),
   overview:        ()               => api("/business-context/overview"),
   createService:   (body)           => api("/business-context/services", { method: "POST", body }),
+  addServiceTargets: (id, body)     => api(`/business-context/services/${id}/targets`, { method: "POST", body }),
   createZone:      (body)           => api("/business-context/zones", { method: "POST", body }),
   updateZone:      (id, body)       => api(`/business-context/zones/${id}`, { method: "PATCH", body }),
   deleteZone:      (id)             => api(`/business-context/zones/${id}`, { method: "DELETE" }),

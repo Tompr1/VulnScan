@@ -367,3 +367,100 @@ export function workloadQuery({ service, withoutService, priority, overdue, limi
   if (limit) params.set("limit", String(limit));
   return params.toString();
 }
+
+// ── Servers and URLs of a service ────────────────────────────────────────────
+// A light mirror of app/business_context/service_targets.py: the server
+// has the last word (422 with the lines it refuses).
+
+const LABEL = "[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?";
+const HOST_NAME = new RegExp(`^${LABEL}(?:\\.${LABEL})*\\.?$`, "i");
+
+function isIPv4(text) {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(text) && text.split(".").every(n => Number(n) <= 255);
+}
+
+function isIPv6(text) {
+  return /^[0-9a-f:.]+$/i.test(text) && text.includes(":") && text.split(":").length >= 3 && text.split(":").length <= 9;
+}
+
+function isHostName(text) {
+  return HOST_NAME.test(text) && !text.replace(/\.$/, "").split(".").every(l => /^\d+$/.test(l));
+}
+
+function isHost(text) {
+  return isIPv4(text) || isIPv6(text) || isHostName(text);
+}
+
+/** A typed line: "target", "range", "invalid", or null when blank. */
+export function targetKind(line) {
+  const text = (line || "").trim();
+  if (!text) return null;
+  if (text.length > 255 || /\s/.test(text)) return "invalid";
+  if (text.includes("://")) {
+    let url;
+    try { url = new URL(text); } catch { return "invalid"; }
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    return ["http:", "https:"].includes(url.protocol) && host && isHost(host) ? "target" : "invalid";
+  }
+  if (text.includes("/")) {
+    if (!looksLikeCidr(text)) return "invalid";
+    const bits = Number(text.split("/")[1]);
+    return bits === (text.includes(":") ? 128 : 32) ? "target" : "range";
+  }
+  const bracketed = /^\[([^\]]+)\](:\d{1,5})?$/.exec(text);
+  if (bracketed) return isIPv6(bracketed[1]) ? "target" : "invalid";
+  const withPort = /^([^:]+):\d{1,5}$/.exec(text);
+  return isHost(withPort ? withPort[1] : text) ? "target" : "invalid";
+}
+
+/** The lines of a "Servers and URLs" field: targets (no duplicates), and
+ *  the lines refused. */
+export function parseTargetLines(text) {
+  const targets = [], invalid = [], ranges = [];
+  const seen = new Set();
+  for (const raw of (text || "").split("\n")) {
+    const line = raw.trim();
+    const kind = targetKind(line);
+    if (kind === "range") ranges.push(line);
+    else if (kind === "invalid") invalid.push(line);
+    else if (kind === "target" && !seen.has(line.toLowerCase())) {
+      seen.add(line.toLowerCase());
+      targets.push(line);
+    }
+  }
+  return { targets, invalid, ranges, ok: !invalid.length && !ranges.length };
+}
+
+/** A service name that is in fact a server: an address, a URL, or a full
+ *  host name ("erp.corp.local"). "ERP" or "SRV-ERP" stay service names. */
+export function looksLikeServer(name) {
+  const text = (name || "").trim();
+  if (targetKind(text) !== "target" || text.includes("/") && !text.includes("://")) return false;
+  if (text.includes("://")) return true;
+  const host = (/^\[([^\]]+)\]/.exec(text)?.[1]) ?? (/^([^:]+):\d{1,5}$/.exec(text)?.[1]) ?? text;
+  if (isIPv4(host) || isIPv6(host)) return true;
+  const labels = host.replace(/\.$/, "").split(".");
+  return labels.length >= 2 && /^[a-z]{2,}$/i.test(labels[labels.length - 1]);
+}
+
+/** The "Targets" cell of a service. */
+export function targetsText(count) {
+  if (!count) return "Empty: nothing inherits its criticality yet";
+  return `${count} target${count === 1 ? "" : "s"}`;
+}
+
+/** What happened to the servers sent (POST …/targets or a new service). */
+export function placedText(placed) {
+  if (!placed) return "";
+  const parts = [];
+  const added = placed.added?.length || 0;
+  if (added) parts.push(`${added} server${added === 1 ? "" : "s"} added`);
+  if (placed.already_here?.length) parts.push(`already in it: ${placed.already_here.join(", ")}`);
+  if (placed.elsewhere?.length) {
+    parts.push(`left in their own folder (a target has one folder): ${
+      placed.elsewhere.map(e => `${e.target} in ${e.folder}`).join(", ")}`);
+  }
+  if (!parts.length) return "";
+  const text = parts.join("; ");
+  return text[0].toUpperCase() + text.slice(1) + ".";
+}

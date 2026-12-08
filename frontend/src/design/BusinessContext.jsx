@@ -11,6 +11,7 @@ import {
   bodyFromForm, canLeaveStep, contextChips, criticalityLabel, formFromEntry, isEmptyBody, labelOf, looksLikeCidr,
   nextSteps, originText, slaFormFrom, slaFromForm, groupSuggestions, proposalText, refreshText, subjectsOf,
   CMDB_FIELDS, canImport, importText, withColumn, GLPI_ITEMTYPES, SYNC_FREQUENCIES, glpiForm, glpiBody, glpiStatusText,
+  parseTargetLines, looksLikeServer, targetsText, placedText,
 } from "./businessContextModel.js";
 
 const KIND_TITLES = { asset: "folder", target: "target", device: "device", account: "account", zone: "network zone" };
@@ -123,6 +124,8 @@ export function ContextModal({ kind, id, title, close, onSaved }) {
   const [asset, setAsset] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [result, setResult] = useState(null);
+  const [lines, setLines] = useState("");
+  const parsed = parseTargetLines(lines);
 
   useEffect(() => {
     businessContextApi.get(kind, id).then(r => { setData(r); setForm(formFromEntry(r.entries.manual)); })
@@ -140,7 +143,12 @@ export function ContextModal({ kind, id, title, close, onSaved }) {
         await assetsApi.update(id, { sla_overrides: overrides });
       }
     }
-    setResult(r);
+    if (kind === "asset" && parsed.targets.length) {
+      const placed = await businessContextApi.addServiceTargets(id, { targets: parsed.targets });
+      setResult({ ...r, findings_updated: Math.max(r.findings_updated || 0, placed.findings_updated || 0), placed });
+    } else {
+      setResult(r);
+    }
   }, async () => {});
 
   if (result) {
@@ -150,6 +158,7 @@ export function ContextModal({ kind, id, title, close, onSaved }) {
           {result.findings_updated
             ? `${result.findings_updated} open finding${result.findings_updated > 1 ? "s" : ""} changed priority or deadline.`
             : "No open finding changed priority."}
+          {result.placed && placedText(result.placed) && <div style={{marginTop: 8}}>{placedText(result.placed)}</div>}
         </div>
       </Modal>
     );
@@ -158,7 +167,7 @@ export function ContextModal({ kind, id, title, close, onSaved }) {
   const name = title || data?.subject?.name || `#${id}`;
   return (
     <Modal title={`Business context — ${name}`} icon={Icons.Target} close={close} onSubmit={submit} width={680}
-           submitting={submitting} error={error || loadError} submitLabel="Save" canSubmit={editable && !!data}>
+           submitting={submitting} error={error || loadError} submitLabel="Save" canSubmit={editable && !!data && parsed.ok}>
       <div className="form-help" style={{marginTop: -4}}>
         What this {KIND_TITLES[kind]} is worth to the client. It sets the priority (P1–P4) of its findings
         {kind === "asset" ? ", and everything in this folder inherits it" : ""}
@@ -187,6 +196,190 @@ export function ContextModal({ kind, id, title, close, onSaved }) {
           <div className="form-help">Empty: the client's SLA policy applies (Settings → SLA policies).</div>
         </div>
       )}
+      {kind === "asset" && <FolderTargets assetId={id} lines={lines} setLines={setLines} disabled={!editable}/>}
+    </Modal>
+  );
+}
+
+// ── Servers and URLs of a service ──────────────────────────────────────────
+
+/** One server or URL per line, read as it is typed. */
+function TargetLinesField({ value, onChange, label = "Servers and URLs", disabled, autoFocus }) {
+  const parsed = parseTargetLines(value);
+  return (
+    <Field label={label}>
+      <textarea className="form-input mono" rows={4} value={value} disabled={disabled} autoFocus={autoFocus}
+                onChange={e => onChange(e.target.value)} style={{height: "auto", padding: "8px 12px"}}
+                placeholder={"192.168.3.254\nerp.corp.local\nhttps://erp.corp.local"}/>
+      <div className="form-help">
+        One per line: they become scan targets of the folder and inherit its context. No scan is started.
+        {parsed.targets.length > 0 && <> <b>{parsed.targets.length} server{parsed.targets.length === 1 ? "" : "s"}</b>.</>}
+      </div>
+      {parsed.invalid.length > 0 && (
+        <div className="form-help" style={{color: "var(--err)"}}>Not a server or a URL: {parsed.invalid.join(", ")}</div>
+      )}
+      {parsed.ranges.length > 0 && (
+        <div className="form-help" style={{color: "var(--err)"}}>
+          A range is a network zone, not a server: {parsed.ranges.join(", ")} (Network zones, below).
+        </div>
+      )}
+    </Field>
+  );
+}
+
+/** What a folder holds, and a field to add more. */
+function FolderTargets({ assetId, lines, setLines, disabled, autoFocus }) {
+  const [targets, setTargets] = useState(null);
+  useEffect(() => { assetsApi.targets(assetId).then(setTargets).catch(() => setTargets([])); }, [assetId]);
+  const shown = (targets || []).slice(0, 8);
+  return (
+    <div>
+      <div className="eyebrow" style={{marginBottom: 6}}>Servers and URLs in this folder</div>
+      {targets == null ? <div className="muted" style={{fontSize: 12.5}}>Loading…</div>
+        : targets.length === 0
+          ? <div style={{fontSize: 12.5, color: "var(--warn)", marginBottom: 8}}>{targetsText(0)}.</div>
+          : (
+            <div style={{display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8}}>
+              {shown.map(t => <span key={t.target} className="tag mono" style={{height: 20, fontSize: 11}}>{t.name ? `${t.name} (${t.target})` : t.target}</span>)}
+              {targets.length > shown.length && <span className="muted" style={{fontSize: 12}}>and {targets.length - shown.length} more</span>}
+            </div>
+          )}
+      {!disabled && <TargetLinesField label="Add servers and URLs" value={lines} onChange={setLines} autoFocus={autoFocus}/>}
+    </div>
+  );
+}
+
+/** "Add targets" of a service in the table. */
+function TargetsModal({ service, close, onSaved }) {
+  const [lines, setLines] = useState("");
+  const [own, setOwn] = useState(false);
+  const [ownForm, setOwnForm] = useState(formFromEntry(null));
+  const parsed = parseTargetLines(lines);
+  const { submit, submitting, error } = useSubmit(async () => {
+    const placed = await businessContextApi.addServiceTargets(service.id, {
+      targets: parsed.targets, context: own ? bodyFromForm(ownForm) : null,
+    });
+    await onSaved(placedText(placed));
+  }, async () => {});
+  return (
+    <Modal title={`Servers and URLs of ${service.name}`} icon={Icons.Server} close={close} onSubmit={submit} width={680}
+           submitting={submitting} error={error} submitLabel="Add them" canSubmit={parsed.ok && parsed.targets.length > 0}>
+      <FolderTargets assetId={service.id} lines={lines} setLines={setLines} autoFocus/>
+      <OwnContext own={own} setOwn={setOwn} form={ownForm} setForm={setOwnForm} service={service.name}/>
+    </Modal>
+  );
+}
+
+function OwnContext({ own, setOwn, form, setForm, service }) {
+  return (
+    <>
+      <label style={{display: "flex", gap: 8, alignItems: "center", fontSize: 13}}>
+        <input type="checkbox" checked={own} onChange={e => setOwn(e.target.checked)}/>
+        Give {service ? "them" : "it"} a context of {service ? "their" : "its"} own (it wins over the service's)
+      </label>
+      {own && <ContextFields form={form} setForm={setForm}/>}
+    </>
+  );
+}
+
+/** The form of a new service, in the page's window and the set-up wizard.
+ *  A name that is a server ("192.168.3.254") is caught: it can go into an
+ *  existing service, or become a server of the new one. */
+function useServiceDraft(services, onDone) {
+  const [name, setName] = useState("");
+  const [lines, setLines] = useState("");
+  const [form, setForm] = useState({ ...formFromEntry(null), environment: "production" });
+  const [mode, setMode] = useState("new");
+  const [into, setInto] = useState("");
+  const [own, setOwn] = useState(false);
+  const [ownForm, setOwnForm] = useState(formFromEntry(null));
+  const [isService, setIsService] = useState(false);
+  const parsed = parseTargetLines(lines);
+  const server = looksLikeServer(name) && !isService;
+  const existing = mode === "existing";
+  const intoService = services.find(s => String(s.id) === into);
+
+  const reset = () => {
+    setName(""); setLines(""); setForm({ ...formFromEntry(null), environment: "production" });
+    setMode("new"); setInto(""); setOwn(false); setOwnForm(formFromEntry(null)); setIsService(false);
+  };
+  const submit = async () => {
+    if (existing) {
+      const placed = await businessContextApi.addServiceTargets(Number(into), {
+        targets: [name.trim(), ...parsed.targets], context: own ? bodyFromForm(ownForm) : null,
+      });
+      reset();
+      return onDone({ placed, service: intoService });
+    }
+    const created = await businessContextApi.createService({ name, ...bodyFromForm(form), targets: parsed.targets });
+    reset();
+    return onDone({ created, placed: created.targets });
+  };
+  const nameIsServer = parseTargetLines(name).targets.length === 1 && parseTargetLines(name).ok;
+  const canSubmit = parsed.ok && (existing ? !!into && nameIsServer : !!name.trim() && !!form.criticality);
+
+  const fields = (
+    <>
+      <Field label={existing ? "Server or URL" : "Service"}
+             help={existing ? null : "A folder in Assets: its servers and URLs inherit its context."}>
+        <input className="form-input" required autoFocus maxLength={255} value={name}
+               onChange={e => { setName(e.target.value); setIsService(false); }} placeholder="ERP, payroll, e-shop…"/>
+      </Field>
+      {server && !existing && (
+        <div style={{border: "1px solid var(--warn)", borderRadius: 8, padding: "10px 12px", fontSize: 13, display: "flex", flexDirection: "column", gap: 8}}>
+          <div>
+            <Icons.AlertTriangle size={13} style={{color: "var(--warn)"}}/> “{name.trim()}” looks like a server, not a service.
+            A service is what the client's business runs on (ERP, payroll, e-shop); its servers go in it.
+          </div>
+          <div style={{display: "flex", gap: 6, flexWrap: "wrap"}}>
+            {services.length > 0 && (
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => { setMode("existing"); setInto(String(services[0].id)); }}>
+                Add it to an existing service
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={() => {
+              setLines([name.trim(), lines].filter(Boolean).join("\n")); setName("");
+            }}>It is a server of this new service</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setIsService(true)}>It is the service's name</button>
+          </div>
+        </div>
+      )}
+      {existing ? (
+        <>
+          <Field label="Service to add it to">
+            <select className="form-input" value={into} onChange={e => setInto(e.target.value)}>
+              {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </Field>
+          <OwnContext own={own} setOwn={setOwn} form={ownForm} setForm={setOwnForm}/>
+          <TargetLinesField label="Other servers and URLs of this service (optional)" value={lines} onChange={setLines}/>
+          <div>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setMode("new")}>
+              <Icons.ChevronLeft size={11}/> Create a new service instead
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <ContextFields form={form} setForm={setForm} requireCriticality/>
+          <TargetLinesField value={lines} onChange={setLines}/>
+        </>
+      )}
+    </>
+  );
+  return { fields, submit, canSubmit, existing, intoService };
+}
+
+function ServiceModal({ services, close, onSaved }) {
+  const draft = useServiceDraft(services, ({ placed, service }) =>
+    onSaved([service ? `Added to ${service.name}.` : "", placedText(placed)].filter(Boolean).join(" ")));
+  const { submit, submitting, error } = useSubmit(draft.submit, async () => {});
+  return (
+    <Modal title={draft.existing ? "Add a server to a service" : "Add a critical service"} icon={draft.existing ? Icons.Server : Icons.Folder}
+           close={close} onSubmit={submit} width={680} submitting={submitting} error={error}
+           submitLabel={draft.existing ? `Add to ${draft.intoService?.name || "the service"}` : "Add the service"}
+           canSubmit={draft.canSubmit}>
+      {draft.fields}
     </Modal>
   );
 }
@@ -198,6 +391,7 @@ export function BusinessContextPage() {
   const [error, setError] = useState("");
   const [wizard, setWizard] = useState(false);
   const [modal, setModal] = useState(null);
+  const [notice, setNotice] = useState("");
   const editable = canEdit();
 
   const refresh = useCallback(async () => {
@@ -230,6 +424,12 @@ export function BusinessContextPage() {
         </div>
       </div>
       {error && <div style={{color: "var(--err)", marginBottom: 14, fontSize: 13}}><Icons.AlertTriangle size={13}/> {error}</div>}
+      {notice && (
+        <div className="card" style={{padding: "10px 16px", marginBottom: 16, fontSize: 13, display: "flex", alignItems: "center", gap: 10}}>
+          <Icons.Check size={13} style={{color: "var(--ok)"}}/> {notice}
+          <button className="btn btn-ghost btn-icon btn-sm" style={{marginLeft: "auto"}} onClick={() => setNotice("")}><Icons.X size={11}/></button>
+        </div>
+      )}
       {p.onboarding === "skipped" && (
         <div className="card" style={{padding: "12px 16px", marginBottom: 16, fontSize: 13, color: "var(--text-2)"}}>
           The set-up was skipped: priorities follow severities until services, zones or assets are described.
@@ -258,7 +458,8 @@ export function BusinessContextPage() {
           <div className="card-body flush">
             {services.length === 0
               ? <div className="empty" style={{padding: 24}}>No folder described yet. A critical service is a folder: what you put in it inherits its criticality.</div>
-              : <DescribedTable rows={services} showKind={false} onEdit={editable ? (d) => setModal({ kind: "context", subject: d }) : null}/>}
+              : <DescribedTable rows={services} showKind={false} onEdit={editable ? (d) => setModal({ kind: "context", subject: d }) : null}
+                               onTargets={editable ? (d) => setModal({ kind: "targets", service: d }) : null}/>}
           </div>
         </div>
       </div>
@@ -288,7 +489,14 @@ export function BusinessContextPage() {
         </div>
       </div>
 
-      {modal?.kind === "service" && <ServiceModal close={() => setModal(null)} onSaved={async () => { setModal(null); await refresh(); }}/>}
+      {modal?.kind === "service" && (
+        <ServiceModal services={services} close={() => setModal(null)}
+                      onSaved={async (text) => { setModal(null); setNotice(text); await refresh(); }}/>
+      )}
+      {modal?.kind === "targets" && (
+        <TargetsModal service={modal.service} close={() => setModal(null)}
+                      onSaved={async (text) => { setModal(null); setNotice(text); await refresh(); }}/>
+      )}
       {modal?.kind === "zone" && <ZoneModal zone={modal.zone} close={() => setModal(null)} onSaved={async () => { setModal(null); await refresh(); }}/>}
       {modal?.kind === "context" && (
         <ContextModal kind={modal.subject.kind} id={modal.subject.id} title={modal.subject.name}
@@ -298,10 +506,11 @@ export function BusinessContextPage() {
   );
 }
 
-function DescribedTable({ rows, onEdit, showKind = true }) {
+function DescribedTable({ rows, onEdit, onTargets, showKind = true }) {
+  const showTargets = !showKind;
   return (
     <table className="tbl">
-      <thead><tr><th>Name</th>{showKind && <th style={{width: 110}}>Kind</th>}<th style={{width: 140}}>Criticality</th><th style={{width: 140}}>Exposure</th><th style={{width: 120}}>Environment</th><th>Owner</th><th style={{width: 60}}></th></tr></thead>
+      <thead><tr><th>Name</th>{showKind && <th style={{width: 110}}>Kind</th>}{showTargets && <th style={{width: 230}}>Targets</th>}<th style={{width: 140}}>Criticality</th><th style={{width: 140}}>Exposure</th><th style={{width: 120}}>Environment</th><th>Owner</th><th style={{width: 60}}></th></tr></thead>
       <tbody>
         {rows.map(d => (
           <tr key={`${d.kind}-${d.id}`}>
@@ -310,6 +519,7 @@ function DescribedTable({ rows, onEdit, showKind = true }) {
               {d.business_service && d.business_service !== d.name && <span className="muted" style={{fontSize: 12, marginLeft: 8}}>{d.business_service}</span>}
             </td>
             {showKind && <td className="muted" style={{fontSize: 12.5}}>{KIND_TITLES[d.kind]}</td>}
+            {showTargets && <td><TargetsCell service={d} onTargets={onTargets}/></td>}
             <td>{d.criticality ? criticalityLabel(d.criticality) : <span className="muted">inherit</span>}</td>
             <td>{d.exposure ? labelOf(EXPOSURE, d.exposure) : <span className="muted">inherit</span>}</td>
             <td>{d.environment ? labelOf(ENVIRONMENT, d.environment) : <span className="muted">inherit</span>}</td>
@@ -319,6 +529,24 @@ function DescribedTable({ rows, onEdit, showKind = true }) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+function TargetsCell({ service, onTargets }) {
+  const count = service.targets || 0;
+  if (!count) {
+    return (
+      <div style={{display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start"}}>
+        <span style={{fontSize: 12, color: "var(--warn)"}}>{targetsText(0)}</span>
+        {onTargets && <button className="btn btn-sm" onClick={() => onTargets(service)}><Icons.Plus size={10}/> Add targets</button>}
+      </div>
+    );
+  }
+  return (
+    <span style={{display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5}}>
+      {targetsText(count)}
+      {onTargets && <button className="btn btn-ghost btn-icon btn-sm" title="Add targets" onClick={() => onTargets(service)}><Icons.Plus size={11}/></button>}
+    </span>
   );
 }
 
@@ -348,22 +576,6 @@ function ZonesTable({ zones, editable, onContext, onEdit, onDelete }) {
         ))}
       </tbody>
     </table>
-  );
-}
-
-function ServiceModal({ close, onSaved }) {
-  const [name, setName] = useState("");
-  const [form, setForm] = useState({ ...formFromEntry(null), environment: "production" });
-  const { submit, submitting, error } = useSubmit(
-    () => businessContextApi.createService({ name, ...bodyFromForm(form) }), onSaved);
-  return (
-    <Modal title="Add a critical service" icon={Icons.Folder} close={close} onSubmit={submit} width={680}
-           submitting={submitting} error={error} submitLabel="Add the service" canSubmit={!!name.trim() && !!form.criticality}>
-      <Field label="Service" help="Creates a folder in Assets: put the service's servers and URLs in it, they inherit its context.">
-        <input className="form-input" required autoFocus maxLength={255} value={name} onChange={e => setName(e.target.value)} placeholder="ERP, payroll, e-shop…"/>
-      </Field>
-      <ContextFields form={form} setForm={setForm} requireCriticality/>
-    </Modal>
   );
 }
 
@@ -527,31 +739,37 @@ function ClientStep({ profile, setProfile }) {
 }
 
 function ServicesStep({ services, setServices, setError }) {
-  const [name, setName] = useState("");
-  const [form, setForm] = useState({ ...formFromEntry(null), environment: "production" });
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const draft = useServiceDraft(services, ({ created, placed, service }) => {
+    if (created) {
+      setServices([...services, { kind: "asset", id: created.asset_id, name: created.subject.name, ...created.entries.manual,
+                                  targets: Object.keys(created.targets.ids).length }]);
+    } else {
+      setServices(services.map(s => s.id === service.id ? { ...s, targets: (s.targets || 0) + placed.added.length } : s));
+    }
+    setNotice([service ? `Added to ${service.name}.` : "", placedText(placed)].filter(Boolean).join(" "));
+  });
   const add = async (e) => {
     e.preventDefault();
-    setBusy(true); setError("");
-    try {
-      const r = await businessContextApi.createService({ name, ...bodyFromForm(form) });
-      setServices([...services, { kind: "asset", id: r.asset_id, name: r.subject.name, ...r.entries.manual }]);
-      setName(""); setForm({ ...formFromEntry(null), environment: "production" });
-    } catch (err) { setError(err.message); } finally { setBusy(false); }
+    setBusy(true); setError(""); setNotice("");
+    try { await draft.submit(); } catch (err) { setError(err.message); } finally { setBusy(false); }
   };
   return (
     <>
       <div>
         <div style={{fontSize: 15, fontWeight: 600, color: "var(--text-0)"}}>Which services can the client not do without?</div>
-        <div className="form-help">Each becomes a folder in Assets. Put its servers and URLs in it: their findings take its criticality.</div>
+        <div className="form-help">Each becomes a folder in Assets. Give its servers and URLs: their findings take its criticality.</div>
       </div>
       {services.length > 0 && <DescribedTable rows={services} showKind={false}/>}
+      {notice && <div className="form-help" style={{color: "var(--ok)"}}><Icons.Check size={11}/> {notice}</div>}
       <form onSubmit={add} style={{display: "flex", flexDirection: "column", gap: 12, padding: 14, border: "1px dashed var(--line-strong)", borderRadius: 8}}>
-        <Field label="Service">
-          <input className="form-input" maxLength={255} value={name} onChange={e => setName(e.target.value)} placeholder="ERP, payroll, e-shop, mail…"/>
-        </Field>
-        <ContextFields form={form} setForm={setForm} requireCriticality/>
-        <div><button className="btn btn-sm btn-primary" type="submit" disabled={busy || !name.trim() || !form.criticality}><Icons.Plus size={11}/> Add this service</button></div>
+        {draft.fields}
+        <div>
+          <button className="btn btn-sm btn-primary" type="submit" disabled={busy || !draft.canSubmit}>
+            <Icons.Plus size={11}/> {draft.existing ? `Add to ${draft.intoService?.name || "the service"}` : "Add this service"}
+          </button>
+        </div>
       </form>
     </>
   );

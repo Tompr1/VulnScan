@@ -36,7 +36,9 @@ from app.business_context.domain import (
 )
 from app.business_context.priority import decide, policy_summary
 from app.business_context.profile import CmdbTool, Onboarding, Regulation, Sector
-from app.business_context import cmdb_connector, cmdb_export, cmdb_store, service_report, suggestions, workload
+from app.business_context import (
+    cmdb_connector, cmdb_export, cmdb_store, service_report, service_targets, suggestions, workload,
+)
 from app.business_context.glpi import ITEMTYPES, GlpiClient, GlpiError, GlpiSettings, api_url
 from app.core.crypto import encrypt_str
 from app.core.job_queue import CmdbSyncQueue, QueueUnavailableError, get_job_queue
@@ -144,8 +146,18 @@ class ServiceBody(ContextBody):
     name: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
     criticality: int = Field(ge=1, le=5)
     parent_id: int | None = None
+    # Its servers and URLs, one each: they become targets of the folder.
+    targets: list[str] = Field(default_factory=list, max_length=service_targets.MAX_TARGETS)
 
     _check_name = field_validator("name")(classmethod(lambda cls, value: _required_name(value)))
+
+
+class TargetsBody(BaseModel):
+    """Servers and URLs to put in a folder; with a context, each of them
+    gets it as its own (it wins over the folder's)."""
+
+    targets: list[str] = Field(min_length=1, max_length=service_targets.MAX_TARGETS)
+    context: ContextBody | None = None
 
 
 # ── Policy, profile, overview ───────────────────────────────────────────────
@@ -180,8 +192,10 @@ def overview(user=Depends(_READERS), db: Session = Depends(get_db)):
     repository = BusinessContextRepository(db)
     entries = repository.described(user["ws"])
     names = repository.names(user["ws"], [e.subject for e in entries])
+    counts = service_targets.target_counts(db, user["ws"])
     described = [
-        {"kind": e.subject.kind.value, "id": e.subject.id, "name": names[e.subject], **_values(e.values)}
+        {"kind": e.subject.kind.value, "id": e.subject.id, "name": names[e.subject], **_values(e.values),
+         **({"targets": counts.get(e.subject.id, 0)} if e.subject.kind is SubjectKind.ASSET else {})}
         for e in entries if e.subject.kind is not SubjectKind.ZONE and e.subject in names
     ]
     return {
@@ -196,18 +210,50 @@ def overview(user=Depends(_READERS), db: Session = Depends(get_db)):
 
 @router.post("/services", status_code=201)
 def create_service(body: ServiceBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
-    """A folder for a critical service, with its context."""
+    """A folder for a critical service, with its context, and its servers
+    and URLs as targets of the folder."""
     repository = BusinessContextRepository(db)
     if body.parent_id is not None and not repository.subject_exists(user["ws"], Subject(SubjectKind.ASSET, body.parent_id)):
         raise HTTPException(404, "Parent folder not found")
+    parsed = _parsed_targets(body.targets)
     folder = models.Asset(workspace_id=user["ws"], name=body.name, parent_id=body.parent_id, owner=body.owner or "")
     db.add(folder)
     db.flush()
     subject = Subject(SubjectKind.ASSET, folder.id)
     values = replace(body.values(), business_service=body.business_service or body.name)
     repository.save(user["ws"], subject, ContextSource.MANUAL, values, user_id=user.get("uid"))
+    placed = service_targets.add_to_folder(db, user["ws"], folder.id, parsed.targets)
+    db.flush()
+    changed = repository.recompute_priorities(user["ws"]) if placed["added"] else 0
     db.commit()
-    return {"asset_id": folder.id, **_describe(repository, user["ws"], subject)}
+    return {"asset_id": folder.id, **_describe(repository, user["ws"], subject), "targets": placed,
+            "findings_updated": changed}
+
+
+@router.post("/services/{asset_id}/targets")
+def add_service_targets(asset_id: int, body: TargetsBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+    """Put servers and URLs in a service's folder (any folder), with their
+    own context when one is given."""
+    repository = BusinessContextRepository(db)
+    _existing(db, user["ws"], SubjectKind.ASSET, asset_id)
+    parsed = _parsed_targets(body.targets)
+    placed = service_targets.add_to_folder(db, user["ws"], asset_id, parsed.targets)
+    if body.context is not None and not body.context.values().is_empty:
+        for target_id in placed["ids"].values():
+            repository.save(user["ws"], Subject(SubjectKind.TARGET, target_id), ContextSource.MANUAL,
+                            body.context.values(), user_id=user.get("uid"))
+    db.flush()
+    changed = repository.recompute_priorities(user["ws"])
+    db.commit()
+    return {**placed, "findings_updated": changed}
+
+
+def _parsed_targets(lines: list[str]) -> service_targets.ParsedTargets:
+    parsed = service_targets.parse_targets(lines)
+    if parsed.problem:
+        raise HTTPException(422, parsed.problem)
+    return parsed
+
 
 
 @router.get("/zones")
