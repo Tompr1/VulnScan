@@ -287,6 +287,136 @@ def test_un_service_dans_un_dossier_inconnu_est_refuse(client, db):
     assert db.query(models.Asset).count() == 1
 
 
+# ── Serveurs et URLs d'un service ─────────────────────────────────────────────
+
+def cibles_du_dossier(db, dossier):
+    return sorted(t.target for t in db.query(models.AssetTarget).filter_by(asset_id=dossier))
+
+
+def test_les_serveurs_tapes_a_la_creation_deviennent_les_cibles_du_service(client, db):
+    reponse = client.post("/business-context/services", json={
+        "name": "ERP", "criticality": 5, "targets": ["192.168.3.254", "", "https://erp.corp.local/", "192.168.3.254"],
+    })
+
+    assert reponse.status_code == 201, reponse.text
+    corps = reponse.json()
+    assert cibles_du_dossier(db, corps["asset_id"]) == ["192.168.3.254", "https://erp.corp.local/"]
+    assert (corps["targets"]["added"], corps["targets"]["elsewhere"]) == (["192.168.3.254", "https://erp.corp.local/"], [])
+    services = client.get("/business-context/overview").json()["described"]
+    assert [(d["name"], d["targets"]) for d in services] == [("ERP", 2)]
+
+
+def test_un_service_cree_avec_un_serveur_deja_scanne_change_la_priorite_de_ses_findings(client, session_factory):
+    reponse = client.post("/business-context/services", json={"name": "ERP", "criticality": 5, "targets": ["192.168.10.20"]})
+
+    assert reponse.json()["findings_updated"] == 1
+    assert priorite(session_factory, HAUTE_DMZ) == ("P1", 2)
+
+
+def test_un_serveur_illisible_ou_une_plage_ne_cree_rien(client, db):
+    reponse = client.post("/business-context/services", json={
+        "name": "ERP", "criticality": 5, "targets": ["10.0.0.5", "serveur de paie", "10.0.0.0/24"],
+    })
+
+    assert reponse.status_code == 422
+    assert reponse.json()["detail"] == ("Not a server or a URL: serveur de paie. "
+                                        "A range is a network zone, not a server: 10.0.0.0/24.")
+    assert (db.query(models.Asset).count(), db.query(models.AssetTarget).count()) == (1, 0)
+
+
+def test_un_serveur_ajoute_a_un_service_prend_sa_criticite(client, session_factory):
+    service = client.post("/business-context/services", json={"name": "ERP", "criticality": 5}).json()
+
+    reponse = client.post(f"/business-context/services/{service['asset_id']}/targets", json={"targets": ["192.168.10.20"]})
+
+    assert reponse.status_code == 200, reponse.text
+    assert reponse.json()["findings_updated"] == 1
+    assert priorite(session_factory, HAUTE_DMZ) == ("P1", 2)
+
+
+def test_un_serveur_peut_garder_son_propre_contexte_dans_un_service(client, db):
+    service = client.post("/business-context/services", json={
+        "name": "ERP", "criticality": 5, "exposure": "internet",
+    }).json()
+
+    corps = client.post(f"/business-context/services/{service['asset_id']}/targets", json={
+        "targets": ["192.168.3.254"], "context": {"criticality": 4, "exposure": "isolated"},
+    }).json()
+
+    cible = corps["ids"]["192.168.3.254"]
+    effectif = client.get(f"/business-context/target/{cible}").json()["effective"]
+    assert (effectif["criticality"], effectif["exposure"], effectif["business_service"]) == (4, "isolated", "ERP")
+    decrits = {d["kind"]: d for d in client.get("/business-context/overview").json()["described"]}
+    assert (decrits["asset"]["targets"], "targets" in decrits["target"]) == (1, False)
+
+
+def test_un_serveur_deja_dans_le_service_ou_dans_un_autre_dossier_n_est_pas_duplique(client, db):
+    db.query(models.ScanJob).filter_by(id=JOB_NOM).update({"asset_id": DOSSIER})
+    db.commit()
+    service = client.post("/business-context/services", json={
+        "name": "ERP", "criticality": 5, "targets": ["10.0.0.5"],
+    }).json()
+
+    corps = client.post(f"/business-context/services/{service['asset_id']}/targets", json={
+        "targets": ["10.0.0.5", "INTRANET.corp.local", "10.0.0.6"],
+    }).json()
+
+    assert (corps["added"], corps["already_here"]) == (["10.0.0.6"], ["10.0.0.5"])
+    assert corps["elsewhere"] == [{"target": "intranet.corp.local", "folder_id": DOSSIER, "folder": "Web"}]
+    assert cibles_du_dossier(db, service["asset_id"]) == ["10.0.0.5", "10.0.0.6"]
+    assert cibles_du_dossier(db, DOSSIER) == []
+
+
+def test_un_serveur_seulement_scanne_dans_le_service_y_est_enregistre_avec_son_contexte(client, db):
+    db.query(models.ScanJob).filter_by(id=JOB_DMZ).update({"asset_id": DOSSIER})
+    db.commit()
+
+    corps = client.post(f"/business-context/services/{DOSSIER}/targets", json={
+        "targets": ["192.168.10.20"], "context": {"criticality": 2},
+    }).json()
+
+    assert (corps["added"], corps["already_here"]) == ([], ["192.168.10.20"])
+    assert cibles_du_dossier(db, DOSSIER) == ["192.168.10.20"]
+    assert client.get(f"/business-context/target/{corps['ids']['192.168.10.20']}").json()["effective"]["criticality"] == 2
+
+
+def test_renvoyer_un_serveur_sans_contexte_garde_celui_qu_il_a(client):
+    corps = client.post(f"/business-context/services/{DOSSIER}/targets", json={
+        "targets": ["10.0.0.7"], "context": {"criticality": 2},
+    }).json()
+
+    client.post(f"/business-context/services/{DOSSIER}/targets", json={"targets": ["10.0.0.7"], "context": {}})
+
+    assert client.get(f"/business-context/target/{corps['ids']['10.0.0.7']}").json()["effective"]["criticality"] == 2
+
+
+def test_sans_contexte_les_serveurs_ajoutes_n_ont_que_celui_du_service(client, db):
+    client.post(f"/business-context/services/{DOSSIER}/targets", json={"targets": ["10.0.0.7"], "context": {}})
+
+    assert db.query(models.BusinessContext).filter(models.BusinessContext.asset_target_id.is_not(None)).count() == 0
+
+
+def test_ajouter_des_serveurs_a_un_dossier_inconnu_ou_sans_droit_est_refuse(client, session_factory, session_de):
+    assert client.post("/business-context/services/999/targets", json={"targets": ["10.0.0.5"]}).status_code == 404
+    assert client.post(f"/business-context/services/{DOSSIER}/targets", json={"targets": []}).status_code == 422
+    lecteur = _api(session_factory, session_de(1, "viewer"))
+    assert lecteur.post(f"/business-context/services/{DOSSIER}/targets", json={"targets": ["10.0.0.5"]}).status_code == 403
+
+
+def test_les_cibles_d_un_service_comptent_celles_de_ses_sous_dossiers_et_ses_scans(client, db):
+    service = client.post("/business-context/services", json={"name": "ERP", "criticality": 5, "targets": ["10.0.0.5"]}).json()
+    client.post("/business-context/services", json={
+        "name": "ERP base", "criticality": 5, "parent_id": service["asset_id"], "targets": ["10.0.0.6", "10.0.0.5"],
+    })
+    db.query(models.ScanJob).filter_by(id=JOB_DMZ).update({"asset_id": service["asset_id"]})
+    db.add(models.AssetTarget(workspace_id=1, asset_id=service["asset_id"], target="192.168.10.20 "))
+    db.commit()
+
+    services = {d["name"]: d["targets"] for d in client.get("/business-context/overview").json()["described"]}
+
+    assert services == {"ERP": 3, "ERP base": 1}
+
+
 # ── Vue d'ensemble ────────────────────────────────────────────────────────────
 
 def test_la_vue_d_ensemble_reunit_profil_zones_et_sujets_decrits(client):
@@ -305,6 +435,7 @@ def test_la_vue_d_ensemble_reunit_profil_zones_et_sujets_decrits(client):
     assert [(d["kind"], d["id"], d["name"], d["criticality"], d["owner"]) for d in vue["described"]] == [
         ("asset", service["asset_id"], "ERP", 5, None), ("asset", DOSSIER, "Web", None, "Web team"),
     ]
+    assert [d["targets"] for d in vue["described"]] == [0, 0]
 
 
 def test_la_vue_d_ensemble_ne_montre_que_ce_qu_une_personne_a_dit(client, db):

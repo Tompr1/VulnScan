@@ -7,6 +7,7 @@ import {
   nextSteps, originText, slaFormFrom, slaFromForm, EXPOSURE, groupSuggestions, proposalText, refreshText, subjectsOf,
   canImport, importText, withColumn, glpiForm, glpiBody, glpiStatusText,
   deadlineText, filterChips, withoutFilter, workloadHeadline, workloadQuery,
+  targetKind, parseTargetLines, looksLikeServer, targetsText, placedText,
 } from "../src/design/businessContextModel.js";
 
 test("la criticité se lit en clair, avec le défaut signalé", () => {
@@ -183,4 +184,53 @@ test("la requête de la vue ne porte que les filtres posés", () => {
     "service=ERP+%26+Paie&priority=P1&overdue=true&limit=5");
   assert.equal(workloadQuery({ withoutService: true, service: "x" }), "without_service=true");
   assert.equal(workloadQuery({ service: "" }), "service=");
+});
+
+// ── Serveurs et URLs d'un service ─────────────────────────────────────────────
+
+test("une adresse, un nom d'hôte ou une URL web sont des serveurs", () => {
+  for (const line of ["192.168.3.254", "10.0.0.5/32", "10.0.0.5:8443", "fe80::1", "[2001:db8::1]:443",
+                      "SRV-ERP-01", "erp.corp.local", "erp.corp.local:8080", "https://erp.corp.local/login", "http://10.0.0.5:8080/"]) {
+    assert.equal(targetKind(line), "target", line);
+  }
+});
+
+test("une plage est une zone réseau, le reste est refusé", () => {
+  assert.equal(targetKind("10.0.0.0/24"), "range");
+  assert.equal(targetKind("2001:db8::/64"), "range");
+  for (const line of ["serveur ERP", "300.1.1.1", "ftp://erp.corp.local", "https://erp:abc/", "-erp", "erp..corp", "10.0.0.0/99"]) {
+    assert.equal(targetKind(line), "invalid", line);
+  }
+  assert.equal(targetKind("   "), null);
+});
+
+test("les lignes donnent les serveurs sans doublon et les refus", () => {
+  assert.deepEqual(parseTargetLines("erp.corp.local\n\n 10.0.0.5 \nERP.corp.local\nserveur paie\n10.0.0.0/24"), {
+    targets: ["erp.corp.local", "10.0.0.5"], invalid: ["serveur paie"], ranges: ["10.0.0.0/24"], ok: false,
+  });
+  assert.equal(parseTargetLines("").ok, true);
+});
+
+test("un nom de service qui est en fait un serveur est reconnu", () => {
+  for (const name of ["192.168.3.254", " 10.0.0.5:22 ", "fe80::1", "https://erp.corp.local", "erp.corp.local", "srv01.local."]) {
+    assert.equal(looksLikeServer(name), true, name);
+  }
+  for (const name of ["ERP", "SRV-ERP-01", "Paie v2.0", "Service test", "10.0.0.0/24", "", "v2.0"]) {
+    assert.equal(looksLikeServer(name), false, name);
+  }
+});
+
+test("un service sans cible le dit", () => {
+  assert.equal(targetsText(0), "Empty: nothing inherits its criticality yet");
+  assert.equal(targetsText(undefined), "Empty: nothing inherits its criticality yet");
+  assert.equal(targetsText(1), "1 target");
+  assert.equal(targetsText(3), "3 targets");
+});
+
+test("le sort des serveurs envoyés est résumé", () => {
+  assert.equal(placedText({ added: ["a", "b"], already_here: ["c"], elsewhere: [{ target: "d", folder: "Web" }] }),
+               "2 servers added; already in it: c; left in their own folder (a target has one folder): d in Web.");
+  assert.equal(placedText({ added: ["a"], already_here: [], elsewhere: [] }), "1 server added.");
+  assert.equal(placedText({ added: [], already_here: [], elsewhere: [] }), "");
+  assert.equal(placedText(null), "");
 });
