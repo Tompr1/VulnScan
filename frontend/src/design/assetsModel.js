@@ -140,3 +140,43 @@ export function launchSummary({ launched, failed }, noun = "scan") {
   const reasons = failed.map(f => `${f.item.target}: ${f.error}`).join(" · ");
   return `${plural(launched.length)} launched, ${failed.length} refused — ${reasons}`;
 }
+
+// ── One machine (a target) of a folder ───────────────────────────────────
+
+export const SEVERITIES = ["critical", "high", "medium", "low", "info"];
+
+/** The trend of a machine: its last `limit` completed scans, oldest first,
+ * from the scans of /assets/targets/overview (newest first). */
+export function scanTrend(jobs, limit = 12) {
+  return (jobs || [])
+    .filter(j => j.status === "done")
+    .slice(0, limit)
+    .reverse()
+    .map(j => ({ id: j.id, at: j.finished_at || j.created_at, counts: j.findings || {}, total: j.total || 0 }));
+}
+
+/** "45 s", "3 min 20 s", "1 h 05"; "—" when unknown. */
+export function formatDuration(seconds) {
+  if (seconds == null || seconds < 0) return "—";
+  const s = Math.round(seconds);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) {
+    const rest = s % 60;
+    return rest ? `${Math.floor(s / 60)} min ${rest} s` : `${s / 60} min`;
+  }
+  return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}`;
+}
+
+/** How long ago, in words: "today", "1 day", "12 days", "3 months". */
+export function age(iso, now = new Date()) {
+  if (!iso) return "—";
+  const days = Math.floor((now - new Date(iso)) / 86_400_000);
+  if (days < 1) return "today";
+  if (days < 60) return `${days} day${days === 1 ? "" : "s"}`;
+  return `${Math.floor(days / 30)} months`;
+}
+
+/** Severity counts as shown on a scan row: the non-zero ones, worst first. */
+export function severityParts(counts) {
+  return SEVERITIES.filter(s => (counts?.[s] || 0) > 0).map(s => ({ severity: s, count: counts[s] }));
+}

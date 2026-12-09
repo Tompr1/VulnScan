@@ -4,6 +4,7 @@ import { Dashboard } from "./design/Dashboard.jsx";
 import { Jobs } from "./design/Jobs.jsx";
 import { JobDetail, FindingDrawer } from "./design/JobDetail.jsx";
 import { Assets, AssetDetail, Reports } from "./design/Assets.jsx";
+import { TargetDetail } from "./design/TargetDetail.jsx";
 import { Profiles, Credentials, Datasets, Settings } from "./design/PagesOther.jsx";
 import { ThreatIntel } from "./design/ThreatIntel.jsx";
 import { AttackGraph } from "./design/AttackGraph.jsx";
@@ -245,9 +246,11 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
   const page = route.page;
   const openedDevice = route.deviceId;
   const openedAccount = route.accountId;
+  const openedAsset = route.assetId;   // a folder of assets
+  const openedTarget = route.target;   // one machine of that folder
   const [settingsTab, setSettingsTab] = useState(null);
   const [openedJob, setOpenedJob] = useState(null);
-  const [openedAsset, setOpenedAsset] = useState(null);
+  const [assetCrumbs, setAssetCrumbs] = useState({}); // names of the open folder and machine
   const [drawerFinding, setDrawerFinding] = useState(null);
   const [counts, setCounts] = useState({});
 
@@ -285,13 +288,20 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
   // Browser back/forward to another page closes what was open on this one
   // — except the scan another page asked to open (openJob).
   const pendingJob = useRef(null);
-  useEffect(() => { setOpenedJob(pendingJob.current); pendingJob.current = null; setOpenedAsset(null); }, [page]);
+  useEffect(() => { setOpenedJob(pendingJob.current); pendingJob.current = null; }, [page]);
 
   const go = useCallback((target) => navigate(routeHash({ clientId, ...target })), [navigate, clientId]);
   const openDevice = useCallback((id) => go({ page: "inventory", deviceId: id }), [go]);
   const closeDevice = useCallback(() => go({ page: "inventory" }), [go]);
   const openAccount = useCallback((id) => go({ page: "identities", accountId: id }), [go]);
   const closeAccount = useCallback(() => go({ page: "identities" }), [go]);
+  const openAsset = useCallback((a) => go({ page: "assets", assetId: a.id }), [go]);
+  const openTarget = useCallback((assetId, target) => go({ page: "assets", assetId, target }), [go]);
+  // Names for the breadcrumb, kept with what they name (another folder opens before its name loads).
+  const folderLoaded = useCallback((folder) => setAssetCrumbs(c => ({ ...c, folderId: folder.id, folder: folder.name })), []);
+  const targetLoaded = useCallback((target, name, folder) => setAssetCrumbs(c => ({
+    ...(folder ? { folderId: folder.id, folder: folder.name } : c), targetKey: target, target: name,
+  })), []);
   const openJob = useCallback(async (id) => {
     try {
       const r = await scanApi.getJob(id);
@@ -302,14 +312,19 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
   }, [go, page]);
 
   function setPageWrap(p, tab) {
-    setOpenedJob(null); setOpenedAsset(null);
+    setOpenedJob(null);
     setSettingsTab(p === "settings" ? (tab || null) : null);
     go({ page: p });
   }
 
   const crumbs = ((p) => {
     if (p === "dashboard")    return ["Dashboard"];
-    if (p === "assets")       return openedAsset ? ["Assets", openedAsset.name] : ["Assets"];
+    if (p === "assets") {
+      if (openedAsset == null) return ["Assets"];
+      const folder = assetCrumbs.folderId === openedAsset ? assetCrumbs.folder : `#${openedAsset}`;
+      const machine = assetCrumbs.targetKey === openedTarget ? assetCrumbs.target : openedTarget;
+      return openedTarget ? ["Assets", folder, machine] : ["Assets", folder];
+    }
     if (p === "inventory")    return openedDevice != null ? ["Devices", `#${openedDevice}`] : ["Devices"];
     if (p === "identities")   return openedAccount != null ? ["Identities", `#${openedAccount}`] : ["Identities"];
     if (p === "jobs")         return openedJob ? ["Scans", `#${openedJob.id}`] : ["Scan jobs"];
@@ -332,8 +347,16 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
         <Topbar crumbs={crumbs} setPage={setPageWrap} context={{ client }} onOpenSelector={onOpenSelector}/>
         <div className="page">
           {page === "dashboard"   && <Dashboard openDrawer={setDrawerFinding} setPage={setPageWrap}/>}
-          {page === "assets" && !openedAsset && <Assets openAsset={setOpenedAsset}/>}
-          {page === "assets" &&  openedAsset && <AssetDetail asset={openedAsset} back={() => setOpenedAsset(null)}/>}
+          {page === "assets" && openedAsset == null && <Assets openAsset={openAsset} openTarget={openTarget}/>}
+          {page === "assets" && openedAsset != null && !openedTarget && (
+            <AssetDetail key={openedAsset} assetId={openedAsset} back={() => go({ page: "assets" })}
+                         openAsset={openAsset} openTarget={openTarget} openJob={openJob} onLoaded={folderLoaded}/>
+          )}
+          {page === "assets" && openedAsset != null && openedTarget && (
+            <TargetDetail key={`${openedAsset}/${openedTarget}`} assetId={openedAsset} target={openedTarget}
+                          back={() => go({ page: "assets", assetId: openedAsset })}
+                          openJob={openJob} openDrawer={setDrawerFinding} onLoaded={targetLoaded}/>
+          )}
 
           {page === "jobs" && !openedJob && <Jobs openJob={setOpenedJob}/>}
           {page === "jobs" &&  openedJob && <JobDetail job={openedJob} back={() => setOpenedJob(null)} openDrawer={setDrawerFinding}/>}
