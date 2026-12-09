@@ -150,6 +150,10 @@ class Settings(BaseModel):
 
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    # A key from Google AI Studio without billing is on the free tier: few
+    # requests per minute and per day. Calls are then spaced 60/GEMINI_RPM s.
+    GEMINI_FREE_TIER: bool = os.getenv("GEMINI_FREE_TIER", "true").lower() in ("true", "1", "yes")
+    GEMINI_RPM: int = max(1, int(os.getenv("GEMINI_RPM", "5") or 5))
 
     AI_ANALYSIS_TIMEOUT: int = _AI_ANALYSIS_TIMEOUT
     AI_CLI_TIMEOUT: int = _AI_CLI_TIMEOUT
@@ -215,7 +219,7 @@ class Settings(BaseModel):
         if self.GEMINI_API_KEY:
             providers.append({
                 "id": "gemini",
-                "name": "Gemini",
+                "name": "Gemini (free tier)" if self.GEMINI_FREE_TIER else "Gemini",
                 "model": self.GEMINI_MODEL,
             })
         return providers

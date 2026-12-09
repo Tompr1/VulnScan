@@ -270,6 +270,8 @@ export const aiApi = {
   updateProvider: (id, body)  => api(`/ai/providers/${id}`, { method: "PUT", body }),
   deleteProvider: (id)        => api(`/ai/providers/${id}`, { method: "DELETE" }),
   testProvider:   (id)        => api(`/ai/providers/${id}/test`, { method: "POST" }),
+  // { api_key } while adding, or { provider_id } for a saved one.
+  geminiModels:   (body)      => api("/ai/providers/gemini/models", { method: "POST", body }),
 };
 
 // ── Assets ───────────────────────────────────────────────────────────

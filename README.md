@@ -556,7 +556,15 @@ v0cday integrates with multiple AI providers for intelligent vulnerability analy
 |----------|-------|---------------|
 | **Azure OpenAI** | GPT-4o / GPT-4.1 | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` |
 | **Claude CLI** | Claude Opus / Sonnet | Install Claude Code on server + `CLAUDE_CLI_ENABLED=true` |
-| **Google Gemini** | Gemini 2.5 Flash | `GEMINI_API_KEY` |
+| **Google Gemini** | Gemini Flash / Flash-Lite | `GEMINI_API_KEY`, or a key added in Settings > AI Providers |
+
+### Google Gemini on the free tier
+
+A key from [Google AI Studio](https://aistudio.google.com/apikey) without a billing account works for free, with a few requests per minute and per day per model:
+
+- In Settings > AI Providers > Add provider > Google Gemini, paste the key and click **Load models** (checks the key, costs no quota).
+- With **Free tier** on, calls are spaced to the requests-per-minute you set (default 5). A per-minute 429 is waited out; when the daily quota runs out, the analysis stops, keeps the batches already done and lists the findings left (they reset at midnight Pacific time). Each call sends up to `AI_BATCH_SIZE` findings, so 20 requests a day cover about 600 findings in Validate mode.
+- On the free tier Google may use what is sent (findings, hostnames, IP addresses) to improve its products, and people may read it. For client data, link a billing account to the key's Google Cloud project and switch the provider to paid (**Tier** button).
 
 ### Analysis Modes
 
@@ -1014,6 +1022,9 @@ Platform update notices are no longer broadcast to clients' integrations.
 | `AI_CLI_TIMEOUT` | Budget for a single provider call. `validate_then_exploit` makes two per job | `(AI_ANALYSIS_TIMEOUT - 300) / 2` |
 | `AI_STALE_AFTER_SECONDS` | Stale-analysis watchdog limit, measured from when a worker starts the job | `AI_ANALYSIS_TIMEOUT + 600` |
 | `GEMINI_API_KEY` | Google Gemini key | (optional) |
+| `GEMINI_MODEL` | Gemini model of the server-wide key | `gemini-2.5-flash` |
+| `GEMINI_FREE_TIER` | Space calls for a free key | `true` |
+| `GEMINI_RPM` | Requests per minute allowed on the free tier | `5` |
 | `BACKEND_PORT` | API server port | `8888` |
 | `FRONTEND_PORT` | Web UI port | `5173` |
 
