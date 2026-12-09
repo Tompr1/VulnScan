@@ -39,6 +39,32 @@ _VALID_PROVIDER_TYPES = {"openai", "claude_api", "gemini", "azure_openai", "open
 _ENDPOINT_SUFFIXES = ("/chat/completions", "/completions", "/responses")
 
 
+def _gemini_extra(extra: dict) -> dict:
+    """Validate the free-tier options of a Gemini provider (extra_json)."""
+    from app.ai.gemini import DEFAULT_FREE_RPM
+
+    free = extra.get("free_tier", True)
+    if not isinstance(free, bool):
+        raise HTTPException(400, "free_tier must be true or false")
+    rpm = extra.get("rpm", DEFAULT_FREE_RPM)
+    if isinstance(rpm, bool) or not isinstance(rpm, int) or not 1 <= rpm <= 1000:
+        raise HTTPException(400, "rpm (requests per minute) must be a whole number from 1 to 1000")
+    return {**extra, "free_tier": free, "rpm": rpm}
+
+
+def _tier_fields(provider_type: str, extra_json: str | None) -> dict:
+    """free_tier / rpm shown next to a Gemini provider; nothing for others."""
+    if provider_type != "gemini":
+        return {}
+    from app.ai.gemini import GeminiOptions
+    try:
+        extra = json.loads(extra_json or "{}")
+    except ValueError:
+        extra = {}
+    opts = GeminiOptions.from_extra(extra if isinstance(extra, dict) else {})
+    return {"free_tier": opts.free_tier, "rpm": opts.rpm}
+
+
 def _normalize_endpoint(url: str | None) -> str | None:
     if not url:
         return url
@@ -83,6 +109,7 @@ def list_providers(
             "endpoint": r.endpoint or "",
             "enabled": r.enabled,
             "source": "db",
+            **_tier_fields(r.provider_type, r.extra_json),
         })
 
     # 2. Env-configured providers (skip if DB has same type)
@@ -98,6 +125,8 @@ def list_providers(
                 "endpoint": "",
                 "enabled": True,
                 "source": "env",
+                **({"free_tier": settings.GEMINI_FREE_TIER, "rpm": settings.GEMINI_RPM}
+                   if ep["id"] == "gemini" else {}),
             })
 
     # 3. CLI-detected providers
@@ -136,6 +165,10 @@ def create_provider(
     api_key = (body.get("api_key") or "").strip()
     endpoint = _normalize_endpoint(body.get("endpoint"))
     extra = body.get("extra") or {}
+    if not isinstance(extra, dict):
+        raise HTTPException(400, "extra must be an object")
+    if provider_type == "gemini":
+        extra = _gemini_extra(extra)
 
     if not name:
         raise HTTPException(400, "Name is required")
@@ -193,7 +226,12 @@ def update_provider(
     if "enabled" in body:
         row.enabled = bool(body["enabled"])
     if "extra" in body:
-        row.extra_json = json.dumps(body["extra"])
+        extra = body["extra"] or {}
+        if not isinstance(extra, dict):
+            raise HTTPException(400, "extra must be an object")
+        if row.provider_type == "gemini":
+            extra = _gemini_extra(extra)
+        row.extra_json = json.dumps(extra)
 
     db.commit()
     return {"ok": True}
@@ -246,11 +284,49 @@ def test_provider(
         resp = provider.generate(
             system_prompt="You are a helpful assistant. Respond in JSON.",
             user_prompt='Respond with exactly: {"status": "ok", "message": "v0cday AI test successful"}',
-            max_tokens=100,
+            # Thinking models (Gemini 2.5+, o-series) spend part of the output
+            # budget reasoning: at 100 tokens the answer was cut off.
+            max_tokens=1024,
         )
         return {"ok": True, "model": resp.model, "tokens": resp.tokens_used, "response": resp.content[:200]}
     except Exception as e:
         return {"ok": False, "error": str(e)[:500]}
+
+
+@router.post("/providers/gemini/models")
+def gemini_models(
+    body: dict,
+    user=Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    """Models a Gemini key can use, newest Flash first. Costs no request quota.
+
+    Takes either the key being typed in the Add modal ({"api_key"}) or a saved
+    provider ({"provider_id"}), whose stored key never leaves the server.
+    """
+    from app.ai.gemini import GeminiError, list_models
+    from app.core.crypto import decrypt_str
+
+    api_key = (body.get("api_key") or "").strip()
+    if not api_key and body.get("provider_id") is not None:
+        row = (
+            db.query(models.AiProviderConfig)
+            .filter(
+                models.AiProviderConfig.id == body.get("provider_id"),
+                models.AiProviderConfig.workspace_id == user["ws"],
+                models.AiProviderConfig.provider_type == "gemini",
+            )
+            .first()
+        )
+        if not row:
+            raise HTTPException(404, "Provider not found")
+        api_key = decrypt_str(row.api_key_enc) if row.api_key_enc else ""
+    if not api_key:
+        raise HTTPException(400, "api_key or provider_id is required")
+    try:
+        return {"models": list_models(api_key)}
+    except GeminiError as e:
+        raise HTTPException(400, str(e))
 
 
 # ─────────────────────────────────────────────────────────────────────────

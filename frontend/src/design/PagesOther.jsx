@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Icons, Status, Prio } from "./icons.jsx";
+import { GEMINI_DEFAULT_RPM, GEMINI_KEY_PAGE, geminiExtra, modelOptionLabel, paceNote, tierLabel } from "./aiProvidersModel.js";
 import { scanApi, credentialsApi, datasetsApi, settingsApi, integrationsApi, aiApi, slaApi, threatIntelApi, notificationPrefsApi, autoAiApi, slaAlertApi, autoReportApi, inventoryApi, canEdit, isAdmin, isGlobalAdmin } from "../api.js";
 
 function countPluginSelection(json) {
@@ -1081,7 +1082,7 @@ export function PlatformEnvironment() {
 const _AI_ADD_TYPES = {
   openai:       { label: "OpenAI",              icon: Icons.Cloud,    models: ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "o3-mini"] },
   claude_api:   { label: "Claude API",          icon: Icons.Brain,    models: ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"] },
-  gemini:       { label: "Gemini",              icon: Icons.Sparkles, models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"] },
+  gemini:       { label: "Google Gemini", hint: "free tier available", icon: Icons.Sparkles, models: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"] },
   azure_openai: { label: "Azure OpenAI",        icon: Icons.Cloud,    models: [] },
   openai_compat:{ label: "OpenAI-Compatible",   icon: Icons.Server,   models: [] },
   openrouter:   { label: "OpenRouter",          icon: Icons.Layers,   models: ["anthropic/claude-sonnet-4.5", "openai/gpt-4o", "google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct", "deepseek/deepseek-chat"] },
@@ -1144,6 +1145,7 @@ function AIProvidersPanel() {
   const [defaultKey, setDefaultKey] = useState(null);
   const [autoEnabled, setAutoEnabled] = useState(null);
   const [settingDefault, setSettingDefault] = useState(null);
+  const [tierFor, setTierFor] = useState(null);
 
   const load = useCallback(() => {
     aiApi.providers().then(r => setProviders(r.providers || [])).catch(e => setError(e.message));
@@ -1250,6 +1252,8 @@ function AIProvidersPanel() {
                     <span style={{fontSize: 13.5, color: "var(--text-0)", fontWeight: 500}}>{p.name}</span>
                     <span style={{fontSize: 10, padding: "1px 6px", borderRadius: 4, background: badge.bg, color: badge.color, fontWeight: 600}}>{badge.label}</span>
                     {typeLabel && <span style={{fontSize: 11, color: "var(--text-3)"}}>{typeLabel}</span>}
+                    {tierLabel(p) && <span style={{fontSize: 10, padding: "1px 6px", borderRadius: 4, background: "var(--surface-2)", color: p.free_tier ? "var(--warn, var(--text-2))" : "var(--text-2)", fontWeight: 600}}
+                      title={p.free_tier ? `Calls are spaced (${paceNote(p.rpm)}). Google may use what is sent to improve its products.` : "Paid tier: no pacing"}>{tierLabel(p)}</span>}
                     {isDefault && <span style={{fontSize: 10, padding: "1px 6px", borderRadius: 4, background: "var(--brand-soft)", color: "var(--brand-text)", fontWeight: 600}}>DEFAULT</span>}
                   </div>
                   <div style={{fontSize: 12, color: "var(--text-3)", fontFamily: "var(--font-mono)"}}>{p.model}{p.endpoint ? ` @ ${p.endpoint}` : ""}</div>
@@ -1258,9 +1262,14 @@ function AIProvidersPanel() {
                 <div style={{display: "flex", gap: 6, alignItems: "center"}}>
                   {isDb && isAdmin() && (
                     <>
-                      <button className="btn btn-ghost btn-sm" onClick={() => onTest(p.id)} disabled={testing === p.id}>
+                      <button className="btn btn-ghost btn-sm" onClick={() => onTest(p.id)} disabled={testing === p.id} title={p.free_tier ? "Uses 1 request of the free daily quota" : undefined}>
                         {testing === p.id ? <Icons.Refresh size={11} className="spin"/> : <Icons.Check size={11}/>} Test
                       </button>
+                      {p.free_tier !== undefined && (
+                        <button className="btn btn-ghost btn-sm" onClick={() => setTierFor(p)} title="Free or paid tier, requests per minute">
+                          <Icons.Edit size={11}/> Tier
+                        </button>
+                      )}
                       <button className="btn btn-ghost btn-sm" onClick={() => onToggle(p.id, p.enabled)}>
                         {p.enabled ? "Disable" : "Enable"}
                       </button>
@@ -1277,6 +1286,7 @@ function AIProvidersPanel() {
         )}
       </div>
       {showAdd && <AddAIProviderModal close={() => setShowAdd(false)} onSaved={() => { setShowAdd(false); load(); }}/>}
+      {tierFor && <GeminiTierModal provider={tierFor} close={() => setTierFor(null)} onSaved={() => { setTierFor(null); load(); }}/>}
     </>
   );
 }
@@ -1290,7 +1300,13 @@ function AddAIProviderModal({ close, onSaved }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  const [freeTier, setFreeTier] = useState(true);
+  const [rpm, setRpm] = useState(String(GEMINI_DEFAULT_RPM));
+  const [geminiModels, setGeminiModels] = useState(null);
+  const [loadingModels, setLoadingModels] = useState(false);
+
   const meta = _AI_ADD_TYPES[providerType] || {};
+  const isGemini = providerType === "gemini";
   const isLocal = providerType === "local_llm";
   // OpenRouter is an OpenAI-compatible gateway: it is its own entry here purely
   // so the endpoint is prefilled and the vendor/model ID format is signposted.
@@ -1306,10 +1322,27 @@ function AddAIProviderModal({ close, onSaved }) {
               : isOpenRouter ? "https://openrouter.ai/api/v1"
               : "");
     setApiKey("");
+    setGeminiModels(null);
   }, [providerType]);
+
+  // Listing models costs no request quota, so it doubles as a key check.
+  const loadModels = async () => {
+    setError("");
+    setLoadingModels(true);
+    try {
+      const r = await aiApi.geminiModels({ api_key: apiKey });
+      const found = r.models || [];
+      setGeminiModels(found);
+      if (found.length && !found.some(m => m.id === model)) setModel(found[0].id);
+    } catch (e) { setError(e.message); setGeminiModels(null); }
+    finally { setLoadingModels(false); }
+  };
+
+  const tier = isGemini ? geminiExtra(freeTier, rpm) : null;
 
   const submit = async () => {
     setError("");
+    if (tier?.error) { setError(tier.error); return; }
     setSubmitting(true);
     try {
       await aiApi.saveProvider({
@@ -1318,13 +1351,14 @@ function AddAIProviderModal({ close, onSaved }) {
         model,
         api_key: apiKey || (isLocal ? "local" : ""),
         endpoint: endpoint || undefined,
+        ...(tier?.extra ? { extra: tier.extra } : {}),
       });
       onSaved();
     } catch (e) { setError(e.message); }
     finally { setSubmitting(false); }
   };
 
-  const canSubmit = !submitting && name && model && (needsApiKey ? !!apiKey : true) && (needsEndpoint ? !!endpoint : true);
+  const canSubmit = !submitting && name && model && (needsApiKey ? !!apiKey : true) && (needsEndpoint ? !!endpoint : true) && !tier?.error;
 
   return (
     <>
@@ -1339,9 +1373,16 @@ function AddAIProviderModal({ close, onSaved }) {
           <div>
             <label className="form-label">Provider type</label>
             <select className="form-input" value={providerType} onChange={e => setProviderType(e.target.value)}>
-              {Object.entries(_AI_ADD_TYPES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              {Object.entries(_AI_ADD_TYPES).map(([k, v]) => <option key={k} value={k}>{v.hint ? `${v.label} (${v.hint})` : v.label}</option>)}
             </select>
           </div>
+          {isGemini && (
+            <div style={{fontSize: 12, color: "var(--text-2)", lineHeight: 1.5}}>
+              Create a free key in Google AI Studio:{" "}
+              <a href={GEMINI_KEY_PAGE} target="_blank" rel="noreferrer noopener">aistudio.google.com/apikey <Icons.External size={10}/></a>.
+              Without a billing account the key is on the free tier: a few requests per minute and per day, per model.
+            </div>
+          )}
           <div>
             <label className="form-label">Display name</label>
             <input className="form-input" value={name} onChange={e => setName(e.target.value)} placeholder={isLocal ? "My Local LLM" : "My OpenAI"}/>
@@ -1365,12 +1406,97 @@ function AddAIProviderModal({ close, onSaved }) {
           )}
           <div>
             <label className="form-label">API key {isLocal && <span style={{color: "var(--text-3)", fontWeight: 400}}>(optional — most local LLMs don't need one)</span>}</label>
-            <input className="form-input" type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder={isLocal ? "leave empty if not required" : "sk-..."}/>
+            <div style={{display: "flex", gap: 6}}>
+              <input className="form-input" type="password" value={apiKey} onChange={e => { setApiKey(e.target.value); setGeminiModels(null); }} placeholder={isLocal ? "leave empty if not required" : isGemini ? "AIza..." : "sk-..."}/>
+              {isGemini && (
+                <button className="btn btn-ghost btn-sm" onClick={loadModels} disabled={!apiKey || loadingModels} title="Checks the key and lists the models it can use (costs no quota)">
+                  {loadingModels ? <Icons.Refresh size={11} className="spin"/> : <Icons.Refresh size={11}/>} Load models
+                </button>
+              )}
+            </div>
+            {isGemini && geminiModels && (
+              <div style={{fontSize: 11, color: geminiModels.length ? "var(--ok)" : "var(--err)", marginTop: 3}}>
+                {geminiModels.length ? `Key accepted — ${geminiModels.length} models available.` : "Key accepted, but no text model is available to it."}
+              </div>
+            )}
           </div>
+          {isGemini && geminiModels?.length > 0 && (
+            <div>
+              <label className="form-label">Model from this key</label>
+              <select className="form-input" value={model} onChange={e => setModel(e.target.value)}>
+                {!geminiModels.some(m => m.id === model) && <option value={model}>{model}</option>}
+                {geminiModels.map(m => <option key={m.id} value={m.id}>{modelOptionLabel(m)}</option>)}
+              </select>
+              <div style={{fontSize: 11, color: "var(--text-3)", marginTop: 3}}>Flash is the usual choice; Flash-Lite has a larger daily quota on the free tier.</div>
+            </div>
+          )}
+          {isGemini && <GeminiTierFields freeTier={freeTier} setFreeTier={setFreeTier} rpm={rpm} setRpm={setRpm}/>}
           {error && <div style={{color: "var(--err)", fontSize: 13}}><Icons.AlertTriangle size={12}/> {error}</div>}
           <button className="btn btn-primary" onClick={submit} disabled={!canSubmit}>
             {submitting ? "Adding..." : "Add provider"}
           </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function GeminiTierFields({ freeTier, setFreeTier, rpm, setRpm }) {
+  return (
+    <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+      <label style={{display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--text-1)"}}>
+        <input type="checkbox" checked={freeTier} onChange={e => setFreeTier(e.target.checked)}/>
+        Free tier (no billing account on this key)
+      </label>
+      {freeTier && (
+        <>
+          <div>
+            <label className="form-label">Requests per minute</label>
+            <input className="form-input" style={{maxWidth: 120}} inputMode="numeric" value={rpm} onChange={e => setRpm(e.target.value)}/>
+            <div style={{fontSize: 11, color: "var(--text-3)", marginTop: 3}}>
+              {paceNote(rpm) ? `Calls are spaced: ${paceNote(rpm)}.` : ""} Check your model's limit in AI Studio (Usage &gt; Rate limits).
+              When the daily quota runs out, the analysis keeps what was done and lists the rest.
+            </div>
+          </div>
+          <div style={{fontSize: 12, lineHeight: 1.5, padding: "8px 10px", borderRadius: 6, background: "var(--surface-2)", color: "var(--text-1)", borderLeft: "3px solid var(--warn, var(--err))"}}>
+            <Icons.AlertTriangle size={12}/> On the free tier, Google may use what is sent (findings, hostnames, IP addresses)
+            to improve its products, and people may read it. Do not use it for client data you may not share;
+            link a billing account to the key's Google Cloud project for the paid terms.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function GeminiTierModal({ provider, close, onSaved }) {
+  const [freeTier, setFreeTier] = useState(!!provider.free_tier);
+  const [rpm, setRpm] = useState(String(provider.rpm || GEMINI_DEFAULT_RPM));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const tier = geminiExtra(freeTier, freeTier ? rpm : (provider.rpm || GEMINI_DEFAULT_RPM));
+
+  const save = async () => {
+    if (tier.error) { setError(tier.error); return; }
+    setSaving(true);
+    try { await aiApi.updateProvider(provider.id, { extra: tier.extra }); onSaved(); }
+    catch (e) { setError(e.message); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <>
+      <div className="drawer-backdrop" onClick={close}/>
+      <div className="modal" style={{maxWidth: 460}}>
+        <div className="drawer-head">
+          <Icons.Sparkles size={16} color="var(--brand)"/>
+          <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>{provider.name} — tier</span>
+          <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: "auto"}}><Icons.X size={14}/></button>
+        </div>
+        <div style={{padding: "20px 24px", display: "flex", flexDirection: "column", gap: 14}}>
+          <GeminiTierFields freeTier={freeTier} setFreeTier={setFreeTier} rpm={rpm} setRpm={setRpm}/>
+          {error && <div style={{color: "var(--err)", fontSize: 13}}><Icons.AlertTriangle size={12}/> {error}</div>}
+          <button className="btn btn-primary" onClick={save} disabled={saving || !!tier.error}>{saving ? "Saving..." : "Save"}</button>
         </div>
       </div>
     </>

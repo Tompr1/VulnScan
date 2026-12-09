@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.db import models
-from app.ai.providers import EmptyResponseError, get_provider
+from app.ai.providers import EmptyResponseError, QuotaExhaustedError, get_provider
 from app.ai.prompts import build_prompt, build_poc_prompt
 
 logger = logging.getLogger("v0cday.ai.engine")
@@ -153,8 +153,16 @@ def _merge_result(dst: dict, src: dict) -> None:
 
 def _run_batched(db, analysis, provider, mode: str, findings_data: list[dict],
                  target: str, pct_from: int, pct_to: int,
-                 deadline: float | None, label: str) -> tuple[dict, int, int]:
-    """Run `mode` over every finding, in batches. Returns (result, tokens, assessed)."""
+                 deadline: float | None, label: str,
+                 fail_if_quota_first: bool = True) -> tuple[dict, int, int]:
+    """Run `mode` over every finding, in batches. Returns (result, tokens, assessed).
+
+    A QuotaExhaustedError (free tier's daily quota) stops the run: the batches
+    answered so far are kept, the rest are listed as failed and the reason is
+    stored in result["_quota_stop"]. When it hits before any batch was
+    answered, it is raised instead, unless `fail_if_quota_first` is False (the
+    caller already has results to keep, like stage 1 of the two-stage mode).
+    """
     size = max(1, settings.AI_BATCH_SIZE)
     batches = [findings_data[i:i + size] for i in range(0, len(findings_data), size)]
     merged: dict = {}
@@ -162,6 +170,7 @@ def _run_batched(db, analysis, provider, mode: str, findings_data: list[dict],
     assessed = 0
     failed: list[dict] = []
     stats: list[dict] = []
+    quota_stop: str | None = None
 
     for i, batch in enumerate(batches):
         # Never start a call that cannot finish inside the job budget — being
@@ -184,6 +193,9 @@ def _run_batched(db, analysis, provider, mode: str, findings_data: list[dict],
             try:
                 resp = provider.generate(*prompts, max_tokens=settings.AI_MAX_TOKENS)
                 break
+            except QuotaExhaustedError as e:
+                quota_stop = str(e)
+                break
             except EmptyResponseError as e:
                 # The tokens were billed even though nothing came back.
                 tokens += e.tokens_used
@@ -205,6 +217,20 @@ def _run_batched(db, analysis, provider, mode: str, findings_data: list[dict],
                         "error": str(e)[:300],
                     })
                     break
+        if quota_stop is not None:
+            logger.warning(
+                "AI analysis #%s: %s stopped at batch %d/%d — quota used up: %s",
+                analysis.id, label, i + 1, len(batches), quota_stop,
+            )
+            for j, rest in enumerate(batches[i:], start=i + 1):
+                failed.append({
+                    "batch": j,
+                    "findings": len(rest),
+                    "finding_ids": [f["id"] for f in rest],
+                    "finish_reason": "quota",
+                    "error": quota_stop[:300],
+                })
+            break
         if resp is None:
             continue
         stats.append({"batch": i + 1, "findings": len(batch), **(resp.meta or {})})
@@ -212,9 +238,11 @@ def _run_batched(db, analysis, provider, mode: str, findings_data: list[dict],
         tokens += resp.tokens_used
         assessed += len(batch)
 
+    if quota_stop is not None and assessed == 0 and fail_if_quota_first:
+        raise QuotaExhaustedError(quota_stop)
     # Every batch empty: fail loudly rather than report a clean-looking result
     # (in two-stage mode, "0 refuted, all promoted") that the model never produced.
-    if batches and len(failed) == len(batches):
+    if quota_stop is None and batches and len(failed) == len(batches):
         raise RuntimeError(
             f"{label}: all {len(batches)} batches returned an empty response "
             f"(finish_reasons: {sorted({str(f['finish_reason']) for f in failed})}). "
@@ -223,6 +251,13 @@ def _run_batched(db, analysis, provider, mode: str, findings_data: list[dict],
     result = _validate_result(merged, mode)
     result["_failed_batches"] = failed
     result["_batch_stats"] = stats
+    if quota_stop is not None:
+        result["_quota_stop"] = quota_stop
+        not_done = sum(f["findings"] for f in failed if f["finish_reason"] == "quota")
+        note = (f"Stopped early: {not_done} finding(s) were not analysed because "
+                f"the AI provider's quota is used up. {quota_stop}")
+        prev = (result.get("executive_summary") or "").strip()
+        result["executive_summary"] = f"{note}\n\n{prev}" if prev else note
     return result, tokens, assessed
 
 
@@ -286,6 +321,16 @@ def _run_two_stage(db, analysis, provider, findings_data: list[dict],
         "stage1_batches": stage1.pop("_batch_stats", []),
     }
 
+    # ── Quota used up during stage 1: stage 2 would fail on its first call ──
+    if stage1.get("_quota_stop"):
+        result = dict(stage1)
+        result.setdefault("attack_chains", [])
+        result.setdefault("remediation_priority", [])
+        result.setdefault("poc_results", {})
+        stage_meta["stage2_skipped"] = "quota"
+        result["_two_stage"] = stage_meta
+        return result, tokens1
+
     # ── Everything refuted: no point paying for stage 2 ─────────────────
     if not kept:
         result = dict(stage1)
@@ -307,6 +352,8 @@ def _run_two_stage(db, analysis, provider, findings_data: list[dict],
             f"Stage 2/2 — exploit analysis on {len(kept)} confirmed "
             f"({dropped} false positives skipped)"
         ),
+        # Stage 1's verdicts are worth keeping even if stage 2 gets nothing.
+        fail_if_quota_first=False,
     )
     stage_meta["deep_analysed"] = assessed2
     stage_meta["stage2_failed_batches"] = stage2.pop("_failed_batches", [])
