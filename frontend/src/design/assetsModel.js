@@ -70,3 +70,73 @@ export const NETWORK_SCAN_KINDS = ["network", "iot"];
 export function scanKindBlocked(kind, availability) {
   return NETWORK_SCAN_KINDS.includes(kind) && availability?.available === false;
 }
+
+// ── "Scan all" of a folder ───────────────────────────────────────────────
+
+const URL_TARGET = /^https?:\/\/\S+$/i;
+export const isUrlTarget = (target) => URL_TARGET.test(target || "");
+
+/** Whether a folder target can be sent as this scan kind: an API scan needs
+ * a base URL; the other kinds take any target, as New scan does. */
+export const scanAllTargetUsable = (kind, target) => kind !== "api" || isUrlTarget(target);
+
+/** Every target a "Scan all" of `folder` launches: its own targets (rows of
+ * /assets/<id>/targets), then those of its sub-folders and hosts at any
+ * depth, by name. Each keeps the folder that holds it (`assetId`, and
+ * `folder`: the sub-folder's name, null for the folder itself), so its scan
+ * lands in that folder's history. A target listed twice keeps the first. */
+export function folderScanTargets(folder, ownTargets, assets) {
+  const out = [];
+  const seen = new Set();
+  const add = (target, name, asset) => {
+    const t = (target || "").trim();
+    if (!t || seen.has(t)) return;
+    seen.add(t);
+    out.push({ target: t, name: name || null, assetId: asset.id, folder: asset.id === folder.id ? null : asset.name });
+  };
+  for (const t of ownTargets || []) add(t.target, t.name, folder);
+  for (const t of folder.target_list || []) add(t, null, folder);
+
+  const kids = new Map();
+  for (const a of assets || []) {
+    if (!kids.has(a.parent_id)) kids.set(a.parent_id, []);
+    kids.get(a.parent_id).push(a);
+  }
+  const visited = new Set([folder.id]);
+  const walk = (parentId) => {
+    for (const a of (kids.get(parentId) || []).slice().sort(byName)) {
+      if (visited.has(a.id)) continue;
+      visited.add(a.id);
+      for (const t of a.target_list || []) add(t, null, a);
+      walk(a.id);
+    }
+  };
+  walk(folder.id);
+  return out;
+}
+
+/** Launches `launch(item)` for each item, one after the other (the platform
+ * checks and queues each scan on its own), and tells `onProgress(done,
+ * total)`. One refusal does not stop the others. */
+export async function launchEach(items, launch, onProgress = () => {}) {
+  const launched = [];
+  const failed = [];
+  for (const [i, item] of items.entries()) {
+    onProgress(i, items.length);
+    try {
+      await launch(item);
+      launched.push(item);
+    } catch (e) {
+      failed.push({ item, error: e?.message || String(e) });
+    }
+  }
+  onProgress(items.length, items.length);
+  return { launched, failed };
+}
+
+/** One line for the dialog after a folder scan where some targets failed. */
+export function launchSummary({ launched, failed }, noun = "scan") {
+  const plural = (n) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const reasons = failed.map(f => `${f.item.target}: ${f.error}`).join(" · ");
+  return `${plural(launched.length)} launched, ${failed.length} refused — ${reasons}`;
+}

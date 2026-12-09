@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Icons, Pip, Risk, Status } from "./icons.jsx";
 import { scanApi, assetsApi, reportsApi, apiScannerApi, credentialsApi, webAuthApi, canEdit } from "../api.js";
-import { assetCounts, isHost, scanKindBlocked, treeRows } from "./assetsModel.js";
+import {
+  assetCounts, folderScanTargets, isHost, isUrlTarget, launchEach, launchSummary, scanAllTargetUsable, scanKindBlocked, treeRows,
+} from "./assetsModel.js";
 import { ContextChips, ContextModal, ContextSummary } from "./BusinessContext.jsx";
 
 export function Assets({ openAsset }) {
@@ -202,6 +204,8 @@ export function AssetDetail({ asset: initialAsset, back }) {
   const [tab, setTab] = useState("targets");
   const [showCreate, setShowCreate] = useState(false);
   const [scanTarget, setScanTarget] = useState(null); // target to scan from a row, if any
+  const [scanAll, setScanAll] = useState(false);      // "Scan all" dialog open
+  const [allAssets, setAllAssets] = useState([]);
   const [renaming, setRenaming] = useState(null); // { target, name } while a target's alias is edited
   const [contextOf, setContextOf] = useState(null); // { id, name } of the target whose business context is edited
   const [asset, setAsset] = useState(initialAsset);
@@ -223,6 +227,7 @@ export function AssetDetail({ asset: initialAsset, back }) {
       setTargets(t);
       setJobs(j);
       setSubs(all.filter(x => x.parent_id === initialAsset.id));
+      setAllAssets(all);
       setError("");
     } catch (e) { setError(e.message); }
     finally     { setLoading(false); }
@@ -246,6 +251,8 @@ export function AssetDetail({ asset: initialAsset, back }) {
     } catch (e) { setError(e.message); }
   };
 
+  const folderTargets = folderScanTargets(asset, targets, allAssets);
+
   return (
     <>
       {contextOf && <ContextModal kind="target" id={contextOf.id} title={contextOf.name} close={() => setContextOf(null)}
@@ -264,6 +271,12 @@ export function AssetDetail({ asset: initialAsset, back }) {
           <ContextSummary kind="asset" id={asset.id} title={asset.name} onChanged={refresh}/>
           {canEdit() && <button className="btn"><Icons.Edit size={14}/> Edit</button>}
           <button className="btn"><Icons.Download size={14}/> Export report</button>
+          {canEdit() && (
+            <button className="btn" onClick={() => setScanAll(true)} disabled={folderTargets.length === 0}
+                    title={folderTargets.length === 0 ? "No target in this folder yet" : `Scan the ${folderTargets.length} target${folderTargets.length === 1 ? "" : "s"} of this folder and its sub-folders`}>
+              <Icons.Play size={14}/> Scan all{folderTargets.length > 0 ? ` (${folderTargets.length})` : ""}
+            </button>
+          )}
           {canEdit() && <button className="btn btn-primary" onClick={() => setShowCreate(true)}><Icons.Plus size={14}/> Add target & scan</button>}
         </div>
       </div>
@@ -411,6 +424,8 @@ export function AssetDetail({ asset: initialAsset, back }) {
 
       {showCreate && <NewScanModal close={() => setShowCreate(false)} preselectedAsset={asset} onCreated={() => { setShowCreate(false); refresh(); }}/>}
       {scanTarget && <NewScanModal close={() => setScanTarget(null)} preselectedAsset={asset} initialTarget={scanTarget} onCreated={() => { setScanTarget(null); refresh(); }}/>}
+      {scanAll && <NewScanModal close={() => { setScanAll(false); refresh(); }} folderScan={{ folder: asset, targets: folderTargets }}
+                                onCreated={() => { setScanAll(false); refresh(); setTab("scans"); }}/>}
     </>
   );
 }
@@ -475,8 +490,13 @@ function NewFolderModal({ assets, close, onCreated }) {
   );
 }
 
-export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated }) {
+// `folderScan` ({ folder, targets } from folderScanTargets): "Scan all" of a
+// folder. Same menus as New scan, but the target is every target picked in
+// the list, each scan filed in the folder that holds its target.
+export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated, folderScan }) {
   const [scanKind, setScanKind] = useState("network");
+  const [selectedTargets, setSelectedTargets] = useState(() => new Set((folderScan?.targets || []).map(t => t.target)));
+  const [progress, setProgress] = useState(null); // { done, total } while a folder scan launches
   // Network scans run on the client's probe only: greyed out without one online.
   const [network, setNetwork] = useState(null);
   useEffect(() => {
@@ -494,6 +514,11 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
   const [target, setTarget] = useState(
     initialTarget || (preselectedAsset?.target_list?.length === 1 ? preselectedAsset.target_list[0] : "")
   );
+  // Folder scan: the targets picked that this scan kind can take.
+  const chosenTargets = (folderScan?.targets || [])
+    .filter(t => selectedTargets.has(t.target) && scanAllTargetUsable(scanKind, t.target));
+  // The target the web-auth helpers (login URL, Test login) work from.
+  const primaryTarget = folderScan ? (chosenTargets.find(t => isUrlTarget(t.target))?.target || "") : target;
   const [profiles, setProfiles] = useState([]);
   const [profileId, setProfileId] = useState(null);
   const [assets, setAssets] = useState([]);
@@ -573,11 +598,11 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
 
   // Auto-prefill the login URL field from the target when the user types it
   useEffect(() => {
-    if (scanKind === "web" && waType === "form" && !waLoginUrl && target.startsWith("http")) {
+    if (scanKind === "web" && waType === "form" && !waLoginUrl && primaryTarget.startsWith("http")) {
       // Best-effort default — user can override
-      setWaLoginUrl(target.replace(/\/$/, "") + "/login");
+      setWaLoginUrl(primaryTarget.replace(/\/$/, "") + "/login");
     }
-  }, [target, scanKind, waType]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [primaryTarget, scanKind, waType]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   // Parse "key=value" / "Name: value" lines into a dict
   const parseKv = (text, sep) => {
@@ -705,7 +730,7 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
     if (!wa) { setTestResult({success: false, error: "No auth configured"}); return; }
 
     // Resolve base_url — target field, else login_url's origin
-    let baseUrl = (target || "").trim();
+    let baseUrl = (primaryTarget || "").trim();
     if (!baseUrl && wa.login_url) {
       try { baseUrl = new URL(wa.login_url).origin; } catch {}
     }
@@ -762,12 +787,13 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
 
     // ── API scan → dedicated endpoint ─────────────────────────────
     if (scanKind === "api") {
-      const base = apiBaseUrl.trim();
-      if (!base) { setError("Base URL is required"); return; }
+      const bases = folderScan ? chosenTargets.map(t => t.target) : [apiBaseUrl.trim()];
+      if (folderScan && bases.length === 0) { setError("Pick at least one target with a URL (http:// or https://): an API scan needs a base URL"); return; }
+      if (!bases[0]) { setError("Base URL is required"); return; }
       if (selectedApiChecks.size === 0) { setError("Select at least one security check"); return; }
       setSubmitting(true);
       try {
-        const config = { base_url: base, checks: [...selectedApiChecks] };
+        const config = { checks: [...selectedApiChecks] };
         if (apiAuthType === "bearer" && apiBearerToken.trim()) {
           config.auth = { type: "bearer", token: apiBearerToken.trim() };
         } else if (apiAuthType === "basic" && apiBasicUser) {
@@ -776,18 +802,28 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
           config.auth = { type: "apikey", key_name: apiKeyName || "X-API-Key", key_value: apiKeyValue.trim(), key_in: "header" };
         }
         if (apiSource === "url" && apiUrl.trim()) config.spec_url = apiUrl.trim();
-        const fd = new FormData();
-        fd.append("config_json", JSON.stringify(config));
-        if (apiSource === "upload" && apiFile) fd.append("spec_file", apiFile);
-        await apiScannerApi.createJob(fd);
-        onCreated ? onCreated() : close();
+        const launchApi = async (base) => {
+          const fd = new FormData();
+          fd.append("config_json", JSON.stringify({ ...config, base_url: base }));
+          if (apiSource === "upload" && apiFile) fd.append("spec_file", apiFile);
+          await apiScannerApi.createJob(fd);
+        };
+        if (!folderScan) {
+          await launchApi(bases[0]);
+          onCreated ? onCreated() : close();
+          return;
+        }
+        if (await launchFolder(chosenTargets, t => launchApi(t.target), "API scan")) onCreated ? onCreated() : close();
       } catch (e) { setError(e.message || "Failed to create API scan"); setSubmitting(false); }
       return;
     }
 
     // ── Other scan types ──────────────────────────────────────────
     let finalTarget = target.trim();
-    if (!finalTarget) { setError("Target is required"); return; }
+    if (scheduleMode === "once" && !scheduleConfig.custom_datetime) { setError("Pick a date/time for the scheduled run"); return; }
+    if (folderScan) {
+      if (chosenTargets.length === 0) { setError("Pick at least one target of the folder"); return; }
+    } else if (!finalTarget) { setError("Target is required"); return; }
     if (!profileId)   { setError("Pick a scan profile"); return; }
 
     // Build per-job web_auth (only for Web App + Run now)
@@ -812,6 +848,11 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
     // Ephemeral only makes sense when paired with save-as-credential (or an existing cred)
     if (webAuth && waEphemeral && !waCredId && !waSaveAsCred) {
       setError("Auto-delete after scan only applies when you Save the credential or pick an existing one");
+      return;
+    }
+    // The first scan to finish would delete the credential the others still need.
+    if (folderScan && webAuth && waEphemeral && chosenTargets.length > 1) {
+      setError("Auto-delete after scan is not available when scanning several targets: they share the credential");
       return;
     }
 
@@ -847,54 +888,79 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
 
       const scanType = scanTypeFor(scanKind);
 
-      if (scheduleMode === "now") {
-        const jobBody = {
-          target: finalTarget,
-          profile_id: profileId,
-          scan_type: scanType,
-          asset_id: finalAssetId || null,
-        };
-        if (webAuth) jobBody.web_auth = webAuth;
-        // Ephemeral cleanup: backend deletes the linked credential when the scan ends
-        if (webAuth && waEphemeral && webAuth.credential_id) {
-          jobBody.web_auth_credential_ephemeral = true;
-        }
-        await scanApi.createJob(jobBody);
-      } else {
-        const schedulePayload = {
-          name: `Scheduled: ${finalTarget}`,
-          target: finalTarget,
-          profile_id: profileId,
-          scan_type: scanType,
-          enabled: true,
-        };
-        if (scheduleMode === "once") {
-          if (!scheduleConfig.custom_datetime) throw new Error("Pick a date/time for the scheduled run");
-          schedulePayload.schedule_type = "custom";
-          schedulePayload.custom_datetime = new Date(scheduleConfig.custom_datetime).toISOString();
-          schedulePayload.repeat = false;
+      // One target: New scan's own, or each target of a folder scan.
+      const launchOne = async (oneTarget, oneAssetId) => {
+        if (scheduleMode === "now") {
+          const jobBody = {
+            target: oneTarget,
+            profile_id: profileId,
+            scan_type: scanType,
+            asset_id: oneAssetId || null,
+          };
+          if (webAuth) jobBody.web_auth = webAuth;
+          // Ephemeral cleanup: backend deletes the linked credential when the scan ends
+          if (webAuth && waEphemeral && webAuth.credential_id) {
+            jobBody.web_auth_credential_ephemeral = true;
+          }
+          await scanApi.createJob(jobBody);
         } else {
-          schedulePayload.schedule_type = "interval";
-          const intervalMap = { hourly: 1, daily: 24, weekly: 168, monthly: 720, custom: scheduleConfig.interval_hours };
-          schedulePayload.interval_hours = intervalMap[scheduleMode] ?? 24;
-          schedulePayload.repeat = true;
+          const schedulePayload = {
+            name: `Scheduled: ${oneTarget}`,
+            target: oneTarget,
+            profile_id: profileId,
+            scan_type: scanType,
+            enabled: true,
+          };
+          if (scheduleMode === "once") {
+            if (!scheduleConfig.custom_datetime) throw new Error("Pick a date/time for the scheduled run");
+            schedulePayload.schedule_type = "custom";
+            schedulePayload.custom_datetime = new Date(scheduleConfig.custom_datetime).toISOString();
+            schedulePayload.repeat = false;
+          } else {
+            schedulePayload.schedule_type = "interval";
+            const intervalMap = { hourly: 1, daily: 24, weekly: 168, monthly: 720, custom: scheduleConfig.interval_hours };
+            schedulePayload.interval_hours = intervalMap[scheduleMode] ?? 24;
+            schedulePayload.repeat = true;
+          }
+          await scanApi.createSchedule(schedulePayload);
         }
-        await scanApi.createSchedule(schedulePayload);
-      }
+      };
 
-      onCreated ? onCreated() : close();
+      if (!folderScan) {
+        await launchOne(finalTarget, finalAssetId);
+        onCreated ? onCreated() : close();
+        return;
+      }
+      const noun = scheduleMode === "now" ? "scan" : "schedule";
+      if (await launchFolder(chosenTargets, t => launchOne(t.target, t.assetId), noun)) onCreated ? onCreated() : close();
     } catch (e) {
       setError(e.message || "Failed to create scan");
       setSubmitting(false);
     }
   };
 
+  // Folder scan: one scan per target, in turn. True when all went through;
+  // otherwise says which were refused and keeps only those ticked to retry.
+  const launchFolder = async (items, launch, noun) => {
+    const result = await launchEach(items, launch, (done, total) => setProgress({ done, total }));
+    setProgress(null);
+    if (result.failed.length === 0) return true;
+    const refused = new Set(result.failed.map(f => f.item.target));
+    setSelectedTargets(prev => new Set([...prev].filter(t => refused.has(t) || !items.some(i => i.target === t))));
+    setError(launchSummary(result, noun));
+    setSubmitting(false);
+    return false;
+  };
+  const folderCount = chosenTargets.length;
+
   return (
     <>
       <div className="drawer-backdrop" onClick={close}/>
       <div className="modal" style={{maxWidth: 600, maxHeight: "90vh", display: "flex", flexDirection: "column"}}>
         <div className="drawer-head">
-          <div style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>New scan</div>
+          <div style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>
+            {folderScan ? <>Scan all · <span style={{color: "var(--brand-text)"}}>{folderScan.folder.name}</span></> : "New scan"}
+          </div>
           <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: "auto"}}><Icons.X size={14}/></button>
         </div>
         <div style={{padding: "20px 24px", display: "flex", flexDirection: "column", gap: 18, overflowY: "auto", flex: 1}}>
@@ -928,12 +994,18 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
           {scanKind === "api" ? (
             <div style={{display: "flex", flexDirection: "column", gap: 14}}>
               {/* Base URL */}
+              {folderScan ? (
+                <FolderTargetPicker targets={folderScan.targets} selected={selectedTargets} setSelected={setSelectedTargets}
+                                    kind={scanKind} label="Base URLs *"
+                                    help="Each target that is a URL is scanned as an API base URL, with the spec, authentication and checks below."/>
+              ) : (
               <div>
                 <label className="form-label">Base URL *</label>
                 <input className="form-input mono" placeholder="https://api.example.com"
                        value={apiBaseUrl} onChange={e => setApiBaseUrl(e.target.value)} autoFocus/>
                 <div className="form-help">Root URL of the API. All endpoints will be relative to this.</div>
               </div>
+              )}
 
               {/* Spec source */}
               <div>
@@ -1074,6 +1146,14 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
                 </div>
               </div>
             </div>
+          ) : folderScan ? (
+            <FolderTargetPicker targets={folderScan.targets} selected={selectedTargets} setSelected={setSelectedTargets}
+                                kind={scanKind} label="Targets"
+                                help={<>
+                                  {(scanKind === "network" || scanKind === "iot") && network?.allowlist
+                                    ? <>Allowed networks: <span className="mono">{network.allowlist}</span>. </> : null}
+                                  One scan per target, with the profile and options below.
+                                </>}/>
           ) : (
             <div>
               <label className="form-label">Target</label>
@@ -1405,7 +1485,12 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
             <label className="form-label" style={{display: "flex", alignItems: "center", gap: 6, color: "var(--brand-text)"}}>
               <Icons.Folder size={13}/> Add to asset folder (optional)
             </label>
-            {!createNew ? (
+            {folderScan ? (
+              <div style={{fontSize: 12.5, color: "var(--text-1)", marginTop: 4}}>
+                Each scan is filed in the folder that holds its target: <strong>{folderScan.folder.name}</strong>
+                {folderScan.targets.some(t => t.folder) && " or its sub-folder"}.
+              </div>
+            ) : !createNew ? (
               <>
                 <select className="form-input" value={assetId || ""} onChange={e => setAssetId(e.target.value ? parseInt(e.target.value) : null)} style={{marginTop: 4}}>
                   <option value="">— No folder —</option>
@@ -1482,9 +1567,16 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
         )}
         <div style={{padding: "14px 24px", borderTop: "1px solid var(--line)", display: "flex", gap: 8, justifyContent: "flex-end", background: "var(--surface-1)"}}>
           <button className="btn" onClick={close} disabled={submitting}>Cancel</button>
-          <button className="btn btn-primary" onClick={submit} disabled={submitting || (scanKind !== "api" && profiles.length === 0)}>
+          <button className="btn btn-primary" onClick={submit}
+                  disabled={submitting || (scanKind !== "api" && profiles.length === 0) || (folderScan && folderCount === 0)}>
             {submitting
-              ? <><Icons.Refresh size={12} className="spin"/> {scanKind === "api" ? "Launching…" : scheduleMode === "now" ? "Creating…" : "Scheduling…"}</>
+              ? <><Icons.Refresh size={12} className="spin"/> {progress ? `Launching ${Math.min(progress.done + 1, progress.total)}/${progress.total}…` : scanKind === "api" ? "Launching…" : scheduleMode === "now" ? "Creating…" : "Scheduling…"}</>
+              : folderScan
+                ? (scanKind === "api"
+                    ? <><Icons.Play size={12}/> Launch {folderCount} API scan{folderCount === 1 ? "" : "s"}</>
+                    : scheduleMode === "now"
+                      ? <><Icons.Play size={12}/> Run {folderCount} scan{folderCount === 1 ? "" : "s"}</>
+                      : <><Icons.Clock size={12}/> Create {folderCount} schedule{folderCount === 1 ? "" : "s"}</>)
               : scanKind === "api"
                 ? <><Icons.Play size={12}/> Launch API scan</>
                 : scheduleMode === "now"
@@ -1494,6 +1586,50 @@ export function NewScanModal({ close, preselectedAsset, initialTarget, onCreated
         </div>
       </div>
     </>
+  );
+}
+
+// ─── FolderTargetPicker ──────────────────────────────────────────────────────
+// "Scan all": the folder's targets (and its sub-folders'), ticked by default.
+// A target this scan kind cannot take (not a URL for an API scan) is greyed.
+function FolderTargetPicker({ targets, selected, setSelected, kind, label, help }) {
+  const usable = targets.filter(t => scanAllTargetUsable(kind, t.target));
+  const count = usable.filter(t => selected.has(t.target)).length;
+  const toggle = (target) => setSelected(prev => {
+    const next = new Set(prev);
+    next.has(target) ? next.delete(target) : next.add(target);
+    return next;
+  });
+  return (
+    <div>
+      <label className="form-label" style={{display: "flex", justifyContent: "space-between", alignItems: "center"}}>
+        <span>{label}</span>
+        <span style={{fontSize: 11, color: "var(--text-3)", fontWeight: 400}}>{count}/{usable.length}</span>
+      </label>
+      <div style={{display: "flex", gap: 6, marginBottom: 8}}>
+        <button type="button" className="btn btn-ghost btn-sm" style={{fontSize: 11}}
+                onClick={() => setSelected(prev => new Set([...prev, ...usable.map(t => t.target)]))}>All</button>
+        <button type="button" className="btn btn-ghost btn-sm" style={{fontSize: 11}}
+                onClick={() => setSelected(prev => new Set([...prev].filter(t => !usable.some(u => u.target === t))))}>None</button>
+      </div>
+      <div style={{maxHeight: 200, overflowY: "auto", border: "1px solid var(--line)", borderRadius: 7, background: "var(--surface-1)"}}>
+        {targets.map(t => {
+          const ok = scanAllTargetUsable(kind, t.target);
+          return (
+            <label key={t.target} title={ok ? undefined : "An API scan needs a URL (http:// or https://)"}
+                   style={{display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", borderBottom: "1px solid var(--line)",
+                           cursor: ok ? "pointer" : "not-allowed", opacity: ok ? 1 : 0.45}}>
+              <input type="checkbox" checked={ok && selected.has(t.target)} disabled={!ok} onChange={() => toggle(t.target)}/>
+              {t.name
+                ? <><span style={{color: "var(--text-0)", fontWeight: 500, fontSize: 12.5}}>{t.name}</span><span className="mono muted" style={{fontSize: 11.5}}>{t.target}</span></>
+                : <span className="mono" style={{color: "var(--text-0)", fontSize: 12.5}}>{t.target}</span>}
+              {t.folder && <span className="tag" style={{marginLeft: "auto", fontSize: 10.5}}><Icons.Folder size={10}/> {t.folder}</span>}
+            </label>
+          );
+        })}
+      </div>
+      {help && <div className="form-help">{help}</div>}
+    </div>
   );
 }
 
