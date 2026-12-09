@@ -107,7 +107,8 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
       )}
 
       <div className="grid-stat" style={{gridTemplateColumns: "repeat(6, 1fr)", marginBottom: 20}}>
-        <div className="stat brand">
+        <div className="stat brand" style={{cursor: cur ? "pointer" : "default"}}
+             onClick={() => { if (cur) { setTab("findings"); setSev(""); } }} title={cur ? "Show all the findings" : undefined}>
           <div className="accent-bar"/>
           <div className="label"><Icons.Shield size={12}/> Open findings</div>
           <div className="value">{cur ? cur.total : "—"}</div>
