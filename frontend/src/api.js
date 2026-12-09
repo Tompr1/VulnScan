@@ -283,6 +283,9 @@ export const assetsApi = {
   jobs:    (id)         => api(`/assets/${id}/jobs`),
   targets: (id)         => api(`/assets/${id}/targets`),
   renameTarget: (id, body) => api(`/assets/${id}/targets`, { method: "PATCH", body }),
+  // One machine: every scan of it, its current findings and services.
+  targetOverview: (target, assetId) =>
+    api(`/assets/targets/overview?target=${encodeURIComponent(target)}${assetId != null ? `&asset_id=${assetId}` : ""}`),
 };
 
 // ── Business context & priorities ───────────────────────────────────

@@ -16,8 +16,9 @@ import {
 const TECH = { workspace_id: 2, is_global_admin: false };
 const ADMIN_SUR_CLIENT = { workspace_id: 2, is_global_admin: true };
 const ADMIN_SUR_ROOT = { workspace_id: null, is_global_admin: true };
-const client = (clientId, page, deviceId = null, accountId = null) => ({ root: false, clientId, page, deviceId, accountId });
-const root = (page) => ({ root: true, clientId: null, page, deviceId: null, accountId: null });
+const client = (clientId, page, deviceId = null, accountId = null, assetId = null, target = null) =>
+  ({ root: false, clientId, page, deviceId, accountId, assetId, target });
+const root = (page) => ({ root: true, clientId: null, page, deviceId: null, accountId: null, assetId: null, target: null });
 
 // ── Lecture et écriture des URL ──────────────────────────────────────────
 
@@ -182,4 +183,33 @@ test("un lien de compte sans client s'ouvre dans le client courant", () => {
 test("les clés des fournisseurs de fuites sont une page de Root", () => {
   assert.deepEqual(parseRoute("#/root/leak-sources"), root("leak-sources"));
   assert.equal(routeHash({ root: true, page: "leak-sources" }), "#/root/leak-sources");
+});
+
+test("un dossier d'assets et chacune de ses machines ont leur lien", () => {
+  assert.equal(routeHash({ clientId: 4, page: "assets", assetId: 60 }), "#/c/4/assets/60");
+  assert.deepEqual(parseRoute("#/c/4/assets/60"), client(4, "assets", null, null, 60));
+
+  const hash = routeHash({ clientId: 4, page: "assets", assetId: 60, target: "10.0.0.5" });
+  assert.equal(hash, "#/c/4/assets/60/t/10.0.0.5");
+  assert.deepEqual(parseRoute(hash), client(4, "assets", null, null, 60, "10.0.0.5"));
+});
+
+test("une cible URL ou plage garde ses / dans le lien de sa machine", () => {
+  for (const target of ["https://shop.example.com/api?x=1", "192.168.1.0/24"]) {
+    const hash = routeHash({ clientId: 4, page: "assets", assetId: 60, target });
+    assert.equal(hash.split("/").length, 7, hash);
+    assert.equal(parseRoute(hash).target, target);
+  }
+});
+
+test("une machine se lit dans son dossier ; un lien abîmé ouvre le dossier", () => {
+  assert.equal(routeHash({ clientId: 4, page: "jobs", assetId: 60, target: "x" }), "#/c/4/jobs");
+  assert.deepEqual(parseRoute("#/c/4/assets/abc/t/10.0.0.5"), client(4, "assets"));
+  assert.deepEqual(parseRoute("#/c/4/assets/60/t/%E0%A4%A"), client(4, "assets", null, null, 60));
+  assert.deepEqual(parseRoute("#/c/4/assets/60/t/"), client(4, "assets", null, null, 60));
+});
+
+test("un ancien lien de machine sans client s'ouvre dans le client courant", () => {
+  const decision = resolveRoute(parseRoute("#/assets/60/t/10.0.0.5"), TECH);
+  assert.deepEqual(decision, { action: "redirect", hash: "#/c/2/assets/60/t/10.0.0.5" });
 });

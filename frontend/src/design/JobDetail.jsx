@@ -4,7 +4,7 @@ import { scanApi, aiApi, businessContextApi, canEdit } from "../api.js";
 import { parseProgress } from "./Jobs.jsx";
 import { ReportPreviewModal } from "./Assets.jsx";
 
-function adaptFinding(f, target) {
+export function adaptFinding(f, target) {
   return {
     id: f.id,
     title: f.title,

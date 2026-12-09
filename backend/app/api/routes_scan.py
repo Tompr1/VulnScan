@@ -367,33 +367,35 @@ def job_detail(
             "runs_on": job.runs_on or "platform",
             "probe_name": _probe_names(db, user["ws"], [job.probe_id]).get(job.probe_id),
         },
-        "findings": [
-            {
-                "id": f.id,
-                "plugin_id": f.plugin_id,
-                "title": f.title,
-                "severity": f.severity,
-                "description": f.description,
-                "remediation": f.remediation,
-                "evidence": f.evidence,
-                "fingerprint": f.fingerprint,
-                "references_json": f.references_json,
-                # cvss_base falls back to a severity-derived baseline so the UI
-                # doesn't show "—" for plugin findings that aren't tied to a CVE.
-                "cvss_base": f.cvss_base if f.cvss_base is not None else cvss_baseline_from_severity(f.severity),
-                "risk_score": f.risk_score,
-                "confidence": f.confidence,
-                "is_kev": f.is_kev,
-                "status": f.status,
-                "priority": f.priority,
-                "sla_days": f.sla_days,
-                "compliance_json": f.compliance_json,
-                "created_at": f.created_at.isoformat() if f.created_at else None,
-                "device_id": f.device_id,
-                "directory_account_id": f.directory_account_id,
-            }
-            for f in findings
-        ],
+        "findings": [serialize_finding(f) for f in findings],
+    }
+
+
+def serialize_finding(f: models.Finding) -> dict:
+    """A finding as the scan pages show it (job detail, target overview)."""
+    return {
+        "id": f.id,
+        "plugin_id": f.plugin_id,
+        "title": f.title,
+        "severity": f.severity,
+        "description": f.description,
+        "remediation": f.remediation,
+        "evidence": f.evidence,
+        "fingerprint": f.fingerprint,
+        "references_json": f.references_json,
+        # cvss_base falls back to a severity-derived baseline so the UI
+        # doesn't show "—" for plugin findings that aren't tied to a CVE.
+        "cvss_base": f.cvss_base if f.cvss_base is not None else cvss_baseline_from_severity(f.severity),
+        "risk_score": f.risk_score,
+        "confidence": f.confidence,
+        "is_kev": f.is_kev,
+        "status": f.status,
+        "priority": f.priority,
+        "sla_days": f.sla_days,
+        "compliance_json": f.compliance_json,
+        "created_at": f.created_at.isoformat() if f.created_at else None,
+        "device_id": f.device_id,
+        "directory_account_id": f.directory_account_id,
     }
 
 

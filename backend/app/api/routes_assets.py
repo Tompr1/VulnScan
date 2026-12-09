@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_role
@@ -13,8 +13,10 @@ from app.business_context.domain import Subject, SubjectKind
 from app.business_context.index import FindingSubject
 from app.business_context.priority import invalid_sla_overrides
 from app.business_context.repository import BusinessContextRepository
+from app.api.routes_scan import serialize_finding
 from app.db import models
 from app.discovery.known_targets import known_targets
+from app.scan_jobs import target_history
 
 logger = logging.getLogger("v0cday.assets")
 
@@ -410,6 +412,15 @@ def asset_jobs(
         .order_by(models.ScanJob.created_at.desc())
         .all()
     )
+    # Findings of each job, by severity.
+    counts: dict[int, dict[str, int]] = {}
+    if rows:
+        for job_id, severity, n in (
+            db.query(models.Finding.job_id, models.Finding.severity, func.count(models.Finding.id))
+            .filter(models.Finding.workspace_id == user["ws"], models.Finding.job_id.in_([j.id for j in rows]))
+            .group_by(models.Finding.job_id, models.Finding.severity)
+        ):
+            counts.setdefault(job_id, {})[severity] = n
     return [
         {
             "id": j.id,
@@ -419,6 +430,9 @@ def asset_jobs(
             "scan_type": j.scan_type or "internal",
             "created_at": j.created_at.isoformat() if j.created_at else None,
             "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+            "findings": counts.get(j.id, {}),
+            # None while the scan has not reported yet.
+            "findings_total": sum(counts.get(j.id, {}).values()) if j.status == "done" or j.id in counts else None,
         }
         for j in rows
     ]
@@ -510,6 +524,198 @@ def asset_targets(
         })
     out.sort(key=lambda x: x["target"])
     return out
+
+
+@router.get("/targets/overview")
+def target_overview(
+    target: str,
+    asset_id: int | None = None,
+    user=Depends(require_role("admin", "analyst", "viewer")),
+    db: Session = Depends(get_db),
+):
+    """Everything about one target (a machine) of the client: every scan of
+    it with its findings counted and what changed since the previous scan,
+    the findings of its last completed scan and the services it exposes.
+
+    Scans are those of the client on this target, whichever folder they are
+    tagged to (or none). `asset_id`, the folder the page was opened from,
+    only picks the business context shown."""
+    ws = user["ws"]
+    target = target.strip()
+    if not target:
+        raise HTTPException(400, "target is required")
+    if asset_id is not None and not db.query(models.Asset.id).filter(
+        models.Asset.workspace_id == ws, models.Asset.id == asset_id
+    ).first():
+        raise HTTPException(404, "Asset not found")
+
+    jobs = (
+        db.query(models.ScanJob)
+        .filter(models.ScanJob.workspace_id == ws, models.ScanJob.target == target)
+        .order_by(models.ScanJob.created_at.desc(), models.ScanJob.id.desc())
+        .all()
+    )
+    registered = (
+        db.query(models.AssetTarget)
+        .filter(models.AssetTarget.workspace_id == ws, models.AssetTarget.target == target)
+        .all()
+    )
+    if not jobs and not registered:
+        raise HTTPException(404, "Target not found")
+
+    rows_by_job: dict[int, list] = {j.id: [] for j in jobs}
+    if jobs:
+        rows = db.query(
+            models.Finding.job_id, models.Finding.fingerprint, models.Finding.severity,
+            models.Finding.risk_score, models.Finding.is_kev, models.Finding.priority,
+        ).filter(models.Finding.workspace_id == ws, models.Finding.job_id.in_(list(rows_by_job)))
+        for row in rows:
+            rows_by_job[row.job_id].append(target_history.ScanFinding(
+                fingerprint=row.fingerprint, severity=row.severity, risk_score=row.risk_score,
+                is_kev=bool(row.is_kev), priority=row.priority,
+            ))
+    scans = [
+        target_history.TargetScan(j.id, j.status, _utc(j.created_at), tuple(rows_by_job[j.id]))
+        for j in jobs
+    ]
+    summaries = target_history.summarize(scans)
+    current = target_history.last_completed(scans)
+
+    # Folders the target belongs to: registered on, or scans tagged to.
+    folder_ids = {r.asset_id for r in registered} | {j.asset_id for j in jobs if j.asset_id}
+    folder_names = dict(
+        db.query(models.Asset.id, models.Asset.name).filter(
+            models.Asset.workspace_id == ws, models.Asset.id.in_(folder_ids or {0})
+        ).all()
+    )
+    profile_ids = {j.profile_id for j in jobs if j.profile_id}
+    profile_names = dict(
+        db.query(models.Profile.id, models.Profile.name).filter(
+            models.Profile.workspace_id == ws, models.Profile.id.in_(profile_ids or {0})
+        ).all()
+    )
+    probe_ids = {j.probe_id for j in jobs if j.probe_id}
+    probe_names = dict(
+        db.query(models.Probe.id, models.Probe.name).filter(
+            models.Probe.workspace_id == ws, models.Probe.id.in_(probe_ids or {0})
+        ).all()
+    )
+
+    reg = next((r for r in registered if r.asset_id == asset_id), None)
+    alias = reg.name if reg and reg.name else next((r.name for r in registered if r.name), None)
+    contexts = BusinessContextRepository(db).load_index(ws)
+    context = (contexts.context_of(Subject(SubjectKind.TARGET, reg.id)) if reg
+               else contexts.context_for(FindingSubject(target, asset_id)))
+
+    def iso(moment):
+        return moment.isoformat() if moment else None
+
+    def scan_row(j: models.ScanJob) -> dict:
+        s = summaries[j.id]
+        started, finished = _utc(j.started_at), _utc(j.finished_at)
+        return {
+            "id": j.id,
+            "status": j.status,
+            "scan_type": j.scan_type or "internal",
+            "profile_id": j.profile_id,
+            "profile_name": profile_names.get(j.profile_id),
+            "asset_id": j.asset_id,
+            "asset_name": folder_names.get(j.asset_id),
+            "runs_on": j.runs_on or "platform",
+            "probe_name": probe_names.get(j.probe_id),
+            "created_at": iso(j.created_at),
+            "started_at": iso(j.started_at),
+            "finished_at": iso(j.finished_at),
+            "duration_s": round((finished - started).total_seconds()) if started and finished else None,
+            "findings": s.counts,
+            "total": s.total,
+            "kev": s.kev,
+            "max_risk": s.max_risk,
+            "new": s.new,
+            "fixed": s.fixed,
+            "baseline": s.baseline,
+        }
+
+    findings, fixed, services = [], [], []
+    if current:
+        seen = target_history.first_seen(scans)
+        current_rows = (
+            db.query(models.Finding)
+            .filter(models.Finding.workspace_id == ws, models.Finding.job_id == current.job_id)
+            .order_by(models.Finding.risk_score.desc().nullslast(), models.Finding.id)
+            .all()
+        )
+        for f in current_rows:
+            first, count = seen.get(f.fingerprint, (None, 1))
+            findings.append({**serialize_finding(f), "first_seen_at": iso(first), "seen_in": count})
+        services = [
+            {"port": s.port, "protocol": s.protocol, "service": s.service, "banner": s.banner}
+            for s in target_history.open_services(
+                [f.evidence for f in current_rows if f.plugin_id.startswith("net.port.")]
+            )
+        ]
+        # Fixed since the previous completed scan: what that scan reported
+        # and the last one no longer does.
+        gone = summaries[current.job_id].fixed_fingerprints
+        previous = target_history.previous_completed(scans, current.job_id)
+        if gone and previous:
+            fixed = [
+                {"id": f.id, "title": f.title, "severity": f.severity, "risk_score": f.risk_score,
+                 "job_id": f.job_id, "fingerprint": f.fingerprint}
+                for f in db.query(models.Finding)
+                .filter(models.Finding.workspace_id == ws, models.Finding.job_id == previous.job_id,
+                        models.Finding.fingerprint.in_(list(gone)))
+                .order_by(models.Finding.risk_score.desc().nullslast(), models.Finding.id)
+            ]
+
+    current_summary = summaries[current.job_id] if current else None
+    last_done = next((j for j in jobs if current and j.id == current.job_id), None)
+    return {
+        "target": target,
+        "name": alias,
+        "target_id": reg.id if reg else None,
+        "folders": [
+            {"id": fid, "name": folder_names[fid], "registered": any(r.asset_id == fid for r in registered)}
+            for fid in sorted(folder_names, key=lambda i: folder_names[i].lower())
+        ],
+        "context": {
+            "criticality": context.criticality,
+            "criticality_known": context.values.criticality is not None,
+            "exposure": context.values.exposure.value if context.values.exposure else None,
+            "environment": context.values.environment.value if context.values.environment else None,
+        },
+        "summary": {
+            "scans": len(jobs),
+            "done": sum(1 for j in jobs if j.status == "done"),
+            "failed": sum(1 for j in jobs if j.status == "failed"),
+            "active": sum(1 for j in jobs if j.status in ("queued", "running")),
+            "first_scan_at": iso(min((j.created_at for j in jobs if j.created_at), default=None)),
+            "last_scan_at": iso(max((j.created_at for j in jobs if j.created_at), default=None)),
+        },
+        "current": {
+            "job_id": current.job_id,
+            "scanned_at": iso(last_done.finished_at or last_done.created_at),
+            "findings": current_summary.counts,
+            "total": current_summary.total,
+            "kev": current_summary.kev,
+            "max_risk": current_summary.max_risk,
+            "priorities": current_summary.priorities,
+            "new": current_summary.new,
+            "fixed": current_summary.fixed,
+            "baseline": current_summary.baseline,
+        } if current else None,
+        "jobs": [scan_row(j) for j in jobs],
+        "findings": findings,
+        "fixed_findings": fixed,
+        "services": services,
+    }
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    """Columns are UTC; SQLite returns them without timezone, Postgres with."""
+    if moment is None or moment.tzinfo is not None:
+        return moment
+    return moment.replace(tzinfo=timezone.utc)
 
 
 class TargetRename(BaseModel):

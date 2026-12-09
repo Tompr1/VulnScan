@@ -6,7 +6,7 @@ import {
 } from "./assetsModel.js";
 import { ContextChips, ContextModal, ContextSummary } from "./BusinessContext.jsx";
 
-export function Assets({ openAsset }) {
+export function Assets({ openAsset, openTarget }) {
   const [view, setView] = useState("grid");
   const [q, setQ] = useState("");
   const [showCreate, setShowCreate] = useState(false);
@@ -162,7 +162,8 @@ export function Assets({ openAsset }) {
                 {treeRows(assets).map(({ asset: a, depth }) => {
                   const isChild = depth > 0;
                   return (
-                    <tr key={a.id} className="clickable" onClick={() => openAsset(a)}>
+                    <tr key={a.id} className="clickable"
+                        onClick={() => (isHost(a) && a.target_list.length === 1 ? openTarget(a.id, a.target_list[0]) : openAsset(a))}>
                       <td>
                         <div style={{display: "flex", alignItems: "center", gap: 10, paddingLeft: 24 * depth}}>
                           {isChild && <span style={{color: "var(--text-3)", fontSize: 11, fontFamily: "var(--font-mono)"}}>└─</span>}
@@ -200,7 +201,7 @@ export function Assets({ openAsset }) {
   );
 }
 
-export function AssetDetail({ asset: initialAsset, back }) {
+export function AssetDetail({ assetId, back, openAsset, openTarget, openJob, onLoaded }) {
   const [tab, setTab] = useState("targets");
   const [showCreate, setShowCreate] = useState(false);
   const [scanTarget, setScanTarget] = useState(null); // target to scan from a row, if any
@@ -208,7 +209,7 @@ export function AssetDetail({ asset: initialAsset, back }) {
   const [allAssets, setAllAssets] = useState([]);
   const [renaming, setRenaming] = useState(null); // { target, name } while a target's alias is edited
   const [contextOf, setContextOf] = useState(null); // { id, name } of the target whose business context is edited
-  const [asset, setAsset] = useState(initialAsset);
+  const [asset, setAsset] = useState(null);
   const [targets, setTargets] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [subs, setSubs] = useState([]);
@@ -218,22 +219,23 @@ export function AssetDetail({ asset: initialAsset, back }) {
   const refresh = useCallback(async () => {
     try {
       const [a, t, j, all] = await Promise.all([
-        assetsApi.get(initialAsset.id),
-        assetsApi.targets(initialAsset.id),
-        assetsApi.jobs(initialAsset.id),
+        assetsApi.get(assetId),
+        assetsApi.targets(assetId),
+        assetsApi.jobs(assetId),
         assetsApi.list(),
       ]);
       setAsset(a);
       setTargets(t);
       setJobs(j);
-      setSubs(all.filter(x => x.parent_id === initialAsset.id));
+      setSubs(all.filter(x => x.parent_id === assetId));
       setAllAssets(all);
       setError("");
     } catch (e) { setError(e.message); }
     finally     { setLoading(false); }
-  }, [initialAsset.id]);
+  }, [assetId]);
 
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { setAsset(null); setTab("targets"); setLoading(true); refresh(); }, [refresh]);
+  useEffect(() => { if (asset) onLoaded?.(asset); }, [asset, onLoaded]);
 
   const saveAlias = async () => {
     try {
@@ -250,6 +252,15 @@ export function AssetDetail({ asset: initialAsset, back }) {
       setContextOf({ id, name: t.name ? `${t.name} (${t.target})` : t.target });
     } catch (e) { setError(e.message); }
   };
+
+  if (!asset) {
+    return error
+      ? <div className="card" style={{padding: 40, textAlign: "center", color: "var(--err)", fontSize: 13}}>
+          <Icons.AlertTriangle size={14}/> {error}
+          <div style={{marginTop: 12}}><button className="btn btn-sm" onClick={back}>All assets</button></div>
+        </div>
+      : <div style={{padding: 60, textAlign: "center", color: "var(--text-3)"}}>Loading folder…</div>;
+  }
 
   const folderTargets = folderScanTargets(asset, targets, allAssets);
 
@@ -313,7 +324,8 @@ export function AssetDetail({ asset: initialAsset, back }) {
                 <thead><tr><th>Target</th><th style={{width: 200}}>Business context</th><th style={{width: 100}}>Findings</th><th style={{width: 100}}>Scans</th><th style={{width: 160}}>Last scan</th><th style={{width: 120}}></th></tr></thead>
                 <tbody>
                   {targets.map(t => (
-                    <tr key={t.target} className="clickable">
+                    <tr key={t.target} className="clickable" title="Open this machine's dashboard"
+                        onClick={() => { if (renaming?.target !== t.target) openTarget(asset.id, t.target); }}>
                       <td>
                         {renaming?.target === t.target ? (
                           <form style={{display: "flex", gap: 6, alignItems: "center"}} onClick={e => e.stopPropagation()}
@@ -371,7 +383,8 @@ export function AssetDetail({ asset: initialAsset, back }) {
               <thead><tr><th>{subs.every(isHost) ? "Host" : "Sub-folder"}</th><th style={{width: 180}}>{subs.every(isHost) ? "IP" : "Targets"}</th><th style={{width: 100}}>Risk</th></tr></thead>
               <tbody>
                 {subs.map(s => (
-                  <tr key={s.id} className="clickable">
+                  <tr key={s.id} className="clickable"
+                      onClick={() => (isHost(s) && s.target_list.length === 1 ? openTarget(s.id, s.target_list[0]) : openAsset(s))}>
                     <td><div style={{display: "flex", gap: 10, alignItems: "center"}}>{isHost(s) ? <Icons.Server size={14} color="var(--brand)"/> : <Icons.Folder size={14} color="var(--brand)"/>}<span style={{fontWeight: 500, color: "var(--text-0)"}}>{s.name}</span></div></td>
                     <td className="num">{isHost(s) ? <span className="mono">{s.target_list.join(", ")}</span> : (s.targets || 0)}</td>
                     <td><Risk score={s.risk}/></td>
@@ -385,15 +398,26 @@ export function AssetDetail({ asset: initialAsset, back }) {
               <div style={{padding: 40, textAlign: "center", color: "var(--text-3)", fontSize: 13}}>No scan jobs yet for this folder.</div>
             ) : (
               <table className="tbl">
-                <thead><tr><th>Job</th><th>Target</th><th>Profile</th><th>Status</th><th style={{width: 130}}>Started</th></tr></thead>
+                <thead><tr><th>Job</th><th>Target</th><th>Profile</th><th>Status</th><th style={{width: 160}}>Findings</th><th style={{width: 130}}>Started</th></tr></thead>
                 <tbody>
                   {jobs.map(j => (
-                    <tr key={j.id} className="clickable">
+                    <tr key={j.id} className="clickable" onClick={() => openJob(j.id)}>
                       <td><span className="mono" style={{color: "var(--brand-text)"}}>#{j.id}</span></td>
-                      <td><span className="mono">{j.target}</span></td>
+                      <td>
+                        <button className="btn btn-ghost btn-sm mono" style={{padding: "0 4px", height: 22}} title="Open this machine's dashboard"
+                                onClick={e => { e.stopPropagation(); openTarget(asset.id, j.target); }}>{j.target}</button>
+                      </td>
                       <td><span style={{color: "var(--text-2)", fontSize: 12.5}} className="mono">#{j.profile_id ?? "—"}</span></td>
                       <td><Status s={j.status}/></td>
-                      <td className="muted" style={{fontSize: 12}}>{j.created_at ? new Date(j.created_at).toLocaleString("en-US", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "—"}</td>
+                      <td>
+                        {j.findings_total == null ? <span className="muted">—</span> : (
+                          <span style={{display: "flex", gap: 8, alignItems: "center", fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-3)"}}>
+                            <span style={{color: "var(--text-0)", fontWeight: 600, fontSize: 12.5}}>{j.findings_total}</span>
+                            {["critical", "high", "medium", "low"].filter(s => j.findings?.[s]).map(s => <span key={s}><Pip s={s}/> {j.findings[s]}</span>)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="muted" style={{fontSize: 12, whiteSpace: "nowrap"}}>{j.created_at ? new Date(j.created_at).toLocaleString("en-US", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "—"}</td>
                     </tr>
                   ))}
                 </tbody>

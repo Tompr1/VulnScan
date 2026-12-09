@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { assetCounts, folderChoices, isHost, scanKindBlocked, targetLabel, treeRows } from "../src/design/assetsModel.js";
+import { age, assetCounts, folderChoices, formatDuration, isHost, scanKindBlocked, scanTrend, severityParts, targetLabel, treeRows } from "../src/design/assetsModel.js";
 
 const ASSETS = [
   { id: 1, name: "VM UBUNTU", parent_id: null, target_list: [] },
@@ -103,4 +103,45 @@ test("un refus n'arrête pas le lancement des autres cibles", async () => {
   assert.deepEqual(result.failed, [{ item: { target: "b" }, error: "outside the allowed networks" }]);
   assert.deepEqual(progress, ["0/3", "1/3", "2/3", "3/3"]);
   assert.equal(launchSummary(result), "2 scans launched, 1 refused — b: outside the allowed networks");
+});
+
+// ── Page d'une machine ───────────────────────────────────────────────────
+
+test("la tendance d'une machine reprend ses derniers scans terminés, du plus ancien au plus récent", () => {
+  const jobs = [
+    { id: 5, status: "running", created_at: "2026-12-05" },
+    { id: 4, status: "done", created_at: "2026-12-04", finished_at: "2026-12-04T10:00", findings: { high: 2 }, total: 2 },
+    { id: 3, status: "failed", created_at: "2026-12-03" },
+    { id: 2, status: "done", created_at: "2026-12-02", findings: { low: 1 }, total: 1 },
+    { id: 1, status: "done", created_at: "2026-12-01", total: 0 },
+  ];
+
+  assert.deepEqual(scanTrend(jobs, 2).map(p => p.id), [2, 4]);
+  assert.deepEqual(scanTrend(jobs)[2], { id: 4, at: "2026-12-04T10:00", counts: { high: 2 }, total: 2 });
+  assert.deepEqual(scanTrend(jobs)[0].counts, {});
+  assert.deepEqual(scanTrend(undefined), []);
+});
+
+test("une durée de scan se lit en secondes, minutes ou heures", () => {
+  assert.equal(formatDuration(null), "—");
+  assert.equal(formatDuration(45), "45 s");
+  assert.equal(formatDuration(180), "3 min");
+  assert.equal(formatDuration(200), "3 min 20 s");
+  assert.equal(formatDuration(3900), "1 h 05");
+});
+
+test("l'âge d'un finding se compte en jours puis en mois", () => {
+  const now = new Date("2026-12-09T12:00:00Z");
+  assert.equal(age("2026-12-09T08:00:00Z", now), "today");
+  assert.equal(age("2026-12-08T08:00:00Z", now), "1 day");
+  assert.equal(age("2026-11-27T12:00:00Z", now), "12 days");
+  assert.equal(age("2026-09-01T12:00:00Z", now), "3 months");
+  assert.equal(age(null, now), "—");
+});
+
+test("une ligne de scan montre ses sévérités non nulles, la pire d'abord", () => {
+  assert.deepEqual(severityParts({ low: 1, critical: 2, high: 0 }), [
+    { severity: "critical", count: 2 }, { severity: "low", count: 1 },
+  ]);
+  assert.deepEqual(severityParts(undefined), []);
 });
