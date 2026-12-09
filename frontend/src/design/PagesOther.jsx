@@ -1369,7 +1369,7 @@ function AddAIProviderModal({ close, onSaved }) {
           <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>Add AI provider</span>
           <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: "auto"}}><Icons.X size={14}/></button>
         </div>
-        <div style={{padding: "20px 24px", display: "flex", flexDirection: "column", gap: 14}}>
+        <div style={{padding: "20px 24px", display: "flex", flexDirection: "column", gap: 14, overflowY: "auto", flex: 1, minHeight: 0}}>
           <div>
             <label className="form-label">Provider type</label>
             <select className="form-input" value={providerType} onChange={e => setProviderType(e.target.value)}>
@@ -1493,7 +1493,7 @@ function GeminiTierModal({ provider, close, onSaved }) {
           <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>{provider.name} — tier</span>
           <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: "auto"}}><Icons.X size={14}/></button>
         </div>
-        <div style={{padding: "20px 24px", display: "flex", flexDirection: "column", gap: 14}}>
+        <div style={{padding: "20px 24px", display: "flex", flexDirection: "column", gap: 14, overflowY: "auto", flex: 1, minHeight: 0}}>
           <GeminiTierFields freeTier={freeTier} setFreeTier={setFreeTier} rpm={rpm} setRpm={setRpm}/>
           {error && <div style={{color: "var(--err)", fontSize: 13}}><Icons.AlertTriangle size={12}/> {error}</div>}
           <button className="btn btn-primary" onClick={save} disabled={saving || !!tier.error}>{saving ? "Saving..." : "Save"}</button>
