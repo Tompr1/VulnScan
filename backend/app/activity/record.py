@@ -1,0 +1,93 @@
+"""
+One row of the activity log: who (from the session token, when it is valid),
+on which client, what, on which object, and with what outcome — so an MSP can
+tell, per client, who changed what, and spot refused attempts.
+
+The middleware fills the row from the request alone. A route adds what only
+it knows (the target of a scan, the name of a deleted client) with
+``describe``.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Mapping
+
+from fastapi import HTTPException, Request
+
+from app.activity.catalog import Action
+from app.api.validation import redact
+from app.core.auth import verify_jwt
+
+SUCCESS, DENIED, FAILED = "success", "denied", "failed"
+_DENIED_STATUSES = frozenset({401, 403, 429})
+_MAX_TEXT = 255
+_MAX_USER_AGENT = 512
+
+
+def outcome_of(status_code: int) -> str:
+    if status_code < 400:
+        return SUCCESS
+    return DENIED if status_code in _DENIED_STATUSES else FAILED
+
+
+def describe(request: Request, *, resource: str | None = None, resource_id: Any = None, **details: Any) -> None:
+    """Add to the row of this request: the name of the object, its id when
+    the path does not hold it, and details (secrets are redacted). Several
+    calls add up."""
+    notes = _notes(request)
+    if resource is not None:
+        notes["resource"] = resource
+    if resource_id is not None:
+        notes["resource_id"] = resource_id
+    notes.setdefault("details", {}).update(details)
+
+
+def _notes(request: Request) -> dict[str, Any]:
+    if not hasattr(request.state, "activity"):
+        request.state.activity = {}
+    return request.state.activity
+
+
+def activity_entry(action: Action, request: Request, status_code: int, ip: str) -> dict[str, Any]:
+    """The row of a request. An invalid or missing token records no actor
+    and no client: only a verified token is trusted."""
+    claims = _claims(request.headers.get("Authorization", ""))
+    notes = _notes(request)
+    return {
+        "workspace_id": _int_or_none(claims.get("ws")),
+        "user_id": _int_or_none(claims.get("uid")),
+        "actor_email": _text(claims.get("sub") or ""),
+        "event": action.code,
+        "action": _text(f"{request.method} {request.url.path}"),
+        "outcome": outcome_of(status_code),
+        "status_code": status_code,
+        "resource_type": action.subject,
+        "resource_id": _text(notes.get("resource_id", _subject_id(action, request.path_params))),
+        "resource": _text(notes.get("resource", "")),
+        "details_json": json.dumps(redact(notes.get("details", {})), ensure_ascii=False, default=str),
+        "ip": ip[:64],
+        "user_agent": request.headers.get("User-Agent", "")[:_MAX_USER_AGENT],
+    }
+
+
+def _subject_id(action: Action, path_params: Mapping[str, Any]) -> str:
+    return "/".join(str(path_params[name]) for name in action.subject_params if name in path_params)
+
+
+def _claims(authorization: str) -> dict[str, Any]:
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return {}
+    try:
+        return verify_jwt(token.strip())
+    except HTTPException:
+        return {}
+
+
+def _int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _text(value: Any) -> str:
+    # PostgreSQL refuses NUL characters in text, and a path may hold one (%00).
+    return str(value).replace("\x00", "")[:_MAX_TEXT]

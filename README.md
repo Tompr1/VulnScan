@@ -262,8 +262,11 @@ tenant; the CVE reference data is the only thing they share.
   client admins; no screen yet); a client without
   one gets the `ALLOWLIST` environment value. The worker and the probe both
   enforce it.
-- **Audit log**: every entry records the account, the client the session had
-  open and the response status.
+- **Activity log** (`backend/app/activity`): every request that changes
+  something is recorded with the account, the client the session had open, the
+  action's name, the object, the outcome, the IP address and the browser.
+  Secrets are never written. A new route must be named in `catalog.py` (a test
+  checks it); no screen yet.
 - **Deleting a client** (Root → Clients & access → trash): a window lists
   what goes with it; typing the client's name deletes it with all its rows,
   its attack graph, and stops its running scans. Accounts and shared data

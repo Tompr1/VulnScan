@@ -4,13 +4,11 @@ from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
 from sqlalchemy import and_, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.audit import audit_entry
-from app.core.net import client_ip
+from app.activity.middleware import install_activity_log
 from app.db import models
 from app.db.session import Base, SessionLocal, engine
 from app.api.routes_auth import router as auth_router
@@ -285,6 +283,25 @@ def _run_migrations(db: Session) -> None:
         """,
         """
         UPDATE audit_logs SET workspace_id = NULL WHERE workspace_id = 0;
+        """,
+        # Activity log: entries name the action (app.activity.catalog), the
+        # object it was done on and its outcome. Older entries keep an empty
+        # event: their method and path still say what was done.
+        """
+        ALTER TABLE audit_logs
+            ADD COLUMN IF NOT EXISTS event VARCHAR(64) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS outcome VARCHAR(10) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS resource_type VARCHAR(40) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS resource_id VARCHAR(255) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS details_json TEXT NOT NULL DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS workspace_name VARCHAR(255) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS location VARCHAR(100);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_audit_logs_created_at ON audit_logs (created_at);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_audit_logs_event ON audit_logs (event);
         """,
         # Scan probes (table created by create_all above): where each job
         # runs, and which probe claimed it.
@@ -1154,50 +1171,8 @@ def start_scheduler():
     t.start()
 
 
-def _write_audit(entry: dict) -> None:
-    """Blocking audit write — must run off the event loop."""
-    db: Session = SessionLocal()
-    try:
-        db.add(models.AuditLog(**entry))
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        logger.warning("Audit log write failed: %s", exc)
-    finally:
-        db.close()
-
-
-def _audited(method: str, path: str) -> bool:
-    """Mutating requests, except the routine calls of the scan probes
-    (progress every few seconds, heartbeats, CVE lookups): enrollment and
-    reports are kept."""
-    if method not in ("POST", "PUT", "PATCH", "DELETE"):
-        return False
-    if path.startswith("/probe/v1/"):
-        return path == "/probe/v1/enroll" or path.endswith("/report")
-    return True
-
-
-@app.middleware("http")
-async def audit_mw(request: Request, call_next):
-    response = await call_next(request)
-    try:
-        if _audited(request.method, request.url.path):
-            entry = audit_entry(
-                request.method,
-                request.url.path,
-                request.headers.get("Authorization", ""),
-                response.status_code,
-                client_ip(request),
-                request.headers.get("User-Agent", ""),
-            )
-            # Run in a worker thread: a synchronous commit here blocks the
-            # whole event loop, and it also holds a pool connection on the
-            # critical path of every mutating request.
-            await run_in_threadpool(_write_audit, entry)
-    except Exception:
-        pass
-    return response
+# The session factory is looked up at each call: tests replace it.
+install_activity_log(app, lambda: SessionLocal())
 
 
 # ─── Routers ────────────────────────────────────────────────────────────────────

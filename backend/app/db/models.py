@@ -336,19 +336,28 @@ class ScanSchedule(Base):
 
 
 class AuditLog(Base):
+    """The activity log (app.activity): one row per recorded request."""
     __tablename__ = "audit_logs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     # The client the session had open; None for actions outside any client
     # (login, platform settings of a global admin without a client open).
     workspace_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    workspace_name: Mapped[str] = mapped_column(String(255), default="")  # as it was then
     user_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     actor_email: Mapped[str] = mapped_column(String(255), default="")
-    action: Mapped[str] = mapped_column(String(255))
-    resource: Mapped[str] = mapped_column(String(255), default="")
+    event: Mapped[str] = mapped_column(String(64), index=True, default="")  # code of app.activity.catalog
+    action: Mapped[str] = mapped_column(String(255))  # method and path
+    outcome: Mapped[str] = mapped_column(String(10), default="")  # success | denied | failed
     status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # What it was done on: its type, its id and its name.
+    resource_type: Mapped[str] = mapped_column(String(40), default="")
+    resource_id: Mapped[str] = mapped_column(String(255), default="")
+    resource: Mapped[str] = mapped_column(String(255), default="")
+    details_json: Mapped[str] = mapped_column(Text, default="{}")
     ip: Mapped[str] = mapped_column(String(64), default="")
+    location: Mapped[str | None] = mapped_column(String(100), nullable=True)
     user_agent: Mapped[str] = mapped_column(Text, default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
 
 class Integration(Base):
