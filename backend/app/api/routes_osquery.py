@@ -2,28 +2,42 @@
 /osquery — a client's osquery set-up and the devices that enrolled.
 
 The enrollment secret is only returned by its own route, to an
-administrator, and that reading is recorded in the activity log. Devices
+administrator, and that reading is recorded in the activity log. So is every
+download of an installer (it holds the secret): by an administrator, or by
+whoever holds a temporary download link (/osquery/shared/…, no account; the
+token travels in the body, never in a URL the servers log). Devices
 talk to the agent gateway (app.osquery.gateway_app), not to these routes;
 what they sent is read here (GET /osquery/nodes/{id}).
 """
 from __future__ import annotations
 
 import json
+import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.activity.record import changed, describe
+from app.activity.record import acting_link, changed, describe
 from app.api.deps import get_db, require_role
 from app.core.config import settings
 from app.core.crypto import decrypt_str, encrypt_str
+from app.core.net import client_ip
 from app.db import models
 from app.osquery import collection
-from app.osquery.administration import DecisionNotAllowed, NodeNotFound, OsqueryAdministration, OsqueryNotEnabled
+from app.osquery.administration import (
+    DecisionNotAllowed, LinkNotFound, NodeNotFound, OsqueryAdministration, OsqueryNotEnabled,
+)
+from app.osquery.bundle import AgentAddress
+from app.osquery.distribution import NoPublicAddress, build_installer, server_ca
+from app.osquery.limits import SlidingWindow
+from app.osquery.packages import PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
 from app.osquery.enrollment import NodeStatus
 
 router = APIRouter(prefix="/osquery", tags=["osquery"])
@@ -34,6 +48,30 @@ AGENT_PATH = "/agent"
 class SettingsBody(BaseModel):
     enabled: bool | None = None
     require_approval: bool | None = None
+    osquery_version: str | None = Field(default=None, max_length=16)
+
+
+class LinkBody(BaseModel):
+    # Who it is for ("IT provider", a name): shown in the list and the log.
+    label: str = Field(default="", max_length=120)
+    hours: int = Field(default=72, ge=1, le=168)
+
+
+class SharedBody(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    platform: str | None = Field(default=None, max_length=32)
+
+
+_stores: dict[tuple[str, str], PackageStore] = {}
+# Wrong tokens from one address: 30 per 10 minutes.
+shared_failures = SlidingWindow(30, 600, time.monotonic)
+
+
+def package_store() -> PackageStore:
+    key = (settings.OSQUERY_PACKAGE_DIR, settings.OSQUERY_PACKAGE_BASE_URL)
+    if key not in _stores:
+        _stores[key] = PackageStore(*key)
+    return _stores[key]
 
 
 class RotateBody(BaseModel):
@@ -59,9 +97,12 @@ def put_settings(request: Request, body: SettingsBody, user=Depends(require_role
     current = administration.settings_of(user["ws"])
     before = _said(current)
     try:
-        row = administration.configure(user["ws"], enabled=body.enabled, require_approval=body.require_approval)
+        row = administration.configure(user["ws"], enabled=body.enabled, require_approval=body.require_approval,
+                                       osquery_version=body.osquery_version)
     except OsqueryNotEnabled as exc:
         raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     describe(request, changes=changed(before, _said(row)))
     return _settings(row, _counts(administration, user["ws"]))
 
@@ -86,6 +127,109 @@ def rotate_secret(request: Request, body: RotateBody, user=Depends(require_role(
         raise HTTPException(404, str(exc)) from None
     describe(request, grace_hours=body.grace_hours, replaced=["enroll_secret"])
     return _settings(row, _counts(administration, user["ws"]))
+
+
+# ─── Installers ───────────────────────────────────────────────────────────────
+
+@router.get("/installers/{platform}")
+def download_installer(platform: str, request: Request, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """The client's installer for one platform (it holds the enrollment secret)."""
+    administration = _administration(db)
+    row = administration.settings_of(user["ws"])
+    if row is None:
+        raise HTTPException(409, "osquery is not turned on for this client")
+    return _installer(request, administration, row, platform)
+
+
+@router.get("/links")
+def list_links(user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    return [_link(link, now) for link in _administration(db).links(user["ws"])]
+
+
+@router.post("/links")
+def create_link(request: Request, body: LinkBody, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """A temporary link to the installers for someone without an account.
+    Its address (holding the token) is returned this once."""
+    try:
+        link, token = _administration(db).create_link(user["ws"], body.label, timedelta(hours=body.hours), user.get("uid"))
+    except OsqueryNotEnabled as exc:
+        raise HTTPException(409, str(exc)) from None
+    describe(request, resource=link.label or f"link {link.id}", resource_id=link.id, hours=body.hours)
+    base = settings.public_url
+    return {**_link(link, datetime.now(timezone.utc)), "url": f"{base}/#/osquery-download/{token}" if base else None,
+            "token": token}
+
+
+@router.delete("/links/{link_id}")
+def revoke_link(request: Request, link_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    try:
+        link = _administration(db).revoke_link(user["ws"], link_id)
+    except LinkNotFound:
+        raise HTTPException(404, "download link not found") from None
+    describe(request, resource=link.label or f"link {link.id}")
+    return _link(link, datetime.now(timezone.utc))
+
+
+# Whoever holds a download link: no account, the token in the body.
+
+@router.post("/shared/info")
+def shared_info(request: Request, body: SharedBody, db: Session = Depends(get_db)):
+    administration = _administration(db)
+    link, row = _shared(request, administration, body.token)
+    client = db.get(models.Workspace, row.workspace_id)
+    return {
+        "client": client.name if client else "",
+        "label": link.label,
+        "expires_at": _iso(link.expires_at),
+        "osquery_version": administration.version_of(row),
+        "platforms": _platforms(administration.version_of(row)),
+    }
+
+
+@router.post("/shared/installer")
+def shared_installer(request: Request, body: SharedBody, db: Session = Depends(get_db)):
+    administration = _administration(db)
+    link, row = _shared(request, administration, body.token)
+    acting_link(request, link.label or f"#{link.id}", row.workspace_id)
+    response = _installer(request, administration, row, body.platform or "")
+    administration.link_used(link)
+    return response
+
+
+def _shared(request: Request, administration: OsqueryAdministration, token: str):
+    ip = client_ip(request)
+    if shared_failures.exceeded(ip):
+        raise HTTPException(429, "Too many attempts, try again later")
+    found = administration.resolve_link(token)
+    if found is None:
+        shared_failures.allow(ip)
+        raise HTTPException(404, "This link does not exist, has expired or was revoked")
+    return found
+
+
+def _installer(request: Request, administration: OsqueryAdministration, row: models.OsquerySettings, platform: str):
+    if not row.enabled:
+        raise HTTPException(409, "Enrollment is off for this client")
+    version = administration.version_of(row)
+    client = administration._db.get(models.Workspace, row.workspace_id)
+    address = agent_address(row.public_id)
+    try:
+        installer = build_installer(
+            store=package_store(), platform_id=platform, version=version, client=client.name if client else "client",
+            address=AgentAddress(address["tls_hostname"], address["path_prefix"]) if address["tls_hostname"] else None,
+            secret=administration.enroll_secret(row.workspace_id), ca_file=settings.OSQUERY_SERVER_CA_FILE,
+            work_dir=os.path.join(settings.OSQUERY_PACKAGE_DIR, "tmp"),
+        )
+    except UnknownPackage:
+        raise HTTPException(404, f"No installer for {platform}") from None
+    except NoPublicAddress as exc:
+        raise HTTPException(409, str(exc)) from None
+    except PackageUnavailable as exc:
+        raise HTTPException(502, str(exc)) from None
+    describe(request, resource=installer.filename, resource_id=platform, version=version)
+    return FileResponse(installer.path, media_type=installer.media_type, filename=installer.filename,
+                        background=BackgroundTask(os.unlink, installer.path))
 
 
 # ─── Devices ──────────────────────────────────────────────────────────────────
@@ -178,6 +322,19 @@ def agent_address(public_id: str) -> dict[str, str | None]:
     return {"url": f"{base}{AGENT_PATH}/{public_id}" if base else None, "tls_hostname": host, "path_prefix": prefix}
 
 
+def _platforms(version: str) -> list[dict[str, Any]]:
+    return [{"id": p.id, "label": p.label, "system": p.system, "package": RELEASES[version][p.id].name,
+             "size": RELEASES[version][p.id].size, "sha256": RELEASES[version][p.id].sha256} for p in PLATFORMS]
+
+
+def _link(link: models.OsqueryDownloadLink, now: datetime) -> dict[str, Any]:
+    expires = link.expires_at if link.expires_at.tzinfo else link.expires_at.replace(tzinfo=timezone.utc)
+    state = "revoked" if link.revoked_at else "expired" if expires <= now else "active"
+    return {"id": link.id, "label": link.label, "state": state, "created_at": _iso(link.created_at),
+            "expires_at": _iso(link.expires_at), "revoked_at": _iso(link.revoked_at),
+            "download_count": link.download_count or 0, "last_used_at": _iso(link.last_used_at)}
+
+
 def _counts(administration: OsqueryAdministration, workspace_id: int) -> dict[str, int]:
     return {**administration.counts(workspace_id), **administration.connectivity_counts(workspace_id)}
 
@@ -197,6 +354,10 @@ def _settings(row: models.OsquerySettings | None, counts: dict[str, int]) -> dic
         "previous_secret_valid_until": previous_valid,
         "created_at": _iso(row.created_at),
         "devices": counts,
+        "osquery_version": OsqueryAdministration.version_of(row),
+        "versions": list(VERSIONS),
+        "platforms": _platforms(OsqueryAdministration.version_of(row)),
+        "server_ca": server_ca(settings.OSQUERY_SERVER_CA_FILE) is not None,
     }
 
 
@@ -204,7 +365,8 @@ def _said(row: models.OsquerySettings | None) -> dict[str, Any]:
     """What the activity log says of the settings: never the secret."""
     if row is None:
         return {"enabled": False}
-    return {"enabled": row.enabled, "require_approval": row.require_approval}
+    return {"enabled": row.enabled, "require_approval": row.require_approval,
+            "osquery_version": OsqueryAdministration.version_of(row)}
 
 
 def _node(row: models.OsqueryNode) -> dict[str, Any]:

@@ -71,6 +71,30 @@ probes › Check for updates** compares every probe installed from the source
 with it, and **Update** asks a probe's updater to move to it
 (`deploy/probe/README.md`, *Update*).
 
+## osquery agents
+
+Clients' PCs, Macs and Linux machines report to the platform at
+`https://<PUBLIC_HOST>/agent/<client>/v1` (port 443, the `agent-gateway`
+service), never to the probes. In **Settings › osquery agents**, a client's
+administrator chooses the osquery version and downloads one installer per
+platform, or creates a temporary link (up to 7 days, revocable) for the
+client's IT, who has no account. Each archive holds the official osquery
+package, unmodified, with this client's settings and enrollment secret and a
+silent install script; every download is recorded in the activity log.
+
+- The official packages are downloaded from GitHub the first time an installer
+  is built, into `data/osquery/packages`, and checked against the SHA-256
+  pinned in the code before every use. Without access to GitHub, set
+  `OSQUERY_PACKAGE_BASE_URL` to a mirror with the same layout
+  (`<base>/<version>/<file>`), or put the files there yourself.
+- With the internal CA, `scripts/deploy.sh` copies its root to
+  `data/osquery/server-ca.pem`; installers carry it so that agents trust the
+  platform. With a public certificate the file is removed and agents use the
+  public authorities.
+- The install scripts are not signed (lab, no code-signing certificate): on
+  Windows, run `install.ps1` with `-ExecutionPolicy Bypass` as the README in
+  the archive says. The osquery packages keep their official signatures.
+
 ## Firewall
 
 Open 443 (and 80 for Let's Encrypt and the HTTP → HTTPS redirect). Nothing

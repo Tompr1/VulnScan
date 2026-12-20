@@ -897,7 +897,30 @@ class OsquerySettings(Base):
     require_approval: Mapped[bool] = mapped_column(Boolean, default=False)
     # Devices pending or active at most; None: OSQUERY_MAX_DEVICES_PER_CLIENT.
     max_devices: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The osquery version of the client's installers; None: the newest
+    # (app.osquery.packages.DEFAULT_VERSION).
+    osquery_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class OsqueryDownloadLink(Base):
+    """A temporary link to a client's osquery installers, for the person who
+    deploys them (the client's IT provider), who has no account. The token
+    is shown once and stored as a SHA-256 digest; the link lasts a week at
+    most and can be revoked. The installers it gives hold the enrollment
+    secret current at the time of each download."""
+
+    __tablename__ = "osquery_download_links"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    label: Mapped[str] = mapped_column(String(120), default="")
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    download_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class OsqueryNode(Base):

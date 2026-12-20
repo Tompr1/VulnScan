@@ -104,3 +104,39 @@ test("le résumé des logiciels compte par sorte", () => {
                "2 deb packages · 1 macOS app");
   assert.equal(softwareSummary([]), "nothing collected yet");
 });
+
+import { LINK_DURATIONS, formatSize, installCommand, linkState, platformGroups, shareTokenFromHash, shortPlatformLabel } from "../src/design/osqueryModel.js";
+
+test("le jeton d'un lien se lit dans le fragment de l'adresse", () => {
+  const jeton = "Ab-_0123456789abcdefXYZ";
+  assert.equal(shareTokenFromHash(`#/osquery-download/${jeton}`), jeton);
+  assert.equal(shareTokenFromHash("#/osquery-download/court"), null);
+  assert.equal(shareTokenFromHash(`#/osquery-download/${jeton}/../x`), null);
+  assert.equal(shareTokenFromHash("#/c/1/settings"), null);
+  assert.equal(shareTokenFromHash(undefined), null);
+});
+
+test("les plateformes se regroupent par système", () => {
+  const groupes = platformGroups([
+    { id: "linux-deb-x64", system: "linux" }, { id: "macos", system: "macos" }, { id: "windows-x64", system: "windows" },
+    { id: "linux-rpm-x64", system: "linux" },
+  ]);
+  assert.deepEqual(groupes.map(g => [g.label, g.platforms.map(p => p.id)]), [
+    ["Windows", ["windows-x64"]], ["macOS", ["macos"]], ["Linux", ["linux-deb-x64", "linux-rpm-x64"]]]);
+  assert.deepEqual(platformGroups(undefined), []);
+});
+
+test("tailles, états des liens et commandes d'installation", () => {
+  assert.equal(formatSize(20844544), "20 MB");
+  assert.equal(formatSize(1500), "1 KB");
+  assert.deepEqual(linkState("revoked"), { label: "revoked", pill: "failed" });
+  assert.equal(installCommand("linux"), "sudo sh install.sh");
+  assert.match(installCommand("windows"), /install\.ps1$/);
+  assert.ok(LINK_DURATIONS.every(d => d.hours >= 1 && d.hours <= 168));
+});
+
+test("dans son groupe, une plateforme ne répète pas son système", () => {
+  assert.equal(shortPlatformLabel("Linux .deb (ARM64)"), ".deb ARM64");
+  assert.equal(shortPlatformLabel("macOS (Apple silicon and Intel)"), "Apple silicon and Intel");
+  assert.equal(shortPlatformLabel("Windows"), "Windows");
+});

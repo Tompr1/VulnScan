@@ -17,7 +17,7 @@ pendant toute la migration vers le multi-clients.
 """
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -86,6 +86,7 @@ class Ids:
     element_cmdb: int = 918
     reglages_osquery: int = 919
     noeud_osquery: int = 920
+    lien_osquery: int = 921
     asset_client: int = 101
     job_client: int = 102
     fournisseur_ia_client: int = 103
@@ -127,6 +128,8 @@ VALEURS_DE_CHEMIN = {
     "zone_id": V.zone,
     "session_id": "5e55" * 8,
     "node_id": V.noeud_osquery,
+    "platform": "linux-deb-x64",
+    "link_id": V.lien_osquery,
 }
 
 # Paramètres de requête → objet du voisin visé.
@@ -157,6 +160,10 @@ CORPS = {
     ("POST", "/business-context/services"): {"name": "pirate", "criticality": 5},
     ("PUT", "/business-context/profile"): {"has_cmdb": True, "cmdb_tool": "glpi"},
     ("PUT", "/osquery/settings"): {"enabled": True, "require_approval": True},
+    ("POST", "/osquery/links"): {"label": "pirate", "hours": 1},
+    # Sans session : le jeton désigne le client. Un jeton inconnu ne donne rien.
+    ("POST", "/osquery/shared/info"): {"token": "jeton-inconnu"},
+    ("POST", "/osquery/shared/installer"): {"token": "jeton-inconnu", "platform": "linux-deb-x64"},
     ("POST", "/business-context/cmdb/add-targets"): {"item_ids": [V.element_cmdb], "asset_id": V.asset},
     ("POST", "/business-context/suggestions/decide"): {
         "decision": "accept", "subjects": [{"kind": "device", "id": V.appareil}, {"kind": "account", "id": V.compte_annuaire}],
@@ -352,6 +359,8 @@ def donnees(db, workspace, tmp_path):
                             hosts_json=json.dumps([{"ip": "10.10.0.5", "hostname": "nas.voisin.example"}])),
         models.OsqueryResult(workspace_id=VOISIN, node_id=V.noeud_osquery, query_name="v0_programs",
                              rows_json=json.dumps([{"name": "logiciel-osquery-voisin", "version": "1"}]), row_count=1),
+        models.OsqueryDownloadLink(id=V.lien_osquery, workspace_id=VOISIN, token_hash="3" * 64, label="lien voisin",
+                                   expires_at=maintenant + timedelta(days=1)),
         models.OsqueryNodeEvent(workspace_id=VOISIN, node_id=V.noeud_osquery, kind="enrolled",
                                 host_identifier="uuid-voisin", detail="status=pending voisin", at=maintenant),
         models.InventoryDeviceChange(device_id=V.appareil, kind="app_added", subject="logiciel-voisin",

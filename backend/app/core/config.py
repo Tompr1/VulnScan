@@ -124,6 +124,13 @@ class Settings(BaseModel):
     OSQUERY_SNAPSHOT_INTERVAL: int = int(os.getenv("OSQUERY_SNAPSHOT_INTERVAL", "3600"))
     # Config and log requests of one device per minute, and failed ones per address.
     OSQUERY_REQUESTS_PER_MINUTE: int = int(os.getenv("OSQUERY_REQUESTS_PER_MINUTE", "120"))
+    # Official osquery packages, downloaded once and checked (app.osquery.packages).
+    OSQUERY_PACKAGE_DIR: str = os.getenv("OSQUERY_PACKAGE_DIR", "/data/osquery/packages")
+    # A mirror of https://github.com/osquery/osquery/releases/download (same layout).
+    OSQUERY_PACKAGE_BASE_URL: str = os.getenv("OSQUERY_PACKAGE_BASE_URL", "https://github.com/osquery/osquery/releases/download")
+    # The root of the CA of the platform's HTTPS certificate when it is not a
+    # public one (Caddy internal): installers carry it. scripts/deploy.sh writes it.
+    OSQUERY_SERVER_CA_FILE: str = os.getenv("OSQUERY_SERVER_CA_FILE", "/data/osquery/server-ca.pem")
 
     NEO4J_URI: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
     NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")

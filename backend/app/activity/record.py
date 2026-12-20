@@ -80,6 +80,11 @@ def acting_probe(request: Request, name: str, workspace_id: int) -> None:
     _notes(request)["claims"] = {"sub": f"probe {name}", "ws": workspace_id}
 
 
+def acting_link(request: Request, label: str, workspace_id: int) -> None:
+    """A download link behind this request: whoever holds it has no session."""
+    _notes(request)["claims"] = {"sub": f"download link {label}".strip()[:120], "ws": workspace_id}
+
+
 def record_background(
     db: Session, action: Action, workspace_id: int | None = None, *, resource: str = "", resource_id: Any = "",
     outcome: str = SUCCESS, origin: Mapping[str, Any] | None = None, **details: Any

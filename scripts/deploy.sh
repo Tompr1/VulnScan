@@ -174,6 +174,34 @@ wait_for_backend() {
   done
 }
 
+# osquery installers carry the root of Caddy's internal CA (CADDY_TLS=internal):
+# the agents trust the platform's certificate with it. With a public
+# certificate there is nothing to carry, and an old copy is removed.
+export_osquery_ca() {
+  [[ "$DEPLOY_STACK" == prod ]] || return 0
+  local target="$DEPLOY_DIR/data/osquery/server-ca.pem" tls
+  tls=$(env_value CADDY_TLS); tls=${tls:-internal}
+  if [[ "$tls" != internal ]]; then
+    rm -f "$target"
+    return 0
+  fi
+  mkdir -p "$(dirname "$target")"
+  local attempt
+  # Caddy creates its CA when it first issues the site's certificate.
+  for attempt in 1 2 3 4 5 6; do
+    if docker compose -f "$COMPOSE_FILE_NAME" exec -T web \
+        cat /data/caddy/pki/authorities/local/root.crt > "$target.tmp" 2>/dev/null </dev/null \
+        && grep -q "BEGIN CERTIFICATE" "$target.tmp"; then
+      mv "$target.tmp" "$target"
+      log "osquery installers will carry Caddy's root CA ($target)"
+      return 0
+    fi
+    sleep 5
+  done
+  rm -f "$target.tmp"
+  log "WARNING: Caddy's root CA not found: osquery installers will not trust the platform's certificate"
+}
+
 bootstrap_once() {
   [[ -f "$BOOTSTRAP_MARKER" ]] && return 0
   log "First deploy: creating default profiles, credentials and datasets"
@@ -197,6 +225,7 @@ main() {
   FRONTEND_PORT=$(env_value FRONTEND_PORT); FRONTEND_PORT=${FRONTEND_PORT:-5173}
   start_stack
   wait_for_backend
+  export_osquery_ca
   bootstrap_once
   local commit
   commit=$(git -C "$SOURCE_DIR" rev-parse HEAD 2>/dev/null || echo "unknown commit")

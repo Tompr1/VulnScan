@@ -1,6 +1,7 @@
 """
-What a client's administrators do with osquery: turn it on, read and rotate
-the enrollment secret, require approval of new devices, and decide on
+What a client's administrators do with osquery: turn it on, choose the
+version of its installers, read and rotate the enrollment secret, require
+approval of new devices, hand out temporary download links, and decide on
 devices (approve a pending one, block one, forget a blocked one so that it
 may enroll again).
 
@@ -10,7 +11,7 @@ Every operation names the client it acts on; a device of another client is
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -18,10 +19,13 @@ from sqlalchemy.orm import Session
 from app.db import models
 from app.osquery import keys
 from app.osquery.collection import ONLINE_WINDOW
+from app.osquery.packages import DEFAULT_VERSION, VERSIONS
 from app.osquery.enrollment import NodeStatus
 
 APPROVED, BLOCKED, FORGOTTEN = "approved", "blocked", "forgotten"
 MAX_GRACE = timedelta(days=7)
+# A download link lasts a week at most.
+MAX_LINK_LIFETIME = timedelta(days=7)
 
 
 class OsqueryNotEnabled(LookupError):
@@ -29,6 +33,10 @@ class OsqueryNotEnabled(LookupError):
 
 
 class NodeNotFound(LookupError):
+    pass
+
+
+class LinkNotFound(LookupError):
     pass
 
 
@@ -49,10 +57,12 @@ class OsqueryAdministration:
     def settings_of(self, workspace_id: int) -> models.OsquerySettings | None:
         return self._db.query(models.OsquerySettings).filter(models.OsquerySettings.workspace_id == workspace_id).first()
 
-    def configure(self, workspace_id: int, *, enabled: bool | None = None,
-                  require_approval: bool | None = None) -> models.OsquerySettings:
+    def configure(self, workspace_id: int, *, enabled: bool | None = None, require_approval: bool | None = None,
+                  osquery_version: str | None = None) -> models.OsquerySettings:
         """Change the settings; turning osquery on the first time gives the
         client its address and secret."""
+        if osquery_version is not None and osquery_version not in VERSIONS:
+            raise ValueError(f"osquery {osquery_version} is not offered (choose one of {', '.join(VERSIONS)})")
         row = self.settings_of(workspace_id)
         if row is None:
             if not enabled:
@@ -69,6 +79,8 @@ class OsqueryAdministration:
                 row.enabled = enabled
             if require_approval is not None:
                 row.require_approval = require_approval
+        if osquery_version is not None:
+            row.osquery_version = osquery_version
         self._db.commit()
         self._db.refresh(row)
         return row
@@ -103,6 +115,78 @@ class OsqueryAdministration:
         )
         found = dict(rows.all())
         return {status.value: found.get(status.value, 0) for status in NodeStatus}
+
+    @staticmethod
+    def version_of(row: models.OsquerySettings) -> str:
+        """The client's version, or the newest when it chose none or one no
+        longer offered."""
+        return row.osquery_version if row.osquery_version in VERSIONS else DEFAULT_VERSION
+
+    # ── Download links ───────────────────────────────────────────────────────
+
+    def create_link(self, workspace_id: int, label: str, lifetime: timedelta,
+                    user_id: int | None) -> tuple[models.OsqueryDownloadLink, str]:
+        """A link to the client's installers; the token is returned once."""
+        if lifetime <= timedelta(0) or lifetime > MAX_LINK_LIFETIME:
+            raise ValueError("A download link lasts between one hour and 7 days")
+        settings_row = self._required(workspace_id)
+        if not settings_row.enabled:
+            raise OsqueryNotEnabled("Enrollment is off for this client")
+        token = keys.new_secret()
+        now = self._clock()
+        link = models.OsqueryDownloadLink(
+            workspace_id=workspace_id, token_hash=keys.digest(token), label=(label or "").strip()[:120],
+            created_by_user_id=user_id, created_at=now, expires_at=now + lifetime,
+        )
+        self._db.add(link)
+        self._db.commit()
+        self._db.refresh(link)
+        return link, token
+
+    def links(self, workspace_id: int) -> list[models.OsqueryDownloadLink]:
+        return (
+            self._db.query(models.OsqueryDownloadLink)
+            .filter(models.OsqueryDownloadLink.workspace_id == workspace_id)
+            .order_by(models.OsqueryDownloadLink.created_at.desc(), models.OsqueryDownloadLink.id.desc())
+            .all()
+        )
+
+    def revoke_link(self, workspace_id: int, link_id: int) -> models.OsqueryDownloadLink:
+        link = (
+            self._db.query(models.OsqueryDownloadLink)
+            .filter(models.OsqueryDownloadLink.workspace_id == workspace_id, models.OsqueryDownloadLink.id == link_id)
+            .first()
+        )
+        if link is None:
+            raise LinkNotFound("download link not found")
+        if link.revoked_at is None:
+            link.revoked_at = self._clock()
+            self._db.commit()
+            self._db.refresh(link)
+        return link
+
+    def resolve_link(self, token: str | None) -> tuple[models.OsqueryDownloadLink, models.OsquerySettings] | None:
+        """The link this token opens and its client's settings; None when the
+        token is unknown, the link expired or was revoked, or the client
+        turned enrollment off."""
+        if not token or len(token) > 256:
+            return None
+        link = (
+            self._db.query(models.OsqueryDownloadLink)
+            .filter(models.OsqueryDownloadLink.token_hash == keys.digest(token))
+            .first()
+        )
+        if link is None or link.revoked_at is not None or _aware(link.expires_at) <= self._clock():
+            return None
+        settings_row = self.settings_of(link.workspace_id)
+        if settings_row is None or not settings_row.enabled:
+            return None
+        return link, settings_row
+
+    def link_used(self, link: models.OsqueryDownloadLink) -> None:
+        link.download_count = (link.download_count or 0) + 1
+        link.last_used_at = self._clock()
+        self._db.commit()
 
     def connectivity_counts(self, workspace_id: int) -> dict[str, int]:
         """Active devices heard from within ONLINE_WINDOW, and the others."""
@@ -205,3 +289,8 @@ class OsqueryAdministration:
             workspace_id=node.workspace_id, node_id=node.id if node_id is ... else node_id, kind=kind,
             host_identifier=node.host_identifier, detail=f"user={user_id}" if user_id else "", at=self._clock(),
         ))
+
+
+def _aware(moment: datetime) -> datetime:
+    """SQLite returns naive datetimes; columns are UTC."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)

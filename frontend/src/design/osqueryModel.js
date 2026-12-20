@@ -132,3 +132,55 @@ export function softwareSummary(items) {
   if (!counts.size) return "nothing collected yet";
   return [...counts].map(([kind, n]) => `${n} ${kind}${n > 1 ? "s" : ""}`).join(" · ");
 }
+
+// ── Installers (phase 2) ────────────────────────────────────────────────────
+
+const SHARE_ROUTE = /^#\/osquery-download\/([A-Za-z0-9_-]{16,256})$/;
+
+/** The token of a download link page ("#/osquery-download/<token>"), else null.
+ * The token stays in the fragment: browsers never send it to a server. */
+export function shareTokenFromHash(hash) {
+  return (hash || "").match(SHARE_ROUTE)?.[1] || null;
+}
+
+export function formatSize(bytes) {
+  if (!bytes) return "";
+  return bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+const SYSTEMS = [["windows", "Windows"], ["macos", "macOS"], ["linux", "Linux"]];
+
+/** The platforms by system, in a stable order, for the download buttons. */
+export function platformGroups(platforms) {
+  return SYSTEMS.map(([id, label]) => ({ id, label, platforms: (platforms || []).filter(p => p.system === id) }))
+    .filter(group => group.platforms.length);
+}
+
+/** A platform's label inside its system's group: "Linux .deb (ARM64)" → ".deb ARM64". */
+export function shortPlatformLabel(label) {
+  const short = (label || "").replace(/^(Windows|macOS|Linux) ?/, "").replace(/[()]/g, "").trim();
+  return short || label || "";
+}
+
+const LINK_STATES = {
+  active:  { label: "active",  pill: "done" },
+  expired: { label: "expired", pill: "cancelled" },
+  revoked: { label: "revoked", pill: "failed" },
+};
+
+export function linkState(state) {
+  return LINK_STATES[state] || { label: state || "unknown", pill: "queued" };
+}
+
+// How long a download link lasts (the API accepts 1 to 168 hours).
+export const LINK_DURATIONS = [
+  { hours: 24, label: "1 day" },
+  { hours: 72, label: "3 days" },
+  { hours: 168, label: "7 days" },
+];
+
+/** How to run the installer on each system. */
+export function installCommand(system) {
+  if (system === "windows") return "powershell -ExecutionPolicy Bypass -File .\\install.ps1";
+  return "sudo sh install.sh";
+}

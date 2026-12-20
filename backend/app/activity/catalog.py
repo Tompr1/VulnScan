@@ -206,6 +206,10 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("POST", "/osquery/nodes/{node_id}/approve"): Action("osquery.device_approved", "Approved an osquery device", _D, "osquery_device", ("node_id",)),
     ("POST", "/osquery/nodes/{node_id}/block"): Action("osquery.device_blocked", "Blocked an osquery device", _D, "osquery_device", ("node_id",)),
     ("DELETE", "/osquery/nodes/{node_id}"): Action("osquery.device_forgotten", "Forgot a blocked osquery device", _D, "osquery_device", ("node_id",)),
+    ("GET", "/osquery/installers/{platform}"): Action("osquery.installer_downloaded", "Downloaded an osquery installer", _E, "osquery_installer", ("platform",)),
+    ("POST", "/osquery/links"): Action("osquery.link_created", "Created an osquery download link", _P, "osquery_link"),
+    ("DELETE", "/osquery/links/{link_id}"): Action("osquery.link_revoked", "Revoked an osquery download link", _P, "osquery_link", ("link_id",)),
+    ("POST", "/osquery/shared/installer"): Action("osquery.installer_downloaded_by_link", "Downloaded an osquery installer through a link", _E, "osquery_installer"),
     ("POST", "/probe/v1/jobs/{job_id}/report"): Action("probe.scan_reported", "A probe reported a scan", _B, "scan", ("job_id",)),
     ("POST", "/probe/v1/discoveries/{discovery_id}/report"): Action("probe.discovery_reported", "A probe reported a discovery", _B, "discovery", ("discovery_id",)),
 }
@@ -223,6 +227,8 @@ ACTIONS_BY_CODE: dict[str, Action] = {a.code: a for a in (*ACTIONS.values(), *BA
 
 # The routine calls of the scan probes, every few seconds: no one's action.
 UNRECORDED: frozenset[tuple[str, str]] = frozenset({
+    # Opening a download link's page: its downloads are recorded.
+    ("POST", "/osquery/shared/info"),
     ("POST", "/probe/v1/heartbeat"),
     ("POST", "/probe/v1/update-report"),
     ("POST", "/probe/v1/jobs/{job_id}/progress"),

@@ -4,8 +4,9 @@ import { isAdmin, osqueryApi } from "../api.js";
 import { Modal, useSubmit } from "./Access.jsx";
 import { seenText } from "./probesModel.js";
 import {
-  GRACE_OPTIONS, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel, filterItems,
-  isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel, softwareSummary, sortedNodes,
+  GRACE_OPTIONS, LINK_DURATIONS, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel,
+  filterItems, formatSize, installCommand, isAlarmEvent, linkState, maskedSecret, nodeActions, nodeStatus, osLabel,
+  platformGroups, shortPlatformLabel, softwareSummary, sortedNodes,
 } from "./osqueryModel.js";
 
 // Settings > osquery: the client's PCs, Macs and Linux machines report to the
@@ -153,6 +154,8 @@ export function OsqueryPanel() {
               </label>
             </section>
 
+            {admin && <InstallersSection settings={settings} busy={busy} save={save} setError={setError}/>}
+
             <section style={{display: "flex", flexDirection: "column", gap: 8}}>
               <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-0)"}}>Devices</div>
               {nodes.length === 0
@@ -239,6 +242,146 @@ const codeStyle = {
   flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12.5,
   padding: "6px 10px", borderRadius: 6, background: "var(--surface-1)", color: "var(--text-1)",
 };
+
+// Installers: the client's version of osquery, one archive per platform, and
+// temporary links for whoever deploys them without an account.
+function InstallersSection({ settings, busy, save, setError }) {
+  const [downloading, setDownloading] = useState(null);
+  const [links, setLinks] = useState([]);
+  const [linkModal, setLinkModal] = useState(false);
+  const [created, setCreated] = useState(null);   // the link just created: its address is shown once
+  const [copied, setCopied] = useState(false);
+
+  const refreshLinks = useCallback(async () => {
+    try { setLinks(await osqueryApi.links()); } catch (e) { setError(e.message); }
+  }, [setError]);
+  useEffect(() => { refreshLinks(); }, [refreshLinks]);
+
+  const download = async (platform) => {
+    setDownloading(platform.id);
+    try { await osqueryApi.installer(platform.id); setError(""); }
+    catch (e) { setError(e.message); }
+    finally { setDownloading(null); }
+  };
+
+  const revoke = async (link) => {
+    try { await osqueryApi.revokeLink(link.id); await refreshLinks(); } catch (e) { setError(e.message); }
+  };
+
+  return (
+    <section style={{display: "flex", flexDirection: "column", gap: 12}}>
+      <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-0)"}}>Installers</div>
+      <div style={{display: "flex", alignItems: "center", gap: 10, fontSize: 13}}>
+        <span style={{color: "var(--text-3)", width: 70}}>Version</span>
+        <select className="form-input" style={{width: 200}} value={settings.osquery_version} disabled={busy}
+                onChange={e => save({ osquery_version: e.target.value })} aria-label="osquery version">
+          {settings.versions.map((v, i) => <option key={v} value={v}>osquery {v}{i === 0 ? " (latest)" : ""}</option>)}
+        </select>
+        <span style={{fontSize: 12, color: "var(--text-3)"}}>Devices keep their version until the new installer is run on them.</span>
+      </div>
+      {!settings.server_ca && (
+        <div style={{fontSize: 12.5, color: "var(--sev-high)"}}>
+          <Icons.AlertTriangle size={12}/> The platform's own CA was not found: installers trust public certificates only.
+          With Caddy's internal CA, deploy again (scripts/deploy.sh exports it).
+        </div>
+      )}
+      <div style={{display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12}}>
+        {platformGroups(settings.platforms).map(group => (
+          <div key={group.id} style={{padding: "10px 12px", borderRadius: 8, background: "var(--surface-1)", display: "flex", flexDirection: "column", gap: 6}}>
+            <div style={{fontSize: 12.5, fontWeight: 600, color: "var(--text-1)"}}>{group.label}</div>
+            {group.platforms.map(p => (
+              <button key={p.id} className="btn btn-sm" style={{justifyContent: "flex-start"}} disabled={downloading !== null}
+                      onClick={() => download(p)} title={`${p.package} — SHA-256 ${p.sha256}`}>
+                {downloading === p.id ? <Icons.Refresh size={12} className="spin"/> : <Icons.Download size={12}/>}
+                {" "}{shortPlatformLabel(p.label)}
+                <span style={{marginLeft: "auto", color: "var(--text-3)", fontSize: 11}}>{formatSize(p.size)}</span>
+              </button>
+            ))}
+            <div className="mono" style={{fontSize: 10.5, color: "var(--text-3)"}}>{installCommand(group.id)}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{fontSize: 12, color: "var(--text-3)"}}>
+        Each archive holds the official package (unmodified, SHA-256 checked), this client's settings and secret, and a
+        silent install script. Downloads are recorded in the activity log. The first download of a version fetches the
+        package from GitHub and takes a little longer.
+      </div>
+
+      <div style={{display: "flex", alignItems: "center", gap: 8, marginTop: 4}}>
+        <div style={{fontSize: 12.5, fontWeight: 600, color: "var(--text-1)"}}>Download links</div>
+        <span style={{fontSize: 12, color: "var(--text-3)"}}>for the client's IT, who has no account</span>
+        <button className="btn btn-sm" style={{marginLeft: "auto"}} onClick={() => { setCreated(null); setLinkModal(true); }}
+                disabled={!settings.enabled}><Icons.Plus size={12}/> New link…</button>
+      </div>
+      {created && (
+        <div style={{padding: "10px 12px", borderRadius: 8, background: "var(--surface-1)", display: "flex", flexDirection: "column", gap: 6}}>
+          <div style={{fontSize: 12.5, color: "var(--text-1)"}}>Send this address to {created.label || "the client's IT"}. It is shown only now.</div>
+          <div style={{display: "flex", gap: 8}}>
+            <code style={codeStyle}>{created.url}</code>
+            <button className="btn btn-sm" onClick={async () => { try { await navigator.clipboard.writeText(created.url); setCopied(true); } catch { setCopied(false); } }}>
+              <Icons.Copy size={12}/> {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+        </div>
+      )}
+      {links.length > 0 && (
+        <table className="tbl">
+          <thead><tr><th>For</th><th>State</th><th>Expires</th><th>Downloads</th><th style={{width: 60}}/></tr></thead>
+          <tbody>
+            {links.map(link => {
+              const state = linkState(link.state);
+              return (
+                <tr key={link.id}>
+                  <td>{link.label || <span style={{color: "var(--text-3)"}}>—</span>}</td>
+                  <td><span className={`status ${state.pill}`}>{state.label}</span></td>
+                  <td style={{fontSize: 12.5}}>{new Date(link.expires_at).toLocaleString()}</td>
+                  <td style={{fontSize: 12.5}}>{link.download_count}{link.last_used_at ? ` · last ${seenText(link.last_used_at)}` : ""}</td>
+                  <td style={{textAlign: "right"}}>
+                    {link.state === "active" && (
+                      <button className="btn btn-ghost btn-icon btn-sm" title="Revoke" aria-label="Revoke" onClick={() => revoke(link)}><Icons.Lock size={13}/></button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {linkModal && (
+        <LinkModal close={() => setLinkModal(false)}
+                   onCreated={async (link) => { setLinkModal(false); setCopied(false); setCreated(link); await refreshLinks(); }}/>
+      )}
+    </section>
+  );
+}
+
+function LinkModal({ close, onCreated }) {
+  const [label, setLabel] = useState("");
+  const [hours, setHours] = useState(72);
+  const [link, setLink] = useState(null);
+  const { submit, submitting, error } = useSubmit(async () => setLink(await osqueryApi.createLink({ label, hours })),
+                                                  async () => {});
+  useEffect(() => { if (link) onCreated(link); }, [link, onCreated]);
+  return (
+    <Modal title="New download link" icon={Icons.Download} close={close} onSubmit={submit} submitting={submitting}
+           error={error} submitLabel="Create link" submittingLabel="Creating…">
+      <div style={{fontSize: 13, color: "var(--text-2)"}}>
+        Whoever opens the link downloads this client's installers, which hold its enrollment secret. The link expires
+        on its own and can be revoked; every download is recorded.
+      </div>
+      <div>
+        <label className="form-label">For</label>
+        <input className="form-input" value={label} maxLength={120} placeholder="IT provider, name…" onChange={e => setLabel(e.target.value)}/>
+      </div>
+      <div>
+        <label className="form-label">Valid for</label>
+        <select className="form-input" value={hours} onChange={e => setHours(Number(e.target.value))}>
+          {LINK_DURATIONS.map(d => <option key={d.hours} value={d.hours}>{d.label}</option>)}
+        </select>
+      </div>
+    </Modal>
+  );
+}
 
 const TONES = { ok: "var(--ok)", bad: "var(--sev-high)", muted: "var(--text-3)" };
 
