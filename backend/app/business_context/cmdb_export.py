@@ -22,6 +22,7 @@ from app.business_context.index import FindingSubject, normalize_target
 from app.business_context.inference import is_single_host
 from app.business_context.repository import BusinessContextRepository
 from app.business_context.workload import NO_PRIORITY, PRIORITY_KEYS, OpenFinding
+from app.core.spreadsheet import safe_cell
 from app.db import models
 
 COLUMNS = (
@@ -129,7 +130,7 @@ def render(table: list[list[str]], fmt: str) -> bytes:
         buffer = io.StringIO()
         writer = csv.writer(buffer, delimiter=";")
         writer.writerow(COLUMNS)
-        writer.writerows([[_cell(v) for v in row] for row in table])
+        writer.writerows([[safe_cell(v) for v in row] for row in table])
         return buffer.getvalue().encode("utf-8-sig")
     from openpyxl import Workbook
     from openpyxl.styles import Font
@@ -141,7 +142,7 @@ def render(table: list[list[str]], fmt: str) -> bytes:
     for cell in sheet[1]:
         cell.font = Font(bold=True)
     for row in table:
-        sheet.append([_cell(v) for v in row])
+        sheet.append([safe_cell(v) for v in row])
     for column, width in zip("ABCDEFGHIJKLMNO", (28, 16, 18, 15, 18, 18, 20, 11, 12, 10, 22, 22, 34, 13, 15)):
         sheet.column_dimensions[column].width = width
     sheet.freeze_panes = "A2"
@@ -152,8 +153,3 @@ def render(table: list[list[str]], fmt: str) -> bytes:
 
 def file_name(client: str, extension: str, now: datetime) -> str:
     return f"v0cday-cmdb-{slug(client, 40) or 'client'}-{now:%Y%m%d}.{extension}"
-
-
-def _cell(value: str) -> str:
-    """No formula injection when the export is opened in a spreadsheet."""
-    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value

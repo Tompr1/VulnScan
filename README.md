@@ -271,12 +271,15 @@ tenant; the CVE reference data is the only thing they share.
   and CMDB exports are recorded each time; opening a scan, a machine, a device
   or a directory account is recorded once an hour per session (these pages
   refresh themselves). Secrets are never written: the log only says which one
-  was replaced. A new route must be named in `catalog.py` (a test checks it);
-  no screen yet.
+  was replaced. A new route must be named in `catalog.py` (a test checks it).
+  Super admins read it in Root → **Activity** (`GET /activity`): filters by
+  user, client, action, outcome, IP address and date, everything done in one
+  session, and a CSV export (`GET /activity/export`, itself recorded). No
+  route changes or deletes a row.
 - **Sessions**: every sign-in opens a session kept in `user_sessions`. Signing
   out, changing a password or deleting the account ends it at once, and super
-  admins list and end sessions (`GET /access/sessions`,
-  `DELETE /access/sessions/{id}`; no screen yet).
+  admins list and end sessions in Root → Activity → Sessions
+  (`GET /access/sessions`, `DELETE /access/sessions/{id}`).
 - **Deleting a client** (Root → Clients & access → trash): a window lists
   what goes with it; typing the client's name deletes it with all its rows,
   its attack graph, and stops its running scans. Accounts and shared data

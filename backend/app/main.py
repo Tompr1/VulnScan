@@ -31,6 +31,7 @@ from app.api.routes_inventory import router as inventory_router
 from app.api.routes_identities import router as identities_router
 from app.api.routes_leak_sources import router as leak_sources_router
 from app.api.routes_access import router as access_router
+from app.api.routes_activity import router as activity_router
 from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
@@ -1163,6 +1164,7 @@ app.include_router(identities_router)
 app.include_router(leak_sources_router)
 app.include_router(inventory_router)
 app.include_router(access_router)
+app.include_router(activity_router)
 app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)

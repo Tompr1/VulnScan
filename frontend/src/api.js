@@ -193,6 +193,7 @@ export const accessApi = {
   updateUser:        (id, body) => api(`/access/users/${id}`, { method: "PATCH", body }),
   deleteUser:        (id)       => api(`/access/users/${id}`, { method: "DELETE" }),
   sessions:          (params)   => api(`/access/sessions?${new URLSearchParams(params || {})}`),
+  session:           (id)       => api(`/access/sessions/${id}`),
   endSession:        (id)       => api(`/access/sessions/${id}`, { method: "DELETE" }),
   effectiveAccess:   (id)       => api(`/access/users/${id}/access`),
 
@@ -205,6 +206,13 @@ export const accessApi = {
   createGrant:       (body)     => api("/access/grants", { method: "POST", body }),
   updateGrant:       (id, body) => api(`/access/grants/${id}`, { method: "PATCH", body }),
   deleteGrant:       (id)       => api(`/access/grants/${id}`, { method: "DELETE" }),
+};
+
+// The activity log (super admins): filters as built by activityModel.js.
+export const activityApi = {
+  list:    (query) => api(`/activity?${new URLSearchParams(query)}`),
+  choices: ()      => api("/activity/choices"),
+  export:  (query) => downloadFile(`/activity/export?${new URLSearchParams(query)}`, "activity.csv"),
 };
 
 export const clientsApi = {

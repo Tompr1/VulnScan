@@ -323,23 +323,31 @@ def list_sessions(
     if active:
         query = query.filter(models.UserSession.ended_at.is_(None),
                              models.UserSession.expires_at > datetime.now(timezone.utc))
-    return [
-        {
-            "id": s.id,
-            "user_id": s.user_id,
-            "email": s.email,
-            "ip": s.ip,
-            "location": s.location,
-            "user_agent": s.user_agent,
-            "started_at": _iso(s.started_at),
-            "last_seen_at": _iso(s.last_seen_at),
-            "ended_at": _iso(s.ended_at),
-            "end_reason": s.end_reason,
-            "active": is_active(s),
-            "current": s.id == claims.get("sid"),
-        }
-        for s in query.order_by(models.UserSession.last_seen_at.desc()).limit(_MAX_SESSIONS)
-    ]
+    return [_session(s, claims) for s in query.order_by(models.UserSession.last_seen_at.desc()).limit(_MAX_SESSIONS)]
+
+
+@router.get("/sessions/{session_id}")
+def session_detail(session_id: str, claims: dict = Depends(require_auth), db: Session = Depends(get_db)):
+    """One session, ended or not (what was done in it: GET /activity?session_id=…)."""
+    return _session(_get(db, models.UserSession, session_id, "Session"), claims)
+
+
+def _session(s: models.UserSession, claims: dict) -> dict:
+    return {
+        "id": s.id,
+        "user_id": s.user_id,
+        "email": s.email,
+        "ip": s.ip,
+        "location": s.location,
+        "user_agent": s.user_agent,
+        "started_at": _iso(s.started_at),
+        "last_seen_at": _iso(s.last_seen_at),
+        "expires_at": _iso(s.expires_at),
+        "ended_at": _iso(s.ended_at),
+        "end_reason": s.end_reason,
+        "active": is_active(s),
+        "current": s.id == claims.get("sid"),
+    }
 
 
 @router.delete("/sessions/{session_id}")
@@ -622,4 +630,7 @@ def _is(column, value):
 
 
 def _iso(moment: datetime | None) -> str | None:
-    return moment.isoformat() if moment else None
+    if moment is None:
+        return None
+    # SQLite gives back naive datetimes, in UTC: a browser would read them as local time.
+    return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).isoformat()

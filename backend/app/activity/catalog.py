@@ -46,7 +46,7 @@ _S, _C, _N, _D, _A, _P, _B, _V, _E = (
 
 ACTIONS: dict[tuple[str, str], Action] = {
     # Sessions
-    ("POST", "/auth/login"): Action("session.login", "Signed in", _S, "user"),
+    ("POST", "/auth/login"): Action("session.login", "Sign-in", _S, "user"),
     ("POST", "/auth/logout"): Action("session.logout", "Signed out", _S),
     ("DELETE", "/access/sessions/{session_id}"): Action("session.revoked", "Ended a session", _S, "session", ("session_id",)),
     ("PUT", "/settings/users/me/password"): Action("session.password_changed", "Changed own password", _S, "user"),
@@ -121,6 +121,7 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("GET", "/reports/{job_id}/download"): Action("report.downloaded", "Downloaded a scan report", _E, "scan", ("job_id",)),
     ("GET", "/business-context/services/report"): Action("business.service_report_downloaded", "Downloaded the report of a service", _E, "business_service"),
     ("GET", "/business-context/cmdb/export"): Action("cmdb.exported", "Exported the CMDB", _E),
+    ("GET", "/activity/export"): Action("activity.exported", "Exported the activity log", _E),
 
     # Accounts and rights
     ("POST", "/access/users"): Action("user.created", "Created an account", _A, "user"),
@@ -200,6 +201,9 @@ ACTIONS: dict[tuple[str, str], Action] = {
 # What the platform does on its own, on no one's request.
 SCHEDULED_SCAN = Action("scan.schedule_ran", "A schedule launched a scan", _N, "scan")
 BACKGROUND_ACTIONS: tuple[Action, ...] = (SCHEDULED_SCAN,)
+
+# Several routes may stand for one action (an account is created from two places).
+ACTIONS_BY_CODE: dict[str, Action] = {a.code: a for a in (*ACTIONS.values(), *BACKGROUND_ACTIONS, UNKNOWN)}
 
 # The routine calls of the scan probes, every few seconds: no one's action.
 UNRECORDED: frozenset[tuple[str, str]] = frozenset({
