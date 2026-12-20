@@ -307,6 +307,11 @@ def _run_migrations(db: Session) -> None:
         """
         CREATE INDEX IF NOT EXISTS ix_audit_logs_session_id ON audit_logs (session_id);
         """,
+        # Who made a schedule: its scans are launched by no one.
+        """
+        ALTER TABLE scan_schedules
+            ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+        """,
         # Scan probes (table created by create_all above): where each job
         # runs, and which probe claimed it.
         """
@@ -609,6 +614,7 @@ def _schedule_loop():
     from redis import Redis
     from rq import Queue
     from app.core.job_queue import get_job_queue
+    from app.scan_jobs.scheduling import run_due_schedules
 
     logger.info("Scheduler started")
     probe_watch = _build_probe_watch()
@@ -628,50 +634,7 @@ def _schedule_loop():
         try:
             db = SessionLocal()
             now_utc = datetime.now(timezone.utc)
-            due = (
-                db.query(models.ScanSchedule)
-                .filter(
-                    models.ScanSchedule.enabled == True,
-                    models.ScanSchedule.next_run_at <= now_utc,
-                )
-                .all()
-            )
-            for sched in due:
-                try:
-                    job = models.ScanJob(
-                        workspace_id=sched.workspace_id,
-                        target=sched.target,
-                        profile_id=sched.profile_id,
-                        status="queued",
-                        scan_type=sched.scan_type or "internal",
-                    )
-                    db.add(job)
-                    db.commit()
-                    db.refresh(job)
-
-                    get_job_queue().enqueue_scan(job.id)
-
-                    sched.last_run_at = now_utc
-
-                    sched_type = getattr(sched, 'schedule_type', 'interval') or 'interval'
-                    is_repeat = getattr(sched, 'repeat', True)
-
-                    if sched_type == "custom" and not is_repeat:
-                        # One-time custom schedule — disable after running
-                        sched.enabled = False
-                        sched.next_run_at = None
-                    elif sched_type == "custom" and is_repeat:
-                        # Repeating custom — use interval_hours for next run
-                        sched.next_run_at = now_utc + timedelta(hours=sched.interval_hours)
-                    else:
-                        # Standard interval schedule
-                        sched.next_run_at = now_utc + timedelta(hours=sched.interval_hours)
-
-                    db.commit()
-                    logger.info("Scheduled scan #%d for %s (schedule #%d)", job.id, sched.target, sched.id)
-                except Exception as e:
-                    logger.warning("Schedule #%d failed: %s", sched.id, e)
-                    db.rollback()
+            run_due_schedules(db, get_job_queue(), now_utc)
             # ── Scan probes gone offline, or back ───────────────────────
             try:
                 probe_watch.check()

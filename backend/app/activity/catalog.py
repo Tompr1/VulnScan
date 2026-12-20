@@ -181,6 +181,10 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("POST", "/probe/v1/discoveries/{discovery_id}/report"): Action("probe.discovery_reported", "A probe reported a discovery", _B, "discovery", ("discovery_id",)),
 }
 
+# What the platform does on its own, on no one's request.
+SCHEDULED_SCAN = Action("scan.schedule_ran", "A schedule launched a scan", _N, "scan")
+BACKGROUND_ACTIONS: tuple[Action, ...] = (SCHEDULED_SCAN,)
+
 # The routine calls of the scan probes, every few seconds: no one's action.
 UNRECORDED: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/probe/v1/heartbeat"),

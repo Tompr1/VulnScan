@@ -7,7 +7,7 @@ import re
 import pytest
 from fastapi.routing import APIRoute
 
-from app.activity.catalog import ACTIONS, UNKNOWN, UNRECORDED, action_of
+from app.activity.catalog import ACTIONS, BACKGROUND_ACTIONS, UNKNOWN, UNRECORDED, action_of
 from app.main import app
 
 ROUTES = {(method, route.path): route for route in app.routes if isinstance(route, APIRoute) for method in route.methods}
@@ -30,7 +30,7 @@ def test_une_action_n_est_pas_a_la_fois_nommee_et_ignoree():
 
 def test_un_code_designe_une_seule_action():
     par_code = {}
-    for action in ACTIONS.values():
+    for action in (*ACTIONS.values(), *BACKGROUND_ACTIONS, UNKNOWN):
         par_code.setdefault(action.code, set()).add((action.label, action.category, action.subject))
 
     assert all(len(sens) == 1 for sens in par_code.values())

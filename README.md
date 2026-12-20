@@ -265,6 +265,8 @@ tenant; the CVE reference data is the only thing they share.
 - **Activity log** (`backend/app/activity`): every request that changes
   something is recorded with the account, the client the session had open, the
   action's name, the object, the outcome, the IP address and the browser.
+  Scans are named by target, number, type and profile; those a schedule
+  launches are recorded under `system`, with the schedule and who made it.
   Secrets are never written. A new route must be named in `catalog.py` (a test
   checks it); no screen yet.
 - **Sessions**: every sign-in opens a session kept in `user_sessions`. Signing

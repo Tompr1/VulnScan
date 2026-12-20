@@ -6,18 +6,26 @@ tell, per client, who changed what, and spot refused attempts.
 The middleware fills the row from the request alone. A route adds what only
 it knows (the target of a scan, the name of a deleted client) with
 ``describe``, and the routes that open a session say whose with ``signed_in``.
+What the platform does on its own is recorded with ``record_background``.
 """
 from __future__ import annotations
 
 import json
+import logging
+import re
 from typing import Any, Mapping
 
 from fastapi import HTTPException, Request
+from sqlalchemy.orm import Session
 
 from app.activity.catalog import Action
 from app.api.validation import redact
 from app.core.auth import verify_jwt
+from app.db import models
 
+logger = logging.getLogger("v0cday.activity")
+
+SYSTEM = "system"  # the actor when no one asked
 SUCCESS, DENIED, FAILED = "success", "denied", "failed"
 _DENIED_STATUSES = frozenset({401, 403, 429})
 _MAX_TEXT = 255
@@ -52,6 +60,29 @@ def signed_in(request: Request, claims: Mapping[str, Any]) -> None:
     _notes(request)["claims"] = dict(claims)
 
 
+def acting_probe(request: Request, name: str, workspace_id: int) -> None:
+    """The scan probe behind this request: it has no session."""
+    _notes(request)["claims"] = {"sub": f"probe {name}", "ws": workspace_id}
+
+
+def record_background(
+    db: Session, action: Action, workspace_id: int, *, resource: str, resource_id: Any, **details: Any
+) -> None:
+    """Record something the platform did on its own, in its own commit. Never
+    raises: what was done stands, logged or not."""
+    try:
+        client = db.get(models.Workspace, workspace_id)
+        db.add(models.AuditLog(
+            workspace_id=workspace_id, workspace_name=client.name if client else "", actor_email=SYSTEM,
+            event=action.code, action=SYSTEM, outcome=SUCCESS, resource_type=action.subject,
+            resource_id=_text(resource_id), resource=_text(_public(resource)), details_json=_details(details),
+        ))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Activity not recorded for %s: %s", action.code, exc)
+
+
 def _notes(request: Request) -> dict[str, Any]:
     if not hasattr(request.state, "activity"):
         request.state.activity = {}
@@ -74,8 +105,8 @@ def activity_entry(action: Action, request: Request, status_code: int, ip: str) 
         "status_code": status_code,
         "resource_type": action.subject,
         "resource_id": _text(notes.get("resource_id", _subject_id(action, request.path_params))),
-        "resource": _text(notes.get("resource", "")),
-        "details_json": json.dumps(redact(notes.get("details", {})), ensure_ascii=False, default=str),
+        "resource": _text(_public(notes.get("resource", ""))),
+        "details_json": _details(notes.get("details", {})),
         "ip": ip[:64],
         "user_agent": request.headers.get("User-Agent", "")[:_MAX_USER_AGENT],
     }
@@ -97,6 +128,19 @@ def _claims(authorization: str) -> dict[str, Any]:
 
 def _int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _details(details: Mapping[str, Any]) -> str:
+    return json.dumps(redact(dict(details)), ensure_ascii=False, default=str)
+
+
+def _public(resource: str) -> str:
+    """A URL may carry a login ("https://user:pass@…") or a key in its query:
+    neither belongs in the log."""
+    if "://" not in resource:
+        return resource
+    resource = re.sub(r"://[^/?#]*@", "://", resource, count=1)
+    return re.sub(r"[?#].*", "?…", resource, count=1, flags=re.DOTALL)
 
 
 def _text(value: Any) -> str:

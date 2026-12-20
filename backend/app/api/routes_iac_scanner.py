@@ -10,9 +10,11 @@ import base64
 import json
 import logging
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import describe
+from app.activity.scans import describe_scan
 from app.api.deps import get_db, require_role
 from app.core.job_queue import QueueUnavailableError, get_job_queue
 from app.db import models
@@ -44,6 +46,7 @@ async def _read_upload(upload: UploadFile) -> bytes:
 
 @router.post("/parse")
 async def parse_iac_upload(
+    request: Request,
     upload: UploadFile = File(...),
     user=Depends(require_role("admin", "analyst")),
 ):
@@ -53,6 +56,7 @@ async def parse_iac_upload(
     """
     from app.scanner.plugins.iac_scanner.parser import parse_upload
 
+    describe(request, resource=upload.filename or "upload")
     data = await _read_upload(upload)
     files = parse_upload(upload.filename or "upload", data)
 
@@ -78,6 +82,7 @@ async def parse_iac_upload(
 
 @router.post("/jobs")
 async def create_iac_scan_job(
+    request: Request,
     upload: UploadFile = File(...),
     config_json: str = Form("{}"),
     user=Depends(require_role("admin", "analyst")),
@@ -104,6 +109,7 @@ async def create_iac_scan_job(
             f"Invalid kinds: {invalid}. Valid: {', '.join(sorted(_VALID_KINDS))}",
         )
 
+    describe(request, resource=upload.filename or "upload", scan_type="iac")
     raw = await _read_upload(upload)
     archive_b64 = base64.b64encode(raw).decode("ascii")
 
@@ -128,10 +134,12 @@ async def create_iac_scan_job(
             "size_bytes": len(raw),
             "kinds": sorted(requested_kinds) or "all",
         }),
+        created_by_user_id=user.get("uid"),
     )
     db.add(job)
     db.commit()
     db.refresh(job)
+    describe_scan(request, db, job)
 
     try:
         get_job_queue().enqueue_scan(job.id)

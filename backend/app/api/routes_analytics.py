@@ -8,10 +8,12 @@ import socket
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.activity.record import describe
+from app.activity.scans import describe_scan
 from app.api.deps import get_db, require_role
 from app.db import models
 from app.core.config import settings
@@ -36,6 +38,7 @@ SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
 
 @router.post("/discover")
 def discover_assets(
+    request: Request,
     body: dict,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -54,6 +57,8 @@ def discover_assets(
     if not network_range and not domain:
         raise HTTPException(400, "Provide either 'network_range' (CIDR) or 'domain'")
 
+    describe(request, resource=str(network_range or domain))
+
     # --- CIDR discovery: a job for the client's probe, followed by GET /discover/jobs/{id} ---
     if network_range:
         allowlist = client_policy(db, user["ws"], settings.ALLOWLIST)
@@ -67,6 +72,7 @@ def discover_assets(
             raise HTTPException(400, str(exc))
         except ValueError as exc:
             raise HTTPException(400, f"Invalid CIDR: {exc}")
+        describe(request, resource_id=job.id)
         return serialize(job, {})
 
     # --- Domain discovery ---
@@ -139,11 +145,13 @@ def get_discovery(
 
 @router.post("/discover/jobs/{discovery_id}/cancel")
 def cancel_discovery(
+    request: Request,
     discovery_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
     job = _discovery_of_client(db, user["ws"], discovery_id)
+    describe(request, resource=job.network_range)
     request_cancel(db, job)
     return serialize(job, known_targets(db, user["ws"]))
 
@@ -472,6 +480,7 @@ def comparative_report(
 
 @router.post("/reverify")
 def reverify_scan(
+    request: Request,
     body: dict,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -493,9 +502,11 @@ def reverify_scan(
     )
     if not original:
         raise HTTPException(404, f"Scan job {job_id} not found")
+    describe(request, resource=original.target, original_scan=original.id)
     try:
         network_scope.check_scan(db, ws, original.scan_type or "internal", original.target, datetime.now(timezone.utc))
     except network_scope.NetworkScanRefused as exc:
+        describe(request, reason=exc.message)
         raise HTTPException(409, exc.message) from None
 
     # Gather fingerprints from original job findings
@@ -527,6 +538,7 @@ def reverify_scan(
     db.add(new_job)
     db.commit()
     db.refresh(new_job)
+    describe_scan(request, db, new_job, findings=len(fingerprints))
 
     try:
         get_job_queue().enqueue_scan(new_job.id)
