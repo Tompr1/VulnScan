@@ -131,7 +131,8 @@ def test_un_lecteur_lit_le_referentiel_depuis_son_client(client, chemin):
 
 @pytest.mark.parametrize("chemin", LECTURES_COMMUNES)
 def test_sans_client_ouvert_un_compte_ordinaire_ne_lit_rien(client, chemin):
-    jeton = sign_jwt({"uid": LECTEUR, "sub": "lecteur@acme.example"})  # ni client ni Root
+    sid = verify_jwt(connexion(client, "lecteur@acme.example"))["sid"]
+    jeton = sign_jwt({"uid": LECTEUR, "sub": "lecteur@acme.example", "sid": sid})  # ni client ni Root
 
     reponse = client.get(chemin, headers=avec(jeton))
 

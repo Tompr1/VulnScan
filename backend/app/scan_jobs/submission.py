@@ -95,7 +95,7 @@ class ScanJobSubmission:
             created_by_user_id=created_by_user_id,
         ))
 
-    def rescan(self, workspace_id: int, job_id: int) -> models.ScanJob:
+    def rescan(self, workspace_id: int, job_id: int, created_by_user_id: int | None) -> models.ScanJob:
         """Queue a new job with the target, profile and type of an existing one."""
         original = self._db.query(models.ScanJob).filter(
             models.ScanJob.workspace_id == workspace_id, models.ScanJob.id == job_id
@@ -110,6 +110,7 @@ class ScanJobSubmission:
             profile_id=original.profile_id,
             status="queued",
             scan_type=scan_type,
+            created_by_user_id=created_by_user_id,
         ))
 
     def _save_and_enqueue(self, job: models.ScanJob) -> models.ScanJob:

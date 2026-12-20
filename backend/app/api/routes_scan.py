@@ -2,9 +2,11 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import describe, public_url
+from app.activity.scans import describe_scan
 from app.api.deps import get_db, require_role
 from app.api.schemas.scan import (
     CreateJobRequest,
@@ -69,6 +71,7 @@ def list_plugins(user=Depends(require_role("admin", "analyst", "viewer"))):
 
 @router.post("/profiles", response_model=dict)
 def create_profile(
+    request: Request,
     body: CreateProfileRequest,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -82,6 +85,7 @@ def create_profile(
     db.add(row)
     db.commit()
     db.refresh(row)
+    describe(request, resource=row.name, resource_id=row.id)
     return {
         "id": row.id,
         "name": row.name,
@@ -114,6 +118,7 @@ def list_profiles(
 
 @router.delete("/profiles/{profile_id}")
 def delete_profile(
+    request: Request,
     profile_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -128,6 +133,7 @@ def delete_profile(
     )
     if not prof:
         raise HTTPException(404, "profile not found")
+    describe(request, resource=prof.name)
 
     job_count = (
         db.query(models.ScanJob)
@@ -156,6 +162,7 @@ def delete_profile(
 
 @router.put("/profiles/{profile_id}", response_model=dict)
 def update_profile(
+    request: Request,
     profile_id: int,
     body: UpdateProfileRequest,
     user=Depends(require_role("admin", "analyst")),
@@ -171,8 +178,11 @@ def update_profile(
     )
     if not prof:
         raise HTTPException(404, "profile not found")
+    describe(request, resource=prof.name)
 
     if body.name is not None:
+        if body.name != prof.name:
+            describe(request, renamed_to=body.name)
         prof.name = body.name
     if "plugin_selection_json" in body.model_fields_set:
         prof.plugin_selection_json = body.plugin_selection_text()
@@ -199,7 +209,11 @@ def update_profile(
 
 # ─── Jobs ──────────────────────────────────────────────────────────────────────
 
-def _refused(exc: network_scope.NetworkScanRefused) -> HTTPException:
+_QUEUE_DOWN = "task queue unavailable"
+
+
+def _refused(request: Request, exc: network_scope.NetworkScanRefused) -> HTTPException:
+    describe(request, reason=exc.message)
     return HTTPException(409, exc.message)
 
 
@@ -215,11 +229,13 @@ def network_availability(
 
 @router.post("/jobs")
 def create_job(
+    request: Request,
     body: CreateJobRequest,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
     queue: ScanJobQueue = Depends(get_job_queue),
 ):
+    describe(request, resource=body.target, scan_type=body.scan_type)  # also when it is refused
     try:
         job = ScanJobSubmission(db, queue).submit(
             workspace_id=user["ws"],
@@ -235,9 +251,11 @@ def create_job(
     except AssetNotFoundError:
         raise HTTPException(400, "asset_id does not match a folder in this workspace")
     except network_scope.NetworkScanRefused as exc:
-        raise _refused(exc) from None
+        raise _refused(request, exc) from None
     except QueueUnavailableError as exc:
+        describe(request, reason=_QUEUE_DOWN)
         raise HTTPException(503, f"Could not enqueue job: {exc}")
+    describe_scan(request, db, job)
 
     return {
         "id": job.id,
@@ -315,8 +333,33 @@ def _extract_error_info(meta_json: str | None) -> dict | None:
     return None
 
 
+_LATEST_FINDINGS = 5
+
+
+@router.get("/latest-findings")
+def latest_findings(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
+    """The riskiest findings of the last completed scan, for the dashboard
+    (which must not read, hence log, the whole scan as if it were opened)."""
+    job = (
+        db.query(models.ScanJob)
+        .filter(models.ScanJob.workspace_id == user["ws"], models.ScanJob.status == "done")
+        .order_by(models.ScanJob.id.desc())
+        .first()
+    )
+    if job is None:
+        return {"target": None, "findings": []}
+    findings = (
+        db.query(models.Finding)
+        .filter(models.Finding.workspace_id == user["ws"], models.Finding.job_id == job.id)
+        .order_by(models.Finding.risk_score.desc().nullslast(), models.Finding.id)
+        .limit(_LATEST_FINDINGS)
+    )
+    return {"target": job.target, "findings": [serialize_finding(f) for f in findings]}
+
+
 @router.get("/jobs/{job_id}")
 def job_detail(
+    request: Request,
     job_id: int,
     user=Depends(require_role("admin", "analyst", "viewer")),
     db: Session = Depends(get_db),
@@ -331,6 +374,7 @@ def job_detail(
     )
     if not job:
         raise HTTPException(404, "job not found")
+    describe_scan(request, db, job)
 
     findings = (
         db.query(models.Finding)
@@ -401,6 +445,7 @@ def serialize_finding(f: models.Finding) -> dict:
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(
+    request: Request,
     job_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -417,6 +462,7 @@ def cancel_job(
     )
     if not job:
         raise HTTPException(404, "job not found")
+    describe_scan(request, db, job)
     if job.status not in ("queued", "running"):
         raise HTTPException(400, f"Job is already {job.status}")
 
@@ -426,7 +472,7 @@ def cancel_job(
     # If still queued, cancel immediately
     if job.status == "queued":
         job.status = "cancelled"
-        job.meta_json = json.dumps({"cancelled": True, "cancelled_by": user.get("email", "unknown")})
+        job.meta_json = json.dumps({"cancelled": True, "cancelled_by": user.get("sub", "unknown")})
         db.commit()
         logger.info("Cancelled queued job #%d", job_id)
         return {"id": job_id, "status": "cancelled", "message": "Job cancelled (was queued)"}
@@ -438,6 +484,7 @@ def cancel_job(
 
 @router.delete("/jobs/{job_id}")
 def delete_job(
+    request: Request,
     job_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -452,6 +499,7 @@ def delete_job(
     )
     if not job:
         raise HTTPException(404, "job not found")
+    describe_scan(request, db, job)
 
     ws_id = user["ws"]
 
@@ -502,11 +550,21 @@ def delete_job(
 
 @router.post("/suppress")
 def suppress(
+    request: Request,
     body: SuppressFindingRequest,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
     fp, reason = body.fingerprint, body.reason
+    finding = (
+        db.query(models.Finding)
+        .filter(models.Finding.workspace_id == user["ws"], models.Finding.fingerprint == fp)
+        .order_by(models.Finding.id.desc())
+        .first()
+    )
+    describe(request, resource=finding.title if finding else fp, justification=reason)
+    if finding is not None:
+        describe(request, resource_id=finding.id, target=public_url(finding.target), severity=finding.severity)
 
     existing = (
         db.query(models.SuppressedFinding)
@@ -530,6 +588,7 @@ def suppress(
 
 @router.post("/jobs/{job_id}/rescan")
 def rescan_job(
+    request: Request,
     job_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -537,13 +596,15 @@ def rescan_job(
 ):
     """Create a new scan job with the same target/profile/type as an existing job."""
     try:
-        new_job = ScanJobSubmission(db, queue).rescan(user["ws"], job_id)
+        new_job = ScanJobSubmission(db, queue).rescan(user["ws"], job_id, user.get("uid"))
     except JobNotFoundError:
         raise HTTPException(404, "job not found")
     except network_scope.NetworkScanRefused as exc:
-        raise _refused(exc) from None
+        raise _refused(request, exc) from None
     except QueueUnavailableError as exc:
+        describe(request, reason=_QUEUE_DOWN)
         raise HTTPException(503, f"Could not enqueue rescan: {exc}")
+    describe_scan(request, db, new_job, original_scan=job_id)
     return {
         "id": new_job.id,
         "original_job_id": job_id,
@@ -611,6 +672,8 @@ def list_schedules(
         .order_by(models.ScanSchedule.id.desc())
         .all()
     )
+    creators = {r.created_by_user_id for r in rows if r.created_by_user_id}
+    emails = dict(db.query(models.User.id, models.User.email).filter(models.User.id.in_(creators)).all()) if creators else {}
     return [
         {
             "id": r.id,
@@ -625,6 +688,7 @@ def list_schedules(
             "enabled": r.enabled,
             "last_run_at": r.last_run_at.isoformat() if r.last_run_at else None,
             "next_run_at": r.next_run_at.isoformat() if r.next_run_at else None,
+            "created_by": emails.get(r.created_by_user_id, "").split("@")[0] or None,
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in rows
@@ -633,12 +697,14 @@ def list_schedules(
 
 @router.post("/schedules")
 def create_schedule(
+    request: Request,
     body: CreateScheduleRequest,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
+    describe(request, resource=body.display_name, target=body.target, scan_type=body.scan_type)
     profile = (
-        db.query(models.Profile.id)
+        db.query(models.Profile.name)
         .filter(models.Profile.workspace_id == user["ws"], models.Profile.id == body.profile_id)
         .first()
     )
@@ -647,7 +713,7 @@ def create_schedule(
     try:
         network_scope.check_scan(db, user["ws"], body.scan_type, body.target, datetime.now(timezone.utc))
     except network_scope.NetworkScanRefused as exc:
-        raise _refused(exc) from None
+        raise _refused(request, exc) from None
 
     if body.schedule_type == "custom":
         next_run = body.custom_datetime
@@ -666,16 +732,20 @@ def create_schedule(
         repeat=body.repeat,
         enabled=body.enabled,
         next_run_at=next_run,
+        created_by_user_id=user.get("uid"),
     )
     db.add(sched)
     db.commit()
     db.refresh(sched)
+    describe(request, resource_id=sched.id, profile=profile.name, repeat=sched.repeat,
+             **({"every_hours": sched.interval_hours} if sched.repeat else {"runs_at": next_run}))
     logger.info("Schedule #%d created: %s %s", sched.id, body.target, body.schedule_type)
     return {"id": sched.id, "name": sched.name, "next_run_at": sched.next_run_at.isoformat() if sched.next_run_at else None}
 
 
 @router.put("/schedules/{sched_id}/toggle")
 def toggle_schedule(
+    request: Request,
     sched_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -689,11 +759,13 @@ def toggle_schedule(
         raise HTTPException(404, "schedule not found")
     sched.enabled = not sched.enabled
     db.commit()
+    describe(request, resource=sched.name, target=sched.target, enabled=sched.enabled)
     return {"id": sched.id, "enabled": sched.enabled}
 
 
 @router.delete("/schedules/{sched_id}")
 def delete_schedule(
+    request: Request,
     sched_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -705,6 +777,7 @@ def delete_schedule(
     )
     if not sched:
         raise HTTPException(404, "schedule not found")
+    describe(request, resource=sched.name, target=sched.target)
     db.delete(sched)
     db.commit()
     return {"ok": True}

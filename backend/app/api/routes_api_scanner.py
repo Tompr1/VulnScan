@@ -9,9 +9,11 @@ import socket
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import describe
+from app.activity.scans import describe_scan
 from app.api.deps import get_db, require_role
 from app.core.job_queue import QueueUnavailableError, get_job_queue
 from app.db import models
@@ -97,6 +99,7 @@ async def _read_spec_file(spec_file: UploadFile) -> str:
 
 @router.post("/parse")
 async def parse_spec(
+    request: Request,
     spec_file: UploadFile = File(None),
     spec_url: str = Form(""),
     user=Depends(require_role("admin", "analyst")),
@@ -107,6 +110,7 @@ async def parse_spec(
     """
     from app.scanner.plugins.api_scanner.spec_parser import parse, endpoints_summary
 
+    describe(request, resource=(spec_file.filename if spec_file else spec_url) or "")
     raw = ""
     if spec_file:
         raw = await _read_spec_file(spec_file)
@@ -141,6 +145,7 @@ async def parse_spec(
 
 @router.post("/jobs")
 async def create_api_scan_job(
+    request: Request,
     spec_file: UploadFile = File(None),
     config_json: str = Form(...),
     user=Depends(require_role("admin", "analyst")),
@@ -167,6 +172,7 @@ async def create_api_scan_job(
     base_url = config.get("base_url", "")
     if not base_url:
         raise HTTPException(400, "base_url is required in config")
+    describe(request, resource=str(base_url), scan_type="api")
 
     # Parse spec if provided (with size cap + SSRF guard)
     spec_raw = None
@@ -202,10 +208,12 @@ async def create_api_scan_job(
             "spec_provided": bool(spec_raw),
             "manual_endpoints": len(config.get("manual_endpoints", [])),
         }),
+        created_by_user_id=user.get("uid"),
     )
     db.add(job)
     db.commit()
     db.refresh(job)
+    describe_scan(request, db, job, checks=sorted(requested_checks))
 
     # Enqueue
     try:

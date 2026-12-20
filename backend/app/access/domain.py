@@ -60,9 +60,10 @@ class UserAccess:
     def role_on(self, client_id: int) -> Role | None:
         return self.roles.get(client_id)
 
-    def default_client(self) -> int | None:
-        """The client opened when none is chosen: the oldest one reachable."""
-        return min(self.roles, default=None)
+    def only_client(self) -> int | None:
+        """The client to open at sign-in, when there is nothing to choose: a
+        global admin chooses between the clients and Root."""
+        return next(iter(self.roles)) if len(self.roles) == 1 and not self.is_global_admin else None
 
     def is_confined_to(self, client_id: int) -> bool:
         """True when this user reaches this client and nothing else, so an

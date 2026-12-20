@@ -21,7 +21,7 @@ def sur_groupe(groupe_id, role=Role.VIEWER):
 def test_un_utilisateur_sans_droit_n_ouvre_aucun_client():
     acces = resolver().resolve(7, [])
 
-    assert acces.roles == {} and acces.default_client() is None
+    assert acces.roles == {} and acces.only_client() is None
 
 
 def test_un_droit_direct_ouvre_ce_client_seulement_avec_son_role():
@@ -72,10 +72,11 @@ def test_un_droit_vise_exactement_un_client_ou_un_groupe(cibles):
         Grant(Role.VIEWER, **cibles)
 
 
-def test_le_client_ouvert_par_defaut_est_le_plus_ancien_accessible():
-    acces = resolver().resolve(7, [sur_client(3), sur_client(2)])
-
-    assert acces.default_client() == 2 and acces.client_ids == [2, 3]
+def test_seul_un_compte_sans_choix_a_faire_a_un_client_a_ouvrir_d_office():
+    assert resolver().resolve(7, [sur_client(3)]).only_client() == 3
+    assert resolver().resolve(7, [sur_client(3), sur_client(2)]).only_client() is None
+    # Un admin global choisit entre le client et Root.
+    assert AccessResolver([1], {}).resolve(1, [], is_global_admin=True).only_client() is None
 
 
 @pytest.mark.parametrize(

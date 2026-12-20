@@ -344,7 +344,7 @@ function SchedulesModal({ close }) {
   return (
     <>
       <div className="drawer-backdrop" onClick={close}/>
-      <div className="modal" style={{maxWidth: 700, maxHeight: "85vh"}}>
+      <div className="modal" style={{maxWidth: 820, maxHeight: "85vh"}}>
         <div className="drawer-head">
           <Icons.Clock size={16} color="var(--brand)"/>
           <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>Scan schedules</span>
@@ -370,6 +370,7 @@ function SchedulesModal({ close }) {
                   <th>Target</th>
                   <th style={{width: 130}}>Frequency</th>
                   <th style={{width: 140}}>Next run</th>
+                  <th style={{width: 110}}>Created by</th>
                   <th style={{width: 80}}>Status</th>
                   <th style={{width: 90}}/>
                 </tr>
@@ -385,8 +386,9 @@ function SchedulesModal({ close }) {
                     <tr key={s.id}>
                       <td><span style={{color: "var(--text-0)", fontWeight: 500}}>{s.name}</span></td>
                       <td><span className="mono" style={{fontSize: 12.5}}>{s.target}</span></td>
-                      <td><span className="tag">{freq}</span></td>
+                      <td><span className="tag" style={{whiteSpace: "nowrap"}}>{freq}</span></td>
                       <td className="muted" style={{fontSize: 12}}>{s.next_run_at ? new Date(s.next_run_at).toLocaleString("en-US", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "—"}</td>
+                      <td className="muted" style={{fontSize: 12}}>{s.created_by || "—"}</td>
                       <td>
                         {canEdit() ? (
                           <button onClick={() => onToggle(s.id)} className="btn btn-sm" style={{background: s.enabled ? "var(--brand-soft)" : "var(--surface-1)", color: s.enabled ? "var(--brand-text)" : "var(--text-3)", borderColor: s.enabled ? "var(--brand-line)" : "var(--line)"}}>

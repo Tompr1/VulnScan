@@ -11,9 +11,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import describe
 from app.api.deps import get_db, require_global_admin
 from app.api.schemas.inventory import LeakSourceKeysRequest
 from app.core.crypto import decrypt_str, encrypt_str
@@ -33,8 +34,11 @@ def get_leak_sources(_=Depends(require_global_admin), db: Session = Depends(get_
 
 
 @router.put("")
-def put_leak_sources(body: LeakSourceKeysRequest, _=Depends(require_global_admin), db: Session = Depends(get_db)):
-    save_keys(db, body.changes(), encrypt_str)
+def put_leak_sources(request: Request, body: LeakSourceKeysRequest, _=Depends(require_global_admin), db: Session = Depends(get_db)):
+    changes = body.changes()
+    # Which keys, never their value.
+    describe(request, replaced=sorted(k for k, v in changes.items() if v), removed=sorted(k for k, v in changes.items() if not v))
+    save_keys(db, changes, encrypt_str)
     return _configured(db)
 
 

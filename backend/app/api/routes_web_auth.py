@@ -11,10 +11,11 @@ import socket
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.activity.record import describe
 from app.api.deps import get_db, require_role
 
 logger = logging.getLogger("v0cday.api.web_auth")
@@ -55,6 +56,7 @@ def _ssrf_guard(url: str) -> None:
 
 @router.post("/inspect")
 async def inspect_login(
+    request: Request,
     body: InspectRequest,
     user=Depends(require_role("admin", "analyst")),
 ):
@@ -68,6 +70,7 @@ async def inspect_login(
     from app.scanner.login_inspector import inspect_login_page
 
     url = body.login_url.strip()
+    describe(request, resource=url)
     _ssrf_guard(url)
 
     logger.info("Inspect login: actor=%s url=%s", user.get("sub", "?"), url[:120])
@@ -85,6 +88,7 @@ class TestLoginRequest(BaseModel):
 
 @router.post("/test-login")
 async def test_login(
+    request: Request,
     body: TestLoginRequest,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -102,6 +106,7 @@ async def test_login(
     from app.db import models
 
     base_url = body.base_url.strip()
+    describe(request, resource=base_url)
     _ssrf_guard(base_url)
 
     config = dict(body.web_auth or {})

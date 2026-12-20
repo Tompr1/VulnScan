@@ -2,10 +2,11 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe
 from app.api.deps import get_db, require_role
 from app.db import models
 
@@ -44,8 +45,17 @@ def list_integrations(user=Depends(require_role("admin")), db: Session = Depends
     return res
 
 
+def _config_of(integration: models.Integration) -> dict:
+    try:
+        config = json.loads(integration.config_json)
+    except ValueError:
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
 @router.post("/{provider}")
 def save_integration(
+    request: Request,
     provider: str,
     body: IntegrationSaveRequest,
     user=Depends(require_role("admin")),
@@ -61,6 +71,12 @@ def save_integration(
         .first()
     )
 
+    # A webhook's address is a secret in itself: only the names of the fields.
+    stored = _config_of(integration) if integration else {}
+    describe(
+        request, resource=provider, fields_changed=sorted(changed(stored, body.config)),
+        changes=changed({"enabled": integration.enabled if integration else None}, {"enabled": body.enabled}),
+    )
     if not integration:
         integration = models.Integration(
             workspace_id=ws_id,
@@ -80,6 +96,7 @@ def save_integration(
 
 @router.post("/{provider}/test")
 def test_integration(
+    request: Request,
     provider: str,
     body: Optional[IntegrationSaveRequest] = Body(None),
     user=Depends(require_role("admin")),
@@ -97,6 +114,7 @@ def test_integration(
     if provider not in VALID_PROVIDERS:
         raise HTTPException(status_code=400, detail="Invalid provider")
 
+    describe(request, resource=provider)
     config: dict | None = None
     source = ""
     if body is not None and isinstance(body.config, dict) and body.config:
@@ -144,6 +162,7 @@ def test_integration(
 
 @router.delete("/{provider}")
 def delete_integration(
+    request: Request,
     provider: str,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -163,6 +182,7 @@ def delete_integration(
     if not existing:
         raise HTTPException(status_code=404, detail=f"No {provider} integration found")
 
+    describe(request, resource=provider, enabled=existing.enabled)
     db.delete(existing)
     db.commit()
     logger.info("Integration deleted: provider=%s actor=%s", provider, user.get("sub", "?"))

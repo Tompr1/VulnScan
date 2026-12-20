@@ -6,8 +6,11 @@ import time
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.sessions import SESSION_TTL, UserSessions
+from app.db.session import get_db
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -21,7 +24,7 @@ def _b64u_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + pad)
 
 
-def sign_jwt(payload: dict, ttl_seconds: int = 3600 * 12) -> str:
+def sign_jwt(payload: dict, ttl_seconds: int = int(SESSION_TTL.total_seconds())) -> str:
     now = int(time.time())
     payload = dict(payload)
     payload["iat"] = now
@@ -70,8 +73,13 @@ def get_bearer_token(req: Request) -> str:
 
 def require_auth(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    db: Session = Depends(get_db),
 ) -> dict:
-    """FastAPI dependency — validates Bearer JWT and returns the claims dict."""
+    """FastAPI dependency — validates the Bearer JWT, checks that its session
+    was not ended since, and returns the claims dict."""
     if credentials is None:
         raise HTTPException(401, "missing bearer token")
-    return verify_jwt(credentials.credentials)
+    claims = verify_jwt(credentials.credentials)
+    if not UserSessions(db).is_open(claims):
+        raise HTTPException(401, "Session ended: log in again")
+    return claims

@@ -35,6 +35,7 @@ const ROOT_NAV = (counts) => [
   { section: "Platform", items: [
     { id: "overview", label: "Overview", icon: Icons.Dashboard, count: counts.clients },
     { id: "access", label: "Clients & access", icon: Icons.Users },
+    { id: "activity", label: "Activity", icon: Icons.Activity },
     { id: "probes", label: "Scan probes", icon: Icons.Chip },
   ]},
   { section: "Shared databases", items: [

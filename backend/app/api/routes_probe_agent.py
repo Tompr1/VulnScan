@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
+from app.activity.record import acting_probe, describe
 from app.core.config import settings
 from app.core.job_queue import QueueUnavailableError, get_job_queue
 from app.core.net import client_ip, is_https
@@ -75,6 +76,7 @@ def require_probe(request: Request, gateway: ProbeGateway = Depends(get_probe_ga
     )
     if probe is None:
         raise HTTPException(401, "Unknown or revoked probe", headers={"WWW-Authenticate": "Probe"})
+    acting_probe(request, probe.name, probe.workspace_id)
     return probe
 
 
@@ -110,6 +112,8 @@ def enroll(body: EnrollBody, request: Request, gateway: ProbeGateway = Depends(g
         probe, secret = gateway.enroll(body.token, body.hostname, body.version, client_ip(request))
     except EnrollmentError:
         raise HTTPException(401, "Unknown, used or expired enrollment token") from None
+    acting_probe(request, probe.name, probe.workspace_id)
+    describe(request, resource=probe.name, resource_id=probe.id)
     return Response(
         content=_json({"probe_id": probe.id, "workspace_id": probe.workspace_id, "name": probe.name,
                        "credential": secrets.credential(probe.id, secret)}),

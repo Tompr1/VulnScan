@@ -67,8 +67,11 @@ export async function api(path, opts = {}) {
 
   // Without a token (sign-in), a 401 is a refused password, reported below.
   if (res.status === 401 && token) {
-    clearToken();
-    window.dispatchEvent(new CustomEvent(SESSION_ENDED_EVENT));
+    // A late answer to the previous session must not end the one opened since.
+    if (getToken() === token) {
+      clearToken();
+      window.dispatchEvent(new CustomEvent(SESSION_ENDED_EVENT));
+    }
     throw new Error("Session expired — please sign in again");
   }
 
@@ -146,9 +149,8 @@ export async function selectRoot() {
 
 /** Reload the open context's session (client list, role) after an access change. */
 export async function refreshSession() {
-  const clientId = getUser()?.workspace_id;
   try {
-    if (clientId == null) await selectRoot(); else await selectClient(clientId);
+    saveSession(getUser()?.email, await api("/auth/session"));
   } catch {
     // The open client was deleted or is out of reach: choose another one.
     window.dispatchEvent(new CustomEvent(CLIENT_LOST_EVENT, { detail: "No access to this client" }));
@@ -190,6 +192,9 @@ export const accessApi = {
   createUser:        (body)     => api("/access/users", { method: "POST", body }),
   updateUser:        (id, body) => api(`/access/users/${id}`, { method: "PATCH", body }),
   deleteUser:        (id)       => api(`/access/users/${id}`, { method: "DELETE" }),
+  sessions:          (params)   => api(`/access/sessions?${new URLSearchParams(params || {})}`),
+  session:           (id)       => api(`/access/sessions/${id}`),
+  endSession:        (id)       => api(`/access/sessions/${id}`, { method: "DELETE" }),
   effectiveAccess:   (id)       => api(`/access/users/${id}/access`),
 
   userGroups:        ()         => api("/access/user-groups"),
@@ -203,6 +208,18 @@ export const accessApi = {
   deleteGrant:       (id)       => api(`/access/grants/${id}`, { method: "DELETE" }),
 };
 
+// The activity log (super admins): filters as built by activityModel.js.
+export const activityApi = {
+  list:    (query) => api(`/activity?${new URLSearchParams(query)}`),
+  choices: ()      => api("/activity/choices"),
+  export:  (query) => downloadFile(`/activity/export?${new URLSearchParams(query)}`, "activity.csv"),
+  // Where the alerts are sent. Secrets are write-only.
+  channels:      ()               => api("/activity/alert-channels"),
+  saveChannel:   (provider, body) => api(`/activity/alert-channels/${provider}`, { method: "PUT", body }),
+  removeChannel: (provider)       => api(`/activity/alert-channels/${provider}`, { method: "DELETE" }),
+  testChannel:   (provider)       => api(`/activity/alert-channels/${provider}/test`, { method: "POST" }),
+};
+
 export const clientsApi = {
   // The clients this account may open, with a few counters for the picker.
   overview: () => api("/auth/clients"),
@@ -210,7 +227,14 @@ export const clientsApi = {
 
 export async function me() { return api("/auth/me"); }
 
-export function logout() { clearToken(); }
+/** Sign out: the browser forgets the token at once, the server ends the session. */
+export function logout() {
+  const token = getToken();
+  clearToken();
+  if (!token) return;
+  fetch(`${API}/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, keepalive: true })
+    .catch(() => {}); // offline: the session expires on its own
+}
 
 // ── Credentials ──────────────────────────────────────────────────────
 export const credentialsApi = {
@@ -525,6 +549,7 @@ export const leakSourcesApi = {
 export const scanApi = {
   listJobs:   ()       => api("/scan/jobs"),
   getJob:     (id)     => api(`/scan/jobs/${id}`),
+  latestFindings: ()   => api("/scan/latest-findings"),
   createJob:  (body)   => api("/scan/jobs", { method: "POST", body }),
   cancelJob:  (id)     => api(`/scan/jobs/${id}/cancel`, { method: "POST" }),
   deleteJob:  (id)     => api(`/scan/jobs/${id}`, { method: "DELETE" }),

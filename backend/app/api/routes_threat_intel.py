@@ -14,9 +14,10 @@ database queries, never a reload of the dataset files.
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import describe
 from app.api.deps import get_db, require_role, require_shared_reader
 from app.core.config import settings
 from app.core.job_queue import get_job_queue
@@ -92,6 +93,7 @@ def affected_assets(
 
 @router.post("/refresh")
 def refresh_cache(
+    request: Request,
     user=Depends(require_shared_reader("admin", "analyst")),
 ):
     """Queue a rebuild of the Threat Intel table (shared by every client);
@@ -109,4 +111,5 @@ def refresh_cache(
         logger.warning("Threat Intel rebuild not queued: %s", exc)
         raise HTTPException(503, "The rebuild cannot be queued now: try again later") from None
     logger.info("Threat Intel rebuild requested by %s (queued=%s)", user.get("sub", "?"), queued)
+    describe(request, queued=queued)  # False: one was already waiting
     return {"ok": True, "queued": queued}

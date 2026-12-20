@@ -7,9 +7,10 @@ import logging
 import re
 from collections import defaultdict
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import FAILED, describe
 from app.api.deps import get_db, require_role
 from app.db import models
 from app.graph.neo4j_client import Neo4jClient
@@ -121,6 +122,7 @@ def attack_map(
 
 @router.post("/sync")
 def sync_graph(
+    request: Request,
     full: bool = True,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -134,6 +136,7 @@ def sync_graph(
     try:
         neo = _get_neo4j()
         if not neo.available:
+            describe(request, outcome=FAILED, reason="Neo4j is not available")
             return {"ok": False, "error": "Neo4j is not available"}
 
         query = db.query(models.Finding).filter(
@@ -226,8 +229,10 @@ def sync_graph(
                 targets=targets,
             )
 
+        describe(request, full=full, findings=len(findings))
         return {"ok": True, "nodes_synced": count, "findings_total": len(findings)}
     except Exception as e:
+        describe(request, outcome=FAILED)
         return {"ok": False, "error": str(e)}
 
 

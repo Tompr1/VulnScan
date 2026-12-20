@@ -6,6 +6,7 @@ settings without importing route modules.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from datetime import datetime, timezone
@@ -46,7 +47,9 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, dict[str, bool]] = {
 
 
 def get_workspace_setting(db: Session, workspace_id: int, key: str, default: dict[str, Any]) -> dict[str, Any]:
-    """Stored value of ``key``, or ``default`` when absent or unreadable."""
+    """Stored value of ``key``, or a copy of ``default`` when absent or
+    unreadable (changing the defaults themselves would change every client's)."""
+    default = copy.deepcopy(default)
     row = _find(db, workspace_id, key)
     if row is None:
         return default

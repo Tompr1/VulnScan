@@ -203,6 +203,15 @@ def test_supprimer_un_client_supprime_toutes_ses_donnees_definitivement(client, 
     assert acces(db, LEA) == {ACME: Role.ADMIN}
 
 
+def test_le_journal_d_un_client_supprime_est_garde(client, db):
+    remplit(db, GLOBEX, 100)
+
+    reponse = supprime(client, GLOBEX, "Globex")
+
+    assert "audit_logs" not in reponse.json()["deleted"]
+    assert [r.action for r in db.query(models.AuditLog).filter_by(workspace_id=GLOBEX)] == ["GET /assets"]
+
+
 def test_supprimer_un_client_ne_touche_ni_aux_autres_clients_ni_au_referentiel_ni_aux_comptes(client, db):
     remplit(db, GLOBEX, 100)
     remplit(db, ACME, 200)

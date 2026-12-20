@@ -3,11 +3,12 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, field_validator
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe, some
 from app.api.deps import get_db, require_role
 from app.business_context.domain import Subject, SubjectKind
 from app.business_context.index import FindingSubject
@@ -156,6 +157,20 @@ def _require_references_in_workspace(db: Session, workspace_id: int, fields: dic
             raise HTTPException(400, message)
 
 
+def _said(db: Session, a: models.Asset) -> dict:
+    """What the activity log says of a folder, with names for numbers."""
+    def name(model, row_id: int | None) -> str | None:
+        row = db.get(model, row_id) if row_id else None
+        return row.name if row else None
+
+    return {
+        "name": a.name, "description": a.description, "owner": a.owner, "parent": name(models.Asset, a.parent_id),
+        "default_profile": name(models.Profile, a.default_profile_id),
+        "default_credential": name(models.Credential, a.default_credential_id),
+        "tags": json.loads(a.tags_json or "[]"), "deadlines": json.loads(a.sla_overrides_json or "null"),
+    }
+
+
 @router.get("")
 def list_assets(
     user=Depends(require_role("admin", "analyst", "viewer")),
@@ -173,6 +188,7 @@ def list_assets(
 
 @router.post("")
 def create_asset(
+    request: Request,
     body: AssetCreate,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -180,6 +196,7 @@ def create_asset(
     if not body.name or not body.name.strip():
         raise HTTPException(400, "Name is required")
 
+    describe(request, resource=body.name.strip())
     _require_references_in_workspace(db, user["ws"], body.model_dump())
 
     a = models.Asset(
@@ -196,6 +213,7 @@ def create_asset(
     db.add(a)
     db.commit()
     db.refresh(a)
+    describe(request, resource_id=a.id, **{k: v for k, v in _said(db, a).items() if v})
     logger.info("Asset #%d created: %s", a.id, a.name)
     return _serialize(a, db)
 
@@ -220,6 +238,7 @@ def _alias(name: str, target: str) -> str | None:
 
 @router.post("/from-hosts")
 def create_assets_from_hosts(
+    request: Request,
     body: HostAssetsCreate,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -236,6 +255,8 @@ def create_assets_from_hosts(
     if not body.assets:
         raise HTTPException(400, "No host selected")
 
+    hosts = [item.target for item in body.assets]
+    describe(request, resource=hosts[0] if len(hosts) == 1 else f"{len(hosts)} hosts", hosts=some(hosts))
     targets: list[str] = []  # normalized, in the order of body.assets
     for item in body.assets:
         if not item.name or not item.name.strip():
@@ -289,6 +310,7 @@ def create_assets_from_hosts(
         models.Asset.workspace_id == user["ws"],
         models.Asset.id.in_({asset_id for asset_id, _, _ in added}),
     ).all())
+    describe(request, folders=some(sorted(set(names.values()))))
     logger.info("Added %d discovered host(s) to the assets", len(added))
     return {"added": [
         {"target": target, "name": alias, "asset_id": asset_id, "asset_name": names.get(asset_id)}
@@ -298,6 +320,7 @@ def create_assets_from_hosts(
 
 @router.patch("/{asset_id}")
 def update_asset(
+    request: Request,
     asset_id: int,
     body: AssetUpdate,
     user=Depends(require_role("admin", "analyst")),
@@ -310,6 +333,8 @@ def update_asset(
     if not a:
         raise HTTPException(404, "Asset not found")
 
+    before = _said(db, a)
+    describe(request, resource=a.name)
     data = body.model_dump(exclude_unset=True)
     _require_references_in_workspace(db, user["ws"], data)
     if "name" in data and data["name"]:
@@ -337,11 +362,13 @@ def update_asset(
 
     db.commit()
     db.refresh(a)
+    describe(request, changes=changed(before, _said(db, a)))
     return _serialize(a, db)
 
 
 @router.delete("/{asset_id}")
 def delete_asset(
+    request: Request,
     asset_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -352,6 +379,12 @@ def delete_asset(
     ).first()
     if not a:
         raise HTTPException(404, "Asset not found")
+
+    describe(request, resource=a.name, targets=some(
+        target for (target,) in db.query(models.AssetTarget.target).filter(
+            models.AssetTarget.workspace_id == user["ws"], models.AssetTarget.asset_id == asset_id,
+        ).order_by(models.AssetTarget.id)
+    ))
 
     # Reparent children to this asset's parent (or top-level)
     db.query(models.Asset).filter(
@@ -528,6 +561,7 @@ def asset_targets(
 
 @router.get("/targets/overview")
 def target_overview(
+    request: Request,
     target: str,
     asset_id: int | None = None,
     user=Depends(require_role("admin", "analyst", "viewer")),
@@ -542,6 +576,7 @@ def target_overview(
     only picks the business context shown."""
     ws = user["ws"]
     target = target.strip()
+    describe(request, resource=target)
     if not target:
         raise HTTPException(400, "target is required")
     if asset_id is not None and not db.query(models.Asset.id).filter(
@@ -725,6 +760,7 @@ class TargetRename(BaseModel):
 
 @router.patch("/{asset_id}/targets")
 def rename_target(
+    request: Request,
     asset_id: int,
     body: TargetRename,
     user=Depends(require_role("admin", "analyst")),
@@ -754,6 +790,8 @@ def rename_target(
             raise HTTPException(404, "Target not found in this asset")
         reg = models.AssetTarget(workspace_id=user["ws"], asset_id=asset_id, target=target)
         db.add(reg)
-    reg.name = _alias(body.name or "", target)
+    alias = _alias(body.name or "", target)
+    describe(request, resource=target, folder=a.name, changes=changed({"name": reg.name}, {"name": alias}))
+    reg.name = alias
     db.commit()
     return {"id": reg.id, "target": target, "name": reg.name}

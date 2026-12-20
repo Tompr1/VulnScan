@@ -77,12 +77,41 @@ def choisir(client, jeton, client_id):
 
 # ── Connexion et choix du client ─────────────────────────────────────────────
 
-def test_la_connexion_liste_les_clients_accessibles_et_ouvre_le_premier(client):
+def test_la_connexion_liste_les_clients_accessibles_sans_en_ouvrir_un_a_la_place_du_technicien(client):
     session = connexion(client, "tech@msp.example")
 
     assert session["clients"] == [{"id": 2, "name": "alpha", "role": "analyst"}, {"id": 3, "name": "Gamma", "role": "admin"}]
-    assert (session["workspace_id"], session["role"], session["is_global_admin"]) == (2, "analyst", False)
+    assert (session["workspace_id"], session["role"], session["is_global_admin"]) == (None, None, False)
+    assert "ws" not in verify_jwt(session["token"])
+
+
+def test_la_connexion_ouvre_le_client_quand_il_n_y_en_a_qu_un(client):
+    session = connexion(client, "admin@alpha.example")
+
+    assert (session["workspace_id"], session["role"]) == (2, "admin")
     assert verify_jwt(session["token"])["ws"] == 2
+
+
+def test_relire_sa_session_donne_les_droits_du_moment_sans_changer_de_client(client, db):
+    jeton = choisir(client, connexion(client, "tech@msp.example")["token"], 3).json()["token"]
+    db.get(models.AccessGrant, 2).role = "viewer"
+    db.add(models.AccessGrant(id=4, user_id=TECH, workspace_id=1, role="viewer"))
+    db.commit()
+
+    session = client.get("/auth/session", headers=avec(jeton)).json()
+
+    assert (session["workspace_id"], session["role"]) == (3, "viewer")
+    assert [c["id"] for c in session["clients"]] == [1, 2, 3]
+
+
+def test_relire_sa_session_sur_un_client_perdu_est_refuse(client, db):
+    jeton = choisir(client, connexion(client, "tech@msp.example")["token"], 3).json()["token"]
+    db.query(models.AccessGrant).filter_by(id=2).delete()
+    db.commit()
+
+    reponse = client.get("/auth/session", headers=avec(jeton))
+
+    assert reponse.status_code == 403 and reponse.json()["detail"] == "No access to this client"
 
 
 def test_choisir_un_autre_client_donne_un_jeton_avec_le_role_qu_on_y_a(client):

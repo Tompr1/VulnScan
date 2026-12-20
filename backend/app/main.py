@@ -4,13 +4,12 @@ from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
 from sqlalchemy import and_, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.audit import audit_entry
-from app.core.net import client_ip
+from app.activity.middleware import install_activity_log
+from app.activity.protection import APPEND_ONLY_SQL
 from app.db import models
 from app.db.session import Base, SessionLocal, engine
 from app.api.routes_auth import router as auth_router
@@ -33,6 +32,8 @@ from app.api.routes_inventory import router as inventory_router
 from app.api.routes_identities import router as identities_router
 from app.api.routes_leak_sources import router as leak_sources_router
 from app.api.routes_access import router as access_router
+from app.api.routes_activity import router as activity_router
+from app.api.routes_activity_alerts import router as activity_alerts_router
 from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
@@ -285,6 +286,42 @@ def _run_migrations(db: Session) -> None:
         """,
         """
         UPDATE audit_logs SET workspace_id = NULL WHERE workspace_id = 0;
+        """,
+        # Activity log: entries name the action (app.activity.catalog), the
+        # object it was done on and its outcome. Older entries keep an empty
+        # event: their method and path still say what was done.
+        """
+        ALTER TABLE audit_logs
+            ADD COLUMN IF NOT EXISTS session_id VARCHAR(32),
+            ADD COLUMN IF NOT EXISTS event VARCHAR(64) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS outcome VARCHAR(10) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS resource_type VARCHAR(40) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS resource_id VARCHAR(255) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS details_json TEXT NOT NULL DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS workspace_name VARCHAR(255) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS location VARCHAR(100);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_audit_logs_created_at ON audit_logs (created_at);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_audit_logs_event ON audit_logs (event);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_audit_logs_session_id ON audit_logs (session_id);
+        """,
+        # Entries from before they held the client's name: taken from the
+        # client while it exists, so that they still read well once it is gone.
+        """
+        UPDATE audit_logs SET workspace_name = workspaces.name FROM workspaces
+        WHERE audit_logs.workspace_id = workspaces.id AND audit_logs.workspace_name = '';
+        """,
+        # Last for this table: from then on its rows can no longer be changed.
+        *APPEND_ONLY_SQL,
+        # Who made a schedule: its scans are launched by no one.
+        """
+        ALTER TABLE scan_schedules
+            ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
         """,
         # Scan probes (table created by create_all above): where each job
         # runs, and which probe claimed it.
@@ -578,6 +615,16 @@ def _build_probe_watch():
     )
 
 
+def _build_activity_watch():
+    from app.activity.alerts import ChannelAlertSender
+    from app.activity.watch import ActivityWatch
+    from app.core.crypto import decrypt_str, encrypt_str
+
+    base = settings.public_url
+    sender = ChannelAlertSender(SessionLocal, encrypt_str, decrypt_str, f"{base}/#/root/activity" if base else None)
+    return ActivityWatch(SessionLocal, sender, lambda: datetime.now(timezone.utc))
+
+
 def _schedule_loop():
     """Background thread that checks for due scan schedules every 60s."""
     import os
@@ -588,9 +635,14 @@ def _schedule_loop():
     from redis import Redis
     from rq import Queue
     from app.core.job_queue import get_job_queue
+    from app.scan_jobs.scheduling import run_due_schedules
 
     logger.info("Scheduler started")
+    from app.activity.retention import ActivityRetention
+
     probe_watch = _build_probe_watch()
+    activity_watch = _build_activity_watch()
+    activity_retention = ActivityRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.ACTIVITY_RETENTION_DAYS)
 
     # Counters for time-gated features
     _sla_check_counter = 0       # run every 60 ticks  (60 min)
@@ -607,55 +659,18 @@ def _schedule_loop():
         try:
             db = SessionLocal()
             now_utc = datetime.now(timezone.utc)
-            due = (
-                db.query(models.ScanSchedule)
-                .filter(
-                    models.ScanSchedule.enabled == True,
-                    models.ScanSchedule.next_run_at <= now_utc,
-                )
-                .all()
-            )
-            for sched in due:
-                try:
-                    job = models.ScanJob(
-                        workspace_id=sched.workspace_id,
-                        target=sched.target,
-                        profile_id=sched.profile_id,
-                        status="queued",
-                        scan_type=sched.scan_type or "internal",
-                    )
-                    db.add(job)
-                    db.commit()
-                    db.refresh(job)
-
-                    get_job_queue().enqueue_scan(job.id)
-
-                    sched.last_run_at = now_utc
-
-                    sched_type = getattr(sched, 'schedule_type', 'interval') or 'interval'
-                    is_repeat = getattr(sched, 'repeat', True)
-
-                    if sched_type == "custom" and not is_repeat:
-                        # One-time custom schedule — disable after running
-                        sched.enabled = False
-                        sched.next_run_at = None
-                    elif sched_type == "custom" and is_repeat:
-                        # Repeating custom — use interval_hours for next run
-                        sched.next_run_at = now_utc + timedelta(hours=sched.interval_hours)
-                    else:
-                        # Standard interval schedule
-                        sched.next_run_at = now_utc + timedelta(hours=sched.interval_hours)
-
-                    db.commit()
-                    logger.info("Scheduled scan #%d for %s (schedule #%d)", job.id, sched.target, sched.id)
-                except Exception as e:
-                    logger.warning("Schedule #%d failed: %s", sched.id, e)
-                    db.rollback()
+            run_due_schedules(db, get_job_queue(), now_utc)
             # ── Scan probes gone offline, or back ───────────────────────
             try:
                 probe_watch.check()
             except Exception as e_probes:
                 logger.warning("Probe watch failed: %s", e_probes)
+            # ── Activity log: suspicious sign-ins, then its retention ───
+            for watch_name, run in (("watch", activity_watch.check), ("retention", activity_retention.run_if_due)):
+                try:
+                    run()
+                except Exception as e_activity:
+                    logger.warning("Activity %s failed: %s", watch_name, e_activity)
             # ── Probe updates asked in Root that nobody finished ────────
             try:
                 from app.probes.updates import close_stale_updates
@@ -1154,50 +1169,8 @@ def start_scheduler():
     t.start()
 
 
-def _write_audit(entry: dict) -> None:
-    """Blocking audit write — must run off the event loop."""
-    db: Session = SessionLocal()
-    try:
-        db.add(models.AuditLog(**entry))
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        logger.warning("Audit log write failed: %s", exc)
-    finally:
-        db.close()
-
-
-def _audited(method: str, path: str) -> bool:
-    """Mutating requests, except the routine calls of the scan probes
-    (progress every few seconds, heartbeats, CVE lookups): enrollment and
-    reports are kept."""
-    if method not in ("POST", "PUT", "PATCH", "DELETE"):
-        return False
-    if path.startswith("/probe/v1/"):
-        return path == "/probe/v1/enroll" or path.endswith("/report")
-    return True
-
-
-@app.middleware("http")
-async def audit_mw(request: Request, call_next):
-    response = await call_next(request)
-    try:
-        if _audited(request.method, request.url.path):
-            entry = audit_entry(
-                request.method,
-                request.url.path,
-                request.headers.get("Authorization", ""),
-                response.status_code,
-                client_ip(request),
-                request.headers.get("User-Agent", ""),
-            )
-            # Run in a worker thread: a synchronous commit here blocks the
-            # whole event loop, and it also holds a pool connection on the
-            # critical path of every mutating request.
-            await run_in_threadpool(_write_audit, entry)
-    except Exception:
-        pass
-    return response
+# The session factory is looked up at each call: tests replace it.
+install_activity_log(app, lambda: SessionLocal())
 
 
 # ─── Routers ────────────────────────────────────────────────────────────────────
@@ -1221,6 +1194,8 @@ app.include_router(identities_router)
 app.include_router(leak_sources_router)
 app.include_router(inventory_router)
 app.include_router(access_router)
+app.include_router(activity_router)
+app.include_router(activity_alerts_router)
 app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)

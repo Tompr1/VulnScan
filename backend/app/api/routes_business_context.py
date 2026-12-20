@@ -16,12 +16,13 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe, public_url, some
 from app.api.deps import get_db, require_role
 from app.business_context.domain import (
     MAX_TEXT_LENGTH,
@@ -174,13 +175,17 @@ def get_profile(user=Depends(_READERS), db: Session = Depends(get_db)):
 
 
 @router.put("/profile")
-def set_profile(body: ProfileBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def set_profile(request: Request, body: ProfileBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Change the fields sent; naming a CMDB tool says the client has one."""
     repository = BusinessContextRepository(db)
     changes = body.model_dump(exclude_unset=True)
     if changes.get("cmdb_tool") is not None:
         changes["has_cmdb"] = True
-    profile = repository.profile(user["ws"]).with_changes(**changes, updated_at=datetime.now(timezone.utc))
+    before = repository.profile(user["ws"])
+    profile = before.with_changes(**changes, updated_at=datetime.now(timezone.utc))
+    moved = changed(before.to_json(), profile.to_json())
+    moved.pop("updated_at", None)
+    describe(request, changes=moved)
     repository.save_profile(user["ws"], profile)
     return profile.to_json()
 
@@ -209,10 +214,11 @@ def overview(user=Depends(_READERS), db: Session = Depends(get_db)):
 # ── Critical services and network zones ─────────────────────────────────────
 
 @router.post("/services", status_code=201)
-def create_service(body: ServiceBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def create_service(request: Request, body: ServiceBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """A folder for a critical service, with its context, and its servers
     and URLs as targets of the folder."""
     repository = BusinessContextRepository(db)
+    describe(request, resource=body.name, context=_filled(body.values()))
     if body.parent_id is not None and not repository.subject_exists(user["ws"], Subject(SubjectKind.ASSET, body.parent_id)):
         raise HTTPException(404, "Parent folder not found")
     parsed = _parsed_targets(body.targets)
@@ -226,16 +232,18 @@ def create_service(body: ServiceBody, user=Depends(_WRITERS), db: Session = Depe
     db.flush()
     changed = repository.recompute_priorities(user["ws"]) if placed["added"] else 0
     db.commit()
+    describe(request, resource_id=folder.id, targets=some(placed["added"]))
     return {"asset_id": folder.id, **_describe(repository, user["ws"], subject), "targets": placed,
             "findings_updated": changed}
 
 
 @router.post("/services/{asset_id}/targets")
-def add_service_targets(asset_id: int, body: TargetsBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def add_service_targets(request: Request, asset_id: int, body: TargetsBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Put servers and URLs in a service's folder (any folder), with their
     own context when one is given."""
     repository = BusinessContextRepository(db)
-    _existing(db, user["ws"], SubjectKind.ASSET, asset_id)
+    folder = _existing(db, user["ws"], SubjectKind.ASSET, asset_id)
+    describe(request, resource=_subject_name(repository, user["ws"], folder))
     parsed = _parsed_targets(body.targets)
     placed = service_targets.add_to_folder(db, user["ws"], asset_id, parsed.targets)
     if body.context is not None and not body.context.values().is_empty:
@@ -245,6 +253,7 @@ def add_service_targets(asset_id: int, body: TargetsBody, user=Depends(_WRITERS)
     db.flush()
     changed = repository.recompute_priorities(user["ws"])
     db.commit()
+    describe(request, targets=some(placed["added"]), context=_filled(body.context.values()) if body.context else {})
     return {**placed, "findings_updated": changed}
 
 
@@ -263,26 +272,30 @@ def list_zones(user=Depends(_READERS), db: Session = Depends(get_db)):
 
 
 @router.post("/zones", status_code=201)
-def create_zone(body: ZoneBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def create_zone(request: Request, body: ZoneBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """A network zone and what it says about the targets in it."""
     repository = BusinessContextRepository(db)
+    describe(request, resource=body.name, cidr=body.cidr, context=_filled(body.values()))
     if repository.zone_with_cidr(user["ws"], body.cidr) is not None:
         raise HTTPException(409, f"A zone already covers {body.cidr}")
     zone = models.NetworkZone(workspace_id=user["ws"], name=body.name, cidr=body.cidr)
     db.add(zone)
     db.flush()
+    describe(request, resource_id=zone.id)
     repository.save(user["ws"], Subject(SubjectKind.ZONE, zone.id), ContextSource.MANUAL, body.values(),
                     user_id=user.get("uid"))
     return _zone_saved(db, repository, user["ws"], zone)
 
 
 @router.patch("/zones/{zone_id}")
-def update_zone(zone_id: int, body: ZoneUpdate, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def update_zone(request: Request, zone_id: int, body: ZoneUpdate, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Rename a zone or change its range (its context: PUT /zone/<id>)."""
     repository = BusinessContextRepository(db)
     zone = repository.zone(user["ws"], zone_id)
     if zone is None:
         raise HTTPException(404, "Zone not found")
+    describe(request, resource=zone.name, changes=changed(
+        {"name": zone.name, "cidr": zone.cidr}, {"name": body.name or zone.name, "cidr": body.cidr or zone.cidr}))
     if body.cidr is not None and body.cidr != zone.cidr:
         if repository.zone_with_cidr(user["ws"], body.cidr) is not None:
             raise HTTPException(409, f"A zone already covers {body.cidr}")
@@ -293,11 +306,12 @@ def update_zone(zone_id: int, body: ZoneUpdate, user=Depends(_WRITERS), db: Sess
 
 
 @router.delete("/zones/{zone_id}")
-def delete_zone(zone_id: int, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def delete_zone(request: Request, zone_id: int, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     repository = BusinessContextRepository(db)
     zone = repository.zone(user["ws"], zone_id)
     if zone is None:
         raise HTTPException(404, "Zone not found")
+    describe(request, resource=zone.name, cidr=zone.cidr)
     repository.delete_zone(zone)
     db.flush()
     changed = repository.recompute_priorities(user["ws"])
@@ -328,21 +342,26 @@ def list_suggestions(user=Depends(_READERS), db: Session = Depends(get_db)):
 
 
 @router.post("/suggestions/refresh")
-def refresh_suggestions(user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def refresh_suggestions(request: Request, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Read the client's scans, devices and accounts again now."""
-    return suggestions.refresh_suggestions(db, user["ws"]).to_json()
+    result = suggestions.refresh_suggestions(db, user["ws"]).to_json()
+    describe(request, **result)
+    return result
 
 
 @router.post("/suggestions/decide")
-def decide_suggestions(body: DecisionBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def decide_suggestions(request: Request, body: DecisionBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Accept or reject suggestions (another client's are ignored)."""
-    changed = suggestions.decide(
+    names = BusinessContextRepository(db).names(user["ws"], (Subject(s.kind, s.id) for s in body.subjects))
+    describe(request, decision=body.decision, subjects=some(names.values()))
+    moved = suggestions.decide(
         db, user["ws"], (Subject(s.kind, s.id) for s in body.subjects), body.decision == "accept", user.get("uid"),
     )
     db.flush()
-    findings_updated = BusinessContextRepository(db).recompute_priorities(user["ws"]) if changed else 0
+    findings_updated = BusinessContextRepository(db).recompute_priorities(user["ws"]) if moved else 0
     db.commit()
-    return {"updated": changed, "findings_updated": findings_updated}
+    describe(request, updated=moved)
+    return {"updated": moved, "findings_updated": findings_updated}
 
 
 # ── CMDB import and reconciliation ──────────────────────────────────────────
@@ -354,11 +373,13 @@ class AddTargetsBody(BaseModel):
 
 @router.post("/cmdb/preview")
 async def cmdb_preview(
+    request: Request,
     file: UploadFile = File(...), mapping: str | None = Form(None), scale: str | None = Form(None),
     user=Depends(_WRITERS),
 ):
     """The columns of an export, which field each one seems to hold (or the
     mapping sent), and its first items read with it. Stores nothing."""
+    describe(request, resource=file.filename or "")
     table = await _uploaded_table(file)
     columns = _mapping(mapping, table) if mapping else guess_mapping(table.headers)
     scale = _scale(scale) if scale else _guessed_scale(table, columns)
@@ -376,11 +397,13 @@ async def cmdb_preview(
 
 @router.post("/cmdb/import")
 async def cmdb_import(
+    request: Request,
     file: UploadFile = File(...), mapping: str = Form(...), scale: str = Form(ASCENDING),
     user=Depends(_WRITERS), db: Session = Depends(get_db),
 ):
     """Replace the client's CMDB items with this export and give their
     context to the targets and devices they match."""
+    describe(request, resource=file.filename or "")
     table = await _uploaded_table(file)
     columns = _mapping(mapping, table)
     scale = _scale(scale)
@@ -389,6 +412,7 @@ async def cmdb_import(
         raise HTTPException(422, "No item could be read: every row lacks a name, an IP address and a serial number.")
     cmdb_store.save_import(db, user["ws"], file.filename or "", table, columns, scale, parsed, user.get("uid"))
     result = cmdb_store.sync_cmdb(db, user["ws"])
+    describe(request, skipped_rows=len(parsed.skipped), **result.to_json())
     return {"import": cmdb_store.import_summary(db, user["ws"]), **result.to_json()}
 
 
@@ -400,18 +424,22 @@ def cmdb_reconciliation(user=Depends(_READERS), db: Session = Depends(get_db)):
 
 
 @router.delete("/cmdb")
-def cmdb_forget(user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def cmdb_forget(request: Request, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Forget the import: its items and the context they gave."""
+    imported = cmdb_store.import_summary(db, user["ws"]) or {}
+    describe(request, resource=imported.get("file_name") or "", items=imported.get("items", 0))
     return cmdb_store.forget_import(db, user["ws"]).to_json()
 
 
 @router.post("/cmdb/add-targets")
-def cmdb_add_targets(body: AddTargetsBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def cmdb_add_targets(request: Request, body: AddTargetsBody, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Put items of the CMDB in a folder as scan targets (they get their
     context at once, and are scanned with the folder)."""
-    if not BusinessContextRepository(db).subject_exists(user["ws"], Subject(SubjectKind.ASSET, body.asset_id)):
+    repository, folder = BusinessContextRepository(db), Subject(SubjectKind.ASSET, body.asset_id)
+    if not repository.subject_exists(user["ws"], folder):
         raise HTTPException(404, "Folder not found")
     added = cmdb_store.add_targets(db, user["ws"], body.item_ids, body.asset_id)
+    describe(request, folder=_subject_name(repository, user["ws"], folder), added=added)
     return {"added": added, **cmdb_store.sync_cmdb(db, user["ws"]).to_json()}
 
 
@@ -446,6 +474,7 @@ def workload_view(
 
 @router.get("/services/report")
 def service_report_download(
+    request: Request,
     service: str | None = Query(None, max_length=255),
     format: str = Query("pdf", pattern="^(pdf|xlsx|csv|md)$"),
     user=Depends(_READERS), db: Session = Depends(get_db),
@@ -454,6 +483,7 @@ def service_report_download(
     one), for its owners."""
     now = datetime.now(timezone.utc)
     items = workload.of_service(workload.open_findings(db, user["ws"], now), service)
+    describe(request, resource=(service or "").strip() or "Findings without a service", format=format, findings=len(items))
     report = service_report.ServiceReport(_client_name(db, user["ws"]), (service or "").strip() or None, items, now)
     media_type, extension = service_report.FORMATS[format]
     return _download(service_report.render(report, format), media_type, report.file_name(extension))
@@ -461,6 +491,7 @@ def service_report_download(
 
 @router.get("/cmdb/export")
 def cmdb_export_download(
+    request: Request,
     format: str = Query("xlsx", pattern="^(csv|xlsx)$"),
     user=Depends(_READERS), db: Session = Depends(get_db),
 ):
@@ -468,6 +499,7 @@ def cmdb_export_download(
     business context, in columns the CMDB import reads back."""
     now = datetime.now(timezone.utc)
     table = cmdb_export.rows(db, user["ws"], workload.open_findings(db, user["ws"], now))
+    describe(request, format=format, items=len(table))
     media_type, extension = cmdb_export.FORMATS[format]
     return _download(cmdb_export.render(table, format), media_type,
                      cmdb_export.file_name(_client_name(db, user["ws"]), extension, now))
@@ -529,10 +561,11 @@ def glpi_connection(user=Depends(_READERS), db: Session = Depends(get_db)):
 
 
 @router.post("/cmdb/glpi/test")
-def glpi_test(body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_db),
+def glpi_test(request: Request, body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_db),
               client_factory=Depends(glpi_client_factory)):
     """Connect with these settings (the stored tokens when left out): the
     columns GLPI offers, which field each seems to hold, the first items."""
+    describe(request, resource=body.url)
     settings = _glpi_settings(body, cmdb_connector.connection_of(db, user["ws"]))
     try:
         mapping = cmdb_connector.clean_mapping(body.mapping)
@@ -543,9 +576,11 @@ def glpi_test(body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_d
 
 
 @router.put("/cmdb/glpi")
-def glpi_save(body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_db)):
+def glpi_save(request: Request, body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_db)):
     """Save the client's GLPI connection and the columns to read."""
     connection = cmdb_connector.connection_of(db, user["ws"])
+    before = _glpi_said(connection)
+    describe(request, resource=body.url)
     settings = _glpi_settings(body, connection)
     try:
         mapping = cmdb_connector.clean_mapping(body.mapping)
@@ -565,16 +600,19 @@ def glpi_save(body: GlpiBody, user=Depends(_ADMINS), db: Session = Depends(get_d
     connection.scale = _scale(body.scale or ASCENDING)
     connection.sync_frequency = body.sync_frequency
     connection.enabled = body.enabled
+    describe(request, changes=changed(before, _glpi_said(connection)),
+             replaced=[name for name in ("user_token", "app_token") if getattr(body, name)])
     db.commit()
     return cmdb_connector.describe(connection)
 
 
 @router.post("/cmdb/glpi/sync")
-def glpi_sync(user=Depends(_WRITERS), db: Session = Depends(get_db), queue: CmdbSyncQueue = Depends(cmdb_sync_queue)):
+def glpi_sync(request: Request, user=Depends(_WRITERS), db: Session = Depends(get_db), queue: CmdbSyncQueue = Depends(cmdb_sync_queue)):
     """Read GLPI now, in a worker; the outcome shows on the connection."""
     connection = cmdb_connector.connection_of(db, user["ws"])
     if connection is None:
         raise HTTPException(404, "No GLPI connection")
+    describe(request, resource=connection.url)
     try:
         queue.enqueue_cmdb_sync(user["ws"])
     except QueueUnavailableError:
@@ -584,14 +622,24 @@ def glpi_sync(user=Depends(_WRITERS), db: Session = Depends(get_db), queue: Cmdb
 
 
 @router.delete("/cmdb/glpi")
-def glpi_forget(user=Depends(_ADMINS), db: Session = Depends(get_db)):
+def glpi_forget(request: Request, user=Depends(_ADMINS), db: Session = Depends(get_db)):
     """Forget the connection and its tokens. The items it brought stay
     until the next import, or until the CMDB is forgotten."""
     connection = cmdb_connector.connection_of(db, user["ws"])
     if connection is not None:
+        describe(request, resource=connection.url)
         db.delete(connection)
         db.commit()
     return {"deleted": connection is not None}
+
+
+def _glpi_said(connection: models.CmdbConnection | None) -> dict[str, Any]:
+    """What the activity log says of the connection: never its tokens."""
+    said = cmdb_connector.describe(connection) or {}
+    return {
+        "url": public_url(said.get("url") or "") or None,
+        **{name: said.get(name) for name in ("entity_id", "itemtypes", "mapping", "scale", "sync_frequency", "enabled")},
+    }
 
 
 def _glpi_settings(body: GlpiBody, stored: models.CmdbConnection | None) -> GlpiSettings:
@@ -692,11 +740,13 @@ def get_context(subject_kind: SubjectKind, subject_id: int, user=Depends(_READER
 
 @router.put("/{subject_kind}/{subject_id}")
 def set_context(
+    request: Request,
     subject_kind: SubjectKind, subject_id: int, body: ContextBody, user=Depends(_WRITERS), db: Session = Depends(get_db)
 ):
     """Set what a person says about the subject (empty: forget it)."""
     subject = _existing(db, user["ws"], subject_kind, subject_id)
     repository = BusinessContextRepository(db)
+    _note_context(request, repository, user["ws"], subject, body.values())
     repository.save(user["ws"], subject, ContextSource.MANUAL, body.values(), user_id=user.get("uid"))
     db.flush()
     changed = repository.recompute_priorities(user["ws"])
@@ -705,10 +755,11 @@ def set_context(
 
 
 @router.delete("/{subject_kind}/{subject_id}")
-def clear_context(subject_kind: SubjectKind, subject_id: int, user=Depends(_WRITERS), db: Session = Depends(get_db)):
+def clear_context(request: Request, subject_kind: SubjectKind, subject_id: int, user=Depends(_WRITERS), db: Session = Depends(get_db)):
     """Forget what a person said about the subject."""
     subject = _existing(db, user["ws"], subject_kind, subject_id)
     repository = BusinessContextRepository(db)
+    _note_context(request, repository, user["ws"], subject, ContextValues())
     repository.save(user["ws"], subject, ContextSource.MANUAL, ContextValues(), user_id=user.get("uid"))
     db.flush()
     changed = repository.recompute_priorities(user["ws"])
@@ -723,6 +774,24 @@ def _existing(db: Session, workspace_id: int, kind: SubjectKind, subject_id: int
     if not BusinessContextRepository(db).subject_exists(workspace_id, subject):
         raise HTTPException(404, f"{kind.value.capitalize()} not found")
     return subject
+
+
+def _subject_name(repository: BusinessContextRepository, workspace_id: int, subject: Subject) -> str:
+    return repository.names(workspace_id, [subject]).get(subject, "")
+
+
+def _filled(values: ContextValues) -> dict[str, Any]:
+    return {name: value for name, value in _values(values).items() if value is not None}
+
+
+def _note_context(
+    request: Request, repository: BusinessContextRepository, workspace_id: int, subject: Subject, after: ContextValues,
+) -> None:
+    """Tell the activity log what a person said before of the subject, and now."""
+    entries = repository.load_index(workspace_id).entries_of(subject)
+    before = next((e.values for e in entries if e.source is ContextSource.MANUAL), ContextValues())
+    describe(request, resource=_subject_name(repository, workspace_id, subject), kind=subject.kind.value,
+             changes=changed(_values(before), _values(after)))
 
 
 def _describe(repository: BusinessContextRepository, workspace_id: int, subject: Subject) -> dict[str, Any]:

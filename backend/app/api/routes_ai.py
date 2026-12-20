@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 
 import redis
 from rq import Queue
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import FAILED, changed, describe, public_url
+from app.activity.scans import describe_scan
 from app.db import models
 from app.ai.providers import DB_PROVIDER_PREFIX
 from app.core.config import settings
@@ -63,6 +65,15 @@ def _tier_fields(provider_type: str, extra_json: str | None) -> dict:
         extra = {}
     opts = GeminiOptions.from_extra(extra if isinstance(extra, dict) else {})
     return {"free_tier": opts.free_tier, "rpm": opts.rpm}
+
+
+def _provider_said(row: models.AiProviderConfig) -> dict:
+    """What the activity log says of a provider: never its key."""
+    return {
+        "type": row.provider_type, "name": row.name, "model": row.model,
+        "endpoint": public_url(row.endpoint or "") or None, "enabled": row.enabled,
+        **_tier_fields(row.provider_type, row.extra_json),
+    }
 
 
 def _normalize_endpoint(url: str | None) -> str | None:
@@ -149,6 +160,7 @@ def list_providers(
 
 @router.post("/providers")
 def create_provider(
+    request: Request,
     body: dict,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -191,11 +203,13 @@ def create_provider(
     db.add(row)
     db.commit()
     db.refresh(row)
+    describe(request, resource=row.name, resource_id=row.id, **_provider_said(row))
     return {"id": row.id, "ok": True}
 
 
 @router.put("/providers/{provider_id}")
 def update_provider(
+    request: Request,
     provider_id: int,
     body: dict,
     user=Depends(require_role("admin")),
@@ -215,6 +229,8 @@ def update_provider(
     if not row:
         raise HTTPException(404, "Provider not found")
 
+    before = _provider_said(row)
+    describe(request, resource=row.name)
     if "name" in body and body["name"]:
         row.name = body["name"].strip()
     if "model" in body and body["model"]:
@@ -233,12 +249,14 @@ def update_provider(
             extra = _gemini_extra(extra)
         row.extra_json = json.dumps(extra)
 
+    describe(request, changes=changed(before, _provider_said(row)), replaced=["api_key"] if body.get("api_key") else [])
     db.commit()
     return {"ok": True}
 
 
 @router.delete("/providers/{provider_id}")
 def delete_provider(
+    request: Request,
     provider_id: int,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -254,6 +272,7 @@ def delete_provider(
     )
     if not row:
         raise HTTPException(404, "Provider not found")
+    describe(request, resource=row.name, **_provider_said(row))
     db.delete(row)
     db.commit()
     return {"ok": True}
@@ -261,6 +280,7 @@ def delete_provider(
 
 @router.post("/providers/{provider_id}/test")
 def test_provider(
+    request: Request,
     provider_id: int,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -279,6 +299,7 @@ def test_provider(
     if not row:
         raise HTTPException(404, "Provider not found")
 
+    describe(request, resource=row.name, model=row.model)
     try:
         provider = get_provider_from_db_config(row)
         resp = provider.generate(
@@ -290,6 +311,7 @@ def test_provider(
         )
         return {"ok": True, "model": resp.model, "tokens": resp.tokens_used, "response": resp.content[:200]}
     except Exception as e:
+        describe(request, outcome=FAILED)
         return {"ok": False, "error": str(e)[:500]}
 
 
@@ -329,12 +351,23 @@ def gemini_models(
         raise HTTPException(400, str(e))
 
 
+def _provider_name(db: Session, workspace_id: int, provider: str) -> str:
+    """A saved provider is addressed by its row ("db:3"): its name, for the log."""
+    row_id = provider.removeprefix(DB_PROVIDER_PREFIX)
+    if provider.startswith(DB_PROVIDER_PREFIX) and row_id.isdigit():
+        row = db.get(models.AiProviderConfig, int(row_id))
+        if row is not None and row.workspace_id == workspace_id:
+            return row.name
+    return provider
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # POST /ai/analyze — start AI analysis
 # ─────────────────────────────────────────────────────────────────────────
 
 @router.post("/analyze")
 def start_analysis(
+    request: Request,
     body: dict,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -379,6 +412,7 @@ def start_analysis(
     ).first()
     if not job:
         raise HTTPException(404, "Job not found")
+    describe_scan(request, db, job, provider=_provider_name(db, user["ws"], provider), mode=mode)
     if job.status != "done":
         raise HTTPException(400, f"Job must be completed first (current status: {job.status})")
 
@@ -535,6 +569,7 @@ def job_analyses(
 
 @router.post("/poc")
 def generate_poc_endpoint(
+    request: Request,
     body: dict,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -565,6 +600,7 @@ def generate_poc_endpoint(
     ).first()
     if not job:
         raise HTTPException(404, "Finding not found")
+    describe(request, resource=finding.title, resource_id=finding.id, scan=job.id, target=public_url(job.target))
 
     # Resolve or auto-create an analysis record for this job
     if analysis_id:

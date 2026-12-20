@@ -14,6 +14,7 @@ from xml.sax.saxutils import escape
 
 from app.business_context.cmdb import slug
 from app.business_context.workload import PRIORITY_KEYS, OpenFinding
+from app.core.spreadsheet import safe_cell
 
 FORMATS = {
     "csv": ("text/csv; charset=utf-8", "csv"),
@@ -84,13 +85,8 @@ def _csv(report: ServiceReport) -> bytes:
     writer = csv.writer(buffer, delimiter=";")
     writer.writerow([*_COLUMNS, "Remediation"])
     for item in report.items:
-        writer.writerow([*map(_cell, report.row(item)), _cell(item.finding.remediation or "")])
+        writer.writerow([*map(safe_cell, report.row(item)), safe_cell(item.finding.remediation or "")])
     return buffer.getvalue().encode("utf-8-sig")  # Excel reads the accents
-
-
-def _cell(value: str) -> str:
-    """No formula injection when the CSV is opened in a spreadsheet."""
-    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
 
 
 def _summary_lines(report: ServiceReport) -> list[str]:
@@ -155,7 +151,7 @@ def _xlsx(report: ServiceReport) -> bytes:
         cell.fill = PatternFill("solid", fgColor="E8ECF2")
     late = PatternFill("solid", fgColor="FDE2E1")
     for item in report.items:
-        sheet.append([*map(_cell, report.row(item)), _cell((item.finding.remediation or "")[:30000])])
+        sheet.append([*map(safe_cell, report.row(item)), safe_cell((item.finding.remediation or "")[:30000])])
         if item.overdue(report.now):
             sheet.cell(sheet.max_row, 2).fill = late
     for column, width in zip("ABCDEFGHI", (10, 26, 10, 60, 30, 22, 6, 12, 80)):

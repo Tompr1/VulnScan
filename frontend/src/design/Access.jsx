@@ -554,7 +554,7 @@ function DeleteClientModal({ client, close, onSaved }) {
               </div>
             ) : <div className="muted" style={{fontSize: 13}}>The client has no data: only the client goes.</div>}
             <div className="form-help" style={{marginTop: 8}}>
-              Its attack graph goes too. The accounts stay: they only lose their access to this client.
+              Its attack graph goes too. The accounts stay: they only lose their access to this client. The activity log keeps what was done on it.
               {data.running_scans > 0 && ` ${data.running_scans} scan(s) in progress will be stopped.`}
             </div>
           </div>

@@ -262,14 +262,42 @@ tenant; the CVE reference data is the only thing they share.
   client admins; no screen yet); a client without
   one gets the `ALLOWLIST` environment value. The worker and the probe both
   enforce it.
-- **Audit log**: every entry records the account, the client the session had
-  open and the response status.
+- **Activity log** (`backend/app/activity`): every request that changes
+  something is recorded with the account, the client the session had open, the
+  action's name, the object, the outcome, the IP address and the browser.
+  Scans are named by target, number, type and profile; those a schedule
+  launches are recorded under `system`, with the schedule and who made it.
+  Rights and settings keep their value before and after. Downloaded reports
+  and CMDB exports are recorded each time; opening a scan, a machine, a device
+  or a directory account is recorded once an hour per session (these pages
+  refresh themselves). Secrets are never written: the log only says which one
+  was replaced. A new route must be named in `catalog.py` (a test checks it).
+  Super admins read it in Root → **Activity** (`GET /activity`): filters by
+  user, client, action, outcome, IP address and date, everything done in one
+  session, and a CSV export (`GET /activity/export`, itself recorded). No
+  route changes or deletes a row, and PostgreSQL itself refuses it (triggers
+  `audit_logs_append_only`, `audit_logs_no_truncate`); someone administering
+  the database can still drop them. Rows and past sessions are deleted after
+  `ACTIVITY_RETENTION_DAYS` (365); deleting a client or `python -m app.purge`
+  keeps them.
+- **Activity alerts** (`backend/app/activity/watch.py`, checked every minute):
+  5 refused sign-ins within 15 minutes on an account or from an address (told
+  again after 6 hours if it lasts), and a super admin signing in from an
+  address never seen for their account (IPv6 compared by /64). Each is a row
+  of the log, sent to the MSP's own channels set in Root → Activity → Alerts
+  (SMTP, Slack, Teams, webhook; secrets encrypted and never shown again).
+- **Sessions**: every sign-in opens a session kept in `user_sessions`. Signing
+  out, changing a password or deleting the account ends it at once, and super
+  admins list and end sessions in Root → Activity → Sessions
+  (`GET /access/sessions`, `DELETE /access/sessions/{id}`).
 - **Deleting a client** (Root → Clients & access → trash): a window lists
   what goes with it; typing the client's name deletes it with all its rows,
   its attack graph, and stops its running scans. Accounts and shared data
   stay; the last client cannot be deleted.
 
-**API**: `POST /auth/login` returns the reachable clients,
+**API**: `POST /auth/login` returns the reachable clients and
+opens the client only when there is a single one (never for a super admin),
+`POST /auth/logout` ends the session,
 `POST /auth/select-client/{id}` / `POST /auth/select-root` switch context,
 `GET /auth/clients` feeds the context window, `/access/*` manages access
 (super admins).
@@ -1003,6 +1031,7 @@ Platform update notices are no longer broadcast to clients' integrations.
 | `PROBE_ENROLLMENT_TTL_HOURS` | Lifetime of a one-time enrollment token | `24` |
 | `PROBE_ONLINE_SECONDS` | A probe not heard from for longer shows offline | `120` |
 | `PROBE_OFFLINE_ALERT_MINUTES` | Silence before the client's integrations are told | `10` |
+| `ACTIVITY_RETENTION_DAYS` | The activity log and past sessions are deleted after this many days (`0`: never) | `365` |
 | `PROBE_IMAGE` | Digest-pinned, signed probe image every appliance should run | (empty: appliances keep their image) |
 | `PLATFORM_BUILD` | Platform commit probes are updated to (normally `data/platform-build`, written by `scripts/deploy.sh`) | (empty) |
 | `PROBE_UPDATE_PICKUP_SECONDS` / `PROBE_UPDATE_RUN_SECONDS` | An update request no updater takes / does not finish in this time fails | `600` / `3600` |

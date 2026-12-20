@@ -75,18 +75,18 @@ def connexion(client, email):
 @pytest.mark.parametrize(
     ("email", "client_ouvert", "role"),
     [
-        ("admin@msp.example", 1, "admin"),
+        ("admin@msp.example", None, None),
         ("tech@client2.example", 2, "viewer"),
-        ("tech@msp.example", 2, "analyst"),
+        ("tech@msp.example", None, None),
     ],
     ids=["admin global", "un seul client", "plusieurs clients"],
 )
-def test_la_connexion_ouvre_le_premier_client_accessible_avec_le_role_qu_on_y_a(client, email, client_ouvert, role):
+def test_la_connexion_n_ouvre_un_client_que_s_il_est_le_seul_choix(client, email, client_ouvert, role):
     reponse = connexion(client, email)
 
     assert reponse.status_code == 200, reponse.text
     jeton = verify_jwt(reponse.json()["token"])
-    assert (jeton["ws"], jeton["role"]) == (client_ouvert, role)
+    assert (jeton.get("ws"), jeton.get("role")) == (client_ouvert, role)
     assert (reponse.json()["workspace_id"], reponse.json()["role"]) == (client_ouvert, role)
 
 
