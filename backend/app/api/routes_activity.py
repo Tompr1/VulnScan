@@ -16,6 +16,7 @@ from app.activity import journal
 from app.activity.catalog import Category
 from app.activity.record import describe
 from app.api.deps import get_db, require_global_admin
+from app.core.config import settings
 from app.db.session import SessionLocal
 
 router = APIRouter(prefix="/activity", tags=["activity"], dependencies=[Depends(require_global_admin)])
@@ -55,8 +56,9 @@ def list_activity(
 
 @router.get("/choices")
 def list_choices(db: Session = Depends(get_db)):
-    """The accounts, clients and actions the log can be filtered on."""
-    return journal.choices(db)
+    """The accounts, clients and actions the log can be filtered on, and how
+    many days it is kept (0: for ever)."""
+    return {**journal.choices(db), "keep_days": max(settings.ACTIVITY_RETENTION_DAYS, 0)}
 
 
 @router.get("/export")

@@ -213,6 +213,11 @@ export const activityApi = {
   list:    (query) => api(`/activity?${new URLSearchParams(query)}`),
   choices: ()      => api("/activity/choices"),
   export:  (query) => downloadFile(`/activity/export?${new URLSearchParams(query)}`, "activity.csv"),
+  // Where the alerts are sent. Secrets are write-only.
+  channels:      ()               => api("/activity/alert-channels"),
+  saveChannel:   (provider, body) => api(`/activity/alert-channels/${provider}`, { method: "PUT", body }),
+  removeChannel: (provider)       => api(`/activity/alert-channels/${provider}`, { method: "DELETE" }),
+  testChannel:   (provider)       => api(`/activity/alert-channels/${provider}/test`, { method: "POST" }),
 };
 
 export const clientsApi = {

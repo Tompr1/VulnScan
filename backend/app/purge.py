@@ -1,7 +1,8 @@
 """
 Purge before the MSP switch-over: every client's data and every account go,
-except the default admin (a global admin) and the reference data shared by
-all clients (CVE catalog, KEV/EPSS/NVD datasets, platform settings).
+except the default admin (a global admin), the reference data shared by all
+clients (CVE catalog, KEV/EPSS/NVD datasets, platform settings) and the
+activity log with its sessions, all ended: only its retention deletes it.
 
     python -m app.purge          # shows what would be deleted
     python -m app.purge --yes    # deletes it
@@ -25,13 +26,17 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.activity.catalog import PURGED
+from app.activity.record import record_background
+from app.core.sessions import EndReason, UserSessions
 from app.db import models
 from app.db.session import Base
 
 logger = logging.getLogger("v0cday.purge")
 
-# Reference data shared by every client: kept.
-KEPT_TABLES = frozenset({"cve_catalog", "cve_cpe_matches", "cve_datasets", "cve_sync_state", "platform_settings"})
+# Reference data shared by every client, and the activity log: kept.
+KEPT_TABLES = frozenset({"cve_catalog", "cve_cpe_matches", "cve_datasets", "cve_sync_state", "platform_settings",
+                         "audit_logs", "user_sessions"})
 
 
 @dataclass
@@ -64,7 +69,7 @@ def plan(db: Session, admin_email: str) -> PurgePlan:
 
 
 def purge(db: Session, admin_email: str, first_client_name: str) -> PurgePlan:
-    """Delete everything but the reference data and the default admin, then
+    """Delete everything but the tables kept and the default admin, then
     open one empty client. One transaction: all or nothing."""
     done = plan(db, admin_email)
     for table in purged_tables():
@@ -75,8 +80,10 @@ def purge(db: Session, admin_email: str, first_client_name: str) -> PurgePlan:
     admin = db.query(models.User).filter(models.User.email == admin_email).first()
     if admin is not None:
         admin.is_global_admin = True
+    UserSessions(db).end_everyone(EndReason.PURGED)
     db.add(models.Workspace(name=first_client_name))
     db.commit()
+    record_background(db, PURGED, deleted_rows=done.total, clients=done.rows.get("workspaces", 0), accounts=done.rows.get("users", 0))
     return done
 
 
@@ -132,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
 
     with SessionLocal() as db:
         preview = plan(db, settings.DEFAULT_ADMIN_EMAIL)
-        print(f"Kept: reference data ({', '.join(sorted(KEPT_TABLES))}) and the account {settings.DEFAULT_ADMIN_EMAIL}"
+        print(f"Kept: reference data and activity log ({', '.join(sorted(KEPT_TABLES))}) and the account {settings.DEFAULT_ADMIN_EMAIL}"
               + ("" if preview.kept_admin else " (not found: it is created at the next start)"))
         print(f"To delete: {preview.total} rows")
         for table, count in sorted(preview.rows.items()):

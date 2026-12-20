@@ -2,18 +2,23 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Icons } from "./icons.jsx";
 import { accessApi, activityApi } from "../api.js";
 import {
-  CATEGORY_LABELS, NO_FILTERS, PERIODS, activityQuery, browserName, detailLines, filterSessions, isFiltered, momentText,
-  outcomeStatus, sessionLength, sessionStatus, summaryText, withCategory,
+  ALERT_CHANNELS, CATEGORY_LABELS, NO_FILTERS, PERIODS, activityQuery, browserName, channelConfig, detailLines, filterSessions,
+  isFiltered, itemStatus, keptText, momentText, sessionLength, sessionStatus, summaryText, withCategory,
 } from "./activityModel.js";
+import { Modal, useSubmit } from "./Access.jsx";
 import { seenText } from "./probesModel.js";
 
 // Root > Activity (super admins): who did what, on which client, from where;
-// and who is signed in, with a way to sign them out.
+// who is signed in, with a way to sign them out; and the alerts raised on
+// suspicious sign-ins, with where they are sent.
 
 export function Activity() {
   const [tab, setTab] = useState("log");
   const [filters, setFilters] = useState(NO_FILTERS);
   const [session, setSession] = useState(null); // id of the session opened in the drawer
+  const [choices, setChoices] = useState(null);
+  const [problem, setProblem] = useState("");
+  useEffect(() => { activityApi.choices().then(setChoices).catch(e => setProblem(e.message)); }, []);
 
   // "All its activity" of a session's account: the log, on that account.
   const showUser = (email) => { setSession(null); setFilters({ ...NO_FILTERS, period: "30d", user: email }); setTab("log"); };
@@ -23,21 +28,26 @@ export function Activity() {
       <div className="ph">
         <div>
           <h1>Activity</h1>
-          <div className="sub">Who signed in, which client they opened and what they did there. Only super admins see this page.</div>
+          <div className="sub">Who signed in, which client they opened and what they did there. Only super admins see this page{choices ? `; the log is ${keptText(choices.keep_days)}` : ""}.</div>
         </div>
         <div className="actions">
           <div className="tabs">
             <button className={`tab ${tab === "log" ? "active" : ""}`} onClick={() => setTab("log")}>Activity log</button>
             <button className={`tab ${tab === "sessions" ? "active" : ""}`} onClick={() => setTab("sessions")}>Sessions</button>
+            <button className={`tab ${tab === "alerts" ? "active" : ""}`} onClick={() => setTab("alerts")}>Alerts</button>
           </div>
         </div>
       </div>
-      {tab === "log" && <Log filters={filters} setFilters={setFilters} openSession={setSession}/>}
+      <ErrorLine text={problem}/>
+      {tab === "log" && <Log choices={choices || NO_CHOICES} filters={filters} setFilters={setFilters} openSession={setSession}/>}
       {tab === "sessions" && <Sessions openSession={setSession}/>}
+      {tab === "alerts" && <Alerts openSession={setSession}/>}
       {session && <SessionDrawer key={session} id={session} close={() => setSession(null)} showUser={showUser}/>}
     </>
   );
 }
+
+const NO_CHOICES = { users: [], clients: [], actions: [] };
 
 const ErrorLine = ({ text }) => text
   ? <div role="alert" style={{color: "var(--err)", margin: "0 0 14px", fontSize: 13}}><Icons.AlertTriangle size={13}/> {text}</div> : null;
@@ -69,14 +79,11 @@ function useActivity(query) {
 
 // ── The log ──────────────────────────────────────────────────────────────
 
-function Log({ filters, setFilters, openSession }) {
-  const [choices, setChoices] = useState({ users: [], clients: [], actions: [] });
+function Log({ choices, filters, setFilters, openSession }) {
   const [query, setQuery] = useState(() => activityQuery(filters));
   const [exporting, setExporting] = useState(false);
   const [problem, setProblem] = useState("");
   const { items, next, loading, error, more } = useActivity(query);
-
-  useEffect(() => { activityApi.choices().then(setChoices).catch(e => setProblem(e.message)); }, []);
 
   // Text is typed letter by letter: wait for a pause before asking.
   const first = useRef(true);
@@ -157,10 +164,7 @@ function Log({ filters, setFilters, openSession }) {
             <div className="empty"><div className="empty-title">Nothing recorded</div>
               <div className="empty-body">No activity matches these filters over this period.</div></div>
           ) : (
-            <table className="tbl activity">
-              <thead><tr><th>When</th><th>User</th><th>Client</th><th>Action</th><th>Outcome</th><th>From</th></tr></thead>
-              <tbody>{items.map(item => <LogRow key={item.id} item={item} openSession={openSession}/>)}</tbody>
-            </table>
+            <LogTable items={items} openSession={openSession}/>
           )}
           {next && <div className="activity-more"><button className="btn btn-sm" onClick={more} disabled={loading}>{loading ? "Loading…" : "Show older"}</button></div>}
         </div>
@@ -169,9 +173,18 @@ function Log({ filters, setFilters, openSession }) {
   );
 }
 
+function LogTable({ items, openSession }) {
+  return (
+    <table className="tbl activity">
+      <thead><tr><th>When</th><th>User</th><th>Client</th><th>Action</th><th>Outcome</th><th>From</th></tr></thead>
+      <tbody>{items.map(item => <LogRow key={item.id} item={item} openSession={openSession}/>)}</tbody>
+    </table>
+  );
+}
+
 function LogRow({ item, openSession }) {
   const [open, setOpen] = useState(false);
-  const outcome = outcomeStatus(item.outcome);
+  const outcome = itemStatus(item);
   const toggle = () => setOpen(o => !o);
   return (
     <>
@@ -313,6 +326,108 @@ function EndButton({ session, onEnded }) {
   return <button className="btn btn-danger btn-sm" onClick={end} disabled={ending}><Icons.LogOut size={12}/> {ending ? "Signing out…" : "Sign out"}</button>;
 }
 
+// ── Alerts ───────────────────────────────────────────────────────────────
+
+const ALERTS = { category: "alert" };
+
+function Alerts({ openSession }) {
+  const { items, next, loading, error, more } = useActivity(ALERTS);
+  const [channels, setChannels] = useState(null);
+  const [problem, setProblem] = useState("");
+  const [editing, setEditing] = useState(null);
+  const refresh = useCallback(() => activityApi.channels().then(setChannels).catch(e => setProblem(e.message)), []);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  return (
+    <>
+      <ErrorLine text={error || problem}/>
+      <div className="card" style={{marginBottom: 18}}>
+        <div className="card-head">
+          <span className="card-title">Sent to</span>
+          <span className="card-sub">{channels && !channels.some(c => c.enabled) ? "nowhere yet: alerts only show below" : "the MSP's own channels, apart from the clients' integrations"}</span>
+        </div>
+        <div className="card-body flush">
+          {channels === null ? <div className="empty">{problem ? "The channels could not be read." : "Loading…"}</div> : (
+            <table className="tbl"><tbody>
+              {channels.map(c => <ChannelRow key={c.provider} channel={c} refresh={refresh} edit={() => setEditing(c)}/>)}
+            </tbody></table>
+          )}
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-head">
+          <span className="card-title">Alerts raised</span>
+          <span className="card-sub">5 refused sign-ins within 15 minutes, or a super admin at an address never seen for their account</span>
+        </div>
+        <div className="card-body flush" style={{overflowX: "auto"}}>
+          {items === null ? <div className="empty">{error ? "The alerts could not be read." : "Loading…"}</div>
+            : !items.length ? <div className="empty"><div className="empty-title">No alert</div><div className="empty-body">Nothing suspicious in the sign-ins so far.</div></div>
+            : <LogTable items={items} openSession={openSession}/>}
+          {next && <div className="activity-more"><button className="btn btn-sm" onClick={more} disabled={loading}>{loading ? "Loading…" : "Show older"}</button></div>}
+        </div>
+      </div>
+      {editing && <ChannelModal channel={editing} close={() => setEditing(null)} onSaved={() => { setEditing(null); refresh(); }}/>}
+    </>
+  );
+}
+
+function ChannelRow({ channel, refresh, edit }) {
+  const { name } = ALERT_CHANNELS[channel.provider];
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null); // {ok, text}
+  const run = async (action, done) => {
+    setBusy(true);
+    setResult(null);
+    try { await action(); setResult(done ? { ok: true, text: done } : null); }
+    catch (e) { setResult({ ok: false, text: e.message }); }
+    finally { setBusy(false); }
+  };
+  const remove = () => confirm(`Remove ${name}? Its address and secrets are deleted.`)
+    && run(async () => { await activityApi.removeChannel(channel.provider); await refresh(); });
+  return (
+    <tr>
+      <td style={{color: "var(--text-0)", fontWeight: 500, width: 190}}>{name}</td>
+      <td style={{width: 130}}>
+        <span className={`status ${channel.enabled ? "done" : "queued"}`}>{channel.enabled ? "on" : channel.configured ? "off" : "not set"}</span>
+      </td>
+      <td style={{fontSize: 12.5}}>
+        {result ? <span role="status" style={{color: result.ok ? "var(--ok)" : "var(--err)"}}>{result.text}</span>
+          : <span className="muted">{channel.config.to_email || ""}</span>}
+      </td>
+      <td style={{textAlign: "right", whiteSpace: "nowrap"}}>
+        {channel.configured && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => activityApi.testChannel(channel.provider), "Test message sent")}>{busy ? "Working…" : "Send a test"}</button>}
+        {channel.configured && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={remove}>Remove</button>}
+        <button className="btn btn-sm" style={{marginLeft: 6}} disabled={busy} onClick={edit}>{channel.configured ? "Edit" : "Set up"}</button>
+      </td>
+    </tr>
+  );
+}
+
+function ChannelModal({ channel, close, onSaved }) {
+  const { name, fields, secrets } = ALERT_CHANNELS[channel.provider];
+  const [enabled, setEnabled] = useState(channel.enabled || !channel.configured);
+  const [values, setValues] = useState(channel.config);
+  const set = (field) => (e) => setValues({ ...values, [field]: e.target.value });
+  const { submit, submitting, error } = useSubmit(
+    () => activityApi.saveChannel(channel.provider, { enabled, config: channelConfig(channel.provider, values) }), onSaved);
+  return (
+    <Modal title={`Alerts by ${name}`} close={close} onSubmit={submit} submitting={submitting} error={error} submitLabel="Save">
+      {fields.map(([field, label, placeholder]) => (
+        <label key={field}><span className="form-label">{label}</span>
+          <input className="form-input" value={values[field] ?? ""} placeholder={placeholder} onChange={set(field)}/></label>
+      ))}
+      {secrets.map(([field, label]) => (
+        <label key={field}><span className="form-label">{label}</span>
+          <input className="form-input" type="password" autoComplete="new-password" value={values[field] ?? ""} onChange={set(field)}
+                 placeholder={channel.secrets_set.includes(field) ? "•••••••• (type to replace)" : ""}/></label>
+      ))}
+      <label style={{display: "flex", gap: 8, alignItems: "center", fontSize: 13}}>
+        <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Send alerts here
+      </label>
+    </Modal>
+  );
+}
+
 /** One session from sign-in to its end, with everything done in it. */
 function SessionDrawer({ id, close, showUser }) {
   const [session, setSession] = useState(null);
@@ -367,10 +482,10 @@ function SessionDrawer({ id, close, showUser }) {
 }
 
 function TimelineStep({ item }) {
-  const outcome = outcomeStatus(item.outcome);
+  const outcome = itemStatus(item);
   return (
     <li className={outcome.pill}>
-      <div className="num">{momentText(item.at)}{item.client && <> · {item.client.name}</>}{item.outcome !== "success" && <> · <span style={{color: "var(--err)"}}>{outcome.label}</span></>}</div>
+      <div className="num">{momentText(item.at)}{item.client && <> · {item.client.name}</>}{outcome.pill !== "done" && <> · <span style={{color: "var(--err)"}}>{outcome.label}</span></>}</div>
       <What item={item}/>
     </li>
   );

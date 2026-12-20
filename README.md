@@ -275,7 +275,17 @@ tenant; the CVE reference data is the only thing they share.
   Super admins read it in Root → **Activity** (`GET /activity`): filters by
   user, client, action, outcome, IP address and date, everything done in one
   session, and a CSV export (`GET /activity/export`, itself recorded). No
-  route changes or deletes a row.
+  route changes or deletes a row, and PostgreSQL itself refuses it (triggers
+  `audit_logs_append_only`, `audit_logs_no_truncate`); someone administering
+  the database can still drop them. Rows and past sessions are deleted after
+  `ACTIVITY_RETENTION_DAYS` (365); deleting a client or `python -m app.purge`
+  keeps them.
+- **Activity alerts** (`backend/app/activity/watch.py`, checked every minute):
+  5 refused sign-ins within 15 minutes on an account or from an address (told
+  again after 6 hours if it lasts), and a super admin signing in from an
+  address never seen for their account (IPv6 compared by /64). Each is a row
+  of the log, sent to the MSP's own channels set in Root → Activity → Alerts
+  (SMTP, Slack, Teams, webhook; secrets encrypted and never shown again).
 - **Sessions**: every sign-in opens a session kept in `user_sessions`. Signing
   out, changing a password or deleting the account ends it at once, and super
   admins list and end sessions in Root → Activity → Sessions
@@ -1021,6 +1031,7 @@ Platform update notices are no longer broadcast to clients' integrations.
 | `PROBE_ENROLLMENT_TTL_HOURS` | Lifetime of a one-time enrollment token | `24` |
 | `PROBE_ONLINE_SECONDS` | A probe not heard from for longer shows offline | `120` |
 | `PROBE_OFFLINE_ALERT_MINUTES` | Silence before the client's integrations are told | `10` |
+| `ACTIVITY_RETENTION_DAYS` | The activity log and past sessions are deleted after this many days (`0`: never) | `365` |
 | `PROBE_IMAGE` | Digest-pinned, signed probe image every appliance should run | (empty: appliances keep their image) |
 | `PLATFORM_BUILD` | Platform commit probes are updated to (normally `data/platform-build`, written by `scripts/deploy.sh`) | (empty) |
 | `PROBE_UPDATE_PICKUP_SECONDS` / `PROBE_UPDATE_RUN_SECONDS` | An update request no updater takes / does not finish in this time fails | `600` / `3600` |

@@ -90,7 +90,9 @@ def test_aucune_route_ne_modifie_le_journal(root, db):
     noter(db)
 
     assert root.delete("/activity").status_code == 405
-    assert {m for r in main.app.routes if getattr(r, "path", "").startswith("/activity") for m in r.methods} == {"GET"}
+    du_journal = [r for r in main.app.routes if getattr(r, "path", "").startswith("/activity")
+                  and not r.path.startswith("/activity/alert-channels")]  # un réglage, pas le journal
+    assert {m for r in du_journal for m in r.methods} == {"GET"}
 
 
 def test_le_lire_ou_le_filtrer_n_y_ajoute_rien(root, db):

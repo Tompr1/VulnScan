@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import or_, select
 
 from app.api import (
-    routes_access, routes_activity, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_business_context,
+    routes_access, routes_activity, routes_activity_alerts, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_business_context,
     routes_credentials,
     routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_identities, routes_integrations,
     routes_inventory, routes_leak_sources, routes_probe_agent, routes_probes, routes_reports, routes_scan,
@@ -56,7 +56,7 @@ ROUTERS = [
     routes_auth, routes_credentials, routes_datasets, routes_scan, routes_settings, routes_graph,
     routes_integrations, routes_ai, routes_api_scanner, routes_iac_scanner, routes_web_auth,
     routes_threat_intel, routes_assets, routes_reports, routes_events, routes_analytics, routes_inventory,
-    routes_access, routes_activity, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources, routes_business_context,
+    routes_access, routes_activity, routes_activity_alerts, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources, routes_business_context,
 ]
 
 

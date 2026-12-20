@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.activity.middleware import install_activity_log
+from app.activity.protection import APPEND_ONLY_SQL
 from app.db import models
 from app.db.session import Base, SessionLocal, engine
 from app.api.routes_auth import router as auth_router
@@ -32,6 +33,7 @@ from app.api.routes_identities import router as identities_router
 from app.api.routes_leak_sources import router as leak_sources_router
 from app.api.routes_access import router as access_router
 from app.api.routes_activity import router as activity_router
+from app.api.routes_activity_alerts import router as activity_alerts_router
 from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
@@ -308,6 +310,14 @@ def _run_migrations(db: Session) -> None:
         """
         CREATE INDEX IF NOT EXISTS ix_audit_logs_session_id ON audit_logs (session_id);
         """,
+        # Entries from before they held the client's name: taken from the
+        # client while it exists, so that they still read well once it is gone.
+        """
+        UPDATE audit_logs SET workspace_name = workspaces.name FROM workspaces
+        WHERE audit_logs.workspace_id = workspaces.id AND audit_logs.workspace_name = '';
+        """,
+        # Last for this table: from then on its rows can no longer be changed.
+        *APPEND_ONLY_SQL,
         # Who made a schedule: its scans are launched by no one.
         """
         ALTER TABLE scan_schedules
@@ -605,6 +615,16 @@ def _build_probe_watch():
     )
 
 
+def _build_activity_watch():
+    from app.activity.alerts import ChannelAlertSender
+    from app.activity.watch import ActivityWatch
+    from app.core.crypto import decrypt_str, encrypt_str
+
+    base = settings.public_url
+    sender = ChannelAlertSender(SessionLocal, encrypt_str, decrypt_str, f"{base}/#/root/activity" if base else None)
+    return ActivityWatch(SessionLocal, sender, lambda: datetime.now(timezone.utc))
+
+
 def _schedule_loop():
     """Background thread that checks for due scan schedules every 60s."""
     import os
@@ -618,7 +638,11 @@ def _schedule_loop():
     from app.scan_jobs.scheduling import run_due_schedules
 
     logger.info("Scheduler started")
+    from app.activity.retention import ActivityRetention
+
     probe_watch = _build_probe_watch()
+    activity_watch = _build_activity_watch()
+    activity_retention = ActivityRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.ACTIVITY_RETENTION_DAYS)
 
     # Counters for time-gated features
     _sla_check_counter = 0       # run every 60 ticks  (60 min)
@@ -641,6 +665,12 @@ def _schedule_loop():
                 probe_watch.check()
             except Exception as e_probes:
                 logger.warning("Probe watch failed: %s", e_probes)
+            # ── Activity log: suspicious sign-ins, then its retention ───
+            for watch_name, run in (("watch", activity_watch.check), ("retention", activity_retention.run_if_due)):
+                try:
+                    run()
+                except Exception as e_activity:
+                    logger.warning("Activity %s failed: %s", watch_name, e_activity)
             # ── Probe updates asked in Root that nobody finished ────────
             try:
                 from app.probes.updates import close_stale_updates
@@ -1165,6 +1195,7 @@ app.include_router(leak_sources_router)
 app.include_router(inventory_router)
 app.include_router(access_router)
 app.include_router(activity_router)
+app.include_router(activity_alerts_router)
 app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)

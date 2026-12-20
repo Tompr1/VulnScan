@@ -1,6 +1,6 @@
 """
-Purge du passage au MSP : tout part, sauf le référentiel commun et le compte
-admin par défaut, qui retrouve un client vide.
+Purge du passage au MSP : tout part, sauf le référentiel commun, le journal
+d'activité et le compte admin par défaut, qui retrouve un client vide.
 """
 import json
 
@@ -10,6 +10,7 @@ from sqlalchemy import text
 from app import purge as purge_module
 from app.access.domain import Role
 from app.access.repository import SqlAccessRepository
+from app.core.sessions import UserSessions
 from app.db import models
 from app.purge import plan, purge, purge_graph, purge_queues, purge_reports
 from tests.integration.conftest import POSTGRES_URL
@@ -71,11 +72,25 @@ def test_la_purge_ne_laisse_que_l_admin_global_un_client_vide_et_le_referentiel(
     assert client.name == "default"
     for model in (models.AccessGrant, models.UserGroup, models.UserGroupMember, models.ClientGroup,
                   models.ClientGroupMember, models.ScanJob, models.Finding, models.Asset, models.Profile,
-                  models.WorkspaceSetting, models.AuditLog):
+                  models.WorkspaceSetting):
         assert db.query(model).count() == 0, model.__tablename__
     assert [d.name for d in db.query(models.CveDataset)] == ["CISA KEV"]
     assert db.query(models.PlatformSetting).count() == 1
     assert SqlAccessRepository(db).access_of(admin).roles == {client.id: Role.ADMIN}
+
+
+def test_la_purge_garde_le_journal_y_figure_et_ferme_toutes_les_sessions(db, plateforme):
+    for user_id, email in ((1, ADMIN), (2, "tech@msp.example")):
+        UserSessions(db).open(db.get(models.User, user_id), "203.0.113.9", None, "Firefox")
+    db.commit()
+
+    purge(db, ADMIN, "default")
+
+    db.expire_all()
+    ancienne, trace = db.query(models.AuditLog).order_by(models.AuditLog.id)
+    assert (ancienne.actor_email, ancienne.action) == ("tech@msp.example", "POST /scan/jobs")
+    assert trace.event == "platform.purged" and json.loads(trace.details_json)["accounts"] == 2
+    assert [s.end_reason for s in db.query(models.UserSession)] == ["purged", "purged"]
 
 
 @pytest.mark.skipif(not POSTGRES_URL, reason="SQLite réutilise les identifiants libérés ; la production est sur PostgreSQL")

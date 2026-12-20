@@ -3,7 +3,7 @@
 
 export const CATEGORY_LABELS = {
   session: "Sessions", client: "Clients", scan: "Scans", view: "Records viewed", export: "Files exported",
-  data: "Client data", access: "Accounts & rights", settings: "Settings", probe: "Probes", other: "Other",
+  data: "Client data", access: "Accounts & rights", settings: "Settings", probe: "Probes", alert: "Alerts", other: "Other",
 };
 
 export const PERIODS = [
@@ -47,6 +47,11 @@ export function isFiltered(filters) {
 export function withCategory(filters, category, actions) {
   const kept = !category || actions.some(a => a.event === filters.event && a.category === category);
   return { ...filters, category, event: kept ? filters.event : "" };
+}
+
+/** An alert is not something done: it shows as such, sent or not. */
+export function itemStatus(item) {
+  return item.category === "alert" ? { label: "alert", pill: "failed" } : outcomeStatus(item.outcome);
 }
 
 export function outcomeStatus(outcome) {
@@ -102,6 +107,35 @@ export function summaryText(item) {
   return (simple ? `${words(field)}: ${valueText(change?.from)} → ${valueText(change?.to)}` : `${words(field)} changed`) + more;
 }
 
+// Where alerts are sent: [field, label, placeholder], secrets apart (they are
+// never given back: an empty one keeps what is stored).
+export const ALERT_CHANNELS = {
+  email: {
+    name: "E-mail (SMTP)",
+    fields: [["smtp_host", "SMTP server", "smtp.example.com"], ["smtp_port", "Port", "587"], ["smtp_user", "User name", ""],
+             ["from_email", "From", "v0cday@example.com"], ["to_email", "To", "security@example.com"]],
+    secrets: [["smtp_pass", "Password"]],
+  },
+  slack: { name: "Slack", fields: [], secrets: [["webhook_url", "Webhook URL"]] },
+  teams: { name: "Microsoft Teams", fields: [], secrets: [["webhook_url", "Webhook URL"]] },
+  webhook: { name: "Webhook", fields: [], secrets: [["url", "URL"], ["secret", "Bearer secret (optional)"]] },
+};
+
+/** What saving a channel sends: the secrets only when typed. */
+export function channelConfig(provider, values) {
+  const { fields, secrets } = ALERT_CHANNELS[provider];
+  const config = Object.fromEntries(fields.map(([name]) => [name, String(values[name] ?? "").trim()]));
+  for (const [name] of secrets) if ((values[name] || "").trim()) config[name] = values[name].trim();
+  return config;
+}
+
+/** "kept for 12 months", from a number of days (0: for ever). */
+export function keptText(days) {
+  if (!days) return "kept for ever";
+  if (days === 365) return "kept for 12 months";
+  return `kept for ${days} day${days === 1 ? "" : "s"}`;
+}
+
 /** "Chrome on macOS", from the browser's User-Agent. */
 export function browserName(userAgent) {
   const ua = userAgent || "";
@@ -116,6 +150,7 @@ export function browserName(userAgent) {
 
 const END_REASONS = {
   signed_out: "signed out", revoked: "ended by a super admin", password_changed: "password changed", account_deleted: "account deleted",
+  purged: "platform purged",
 };
 
 export function sessionStatus(session) {

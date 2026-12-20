@@ -30,6 +30,7 @@ class EndReason(str, Enum):
     REVOKED = "revoked"  # by a super admin
     PASSWORD_CHANGED = "password_changed"
     ACCOUNT_DELETED = "account_deleted"
+    PURGED = "purged"  # python -m app.purge
 
 
 class UserSessions:
@@ -73,6 +74,9 @@ class UserSessions:
         if keep is not None:
             conditions.append(models.UserSession.id != keep)
         self._end(reason, *conditions)
+
+    def end_everyone(self, reason: EndReason) -> None:
+        self._end(reason)
 
     def _end(self, reason: EndReason, *conditions) -> None:
         self._db.execute(

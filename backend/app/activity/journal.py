@@ -14,14 +14,15 @@ from typing import Any, Callable, Iterator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.activity.catalog import ACTIONS_BY_CODE, Category
+from app.activity.catalog import ACTIONS_BY_CODE, NEW_ADDRESS, SIGN_IN_FAILURES, Category
 from app.activity.record import SYSTEM
 from app.core.spreadsheet import safe_cell
 from app.db import models
 
 ROOT = "root"  # the "client" of what was done outside any client
 _EXPORT_PAGE = 1000
-_LOGIN = "session.login"
+# Done by a stranger or by the platform, but about the account they name.
+_ABOUT_AN_ACCOUNT = ("session.login", SIGN_IN_FAILURES.code, NEW_ADDRESS.code)
 
 COLUMNS = (
     "Date (UTC)", "User", "Client", "Action", "Category", "Outcome", "Object type", "Object", "Object ID", "Details",
@@ -33,7 +34,7 @@ COLUMNS = (
 class ActivityFilter:
     """What to read; a field left out does not filter."""
 
-    user: str | None = None  # an account's address; with it, the failed sign-ins aimed at it
+    user: str | None = None  # an account's address; with it, the failed sign-ins aimed at it and its alerts
     client: str | None = None  # a client's id, or ROOT
     category: Category | None = None
     event: str | None = None  # code of an action
@@ -50,7 +51,7 @@ class ActivityFilter:
         if self.user:
             email = _clean(self.user).lower()
             found.append(or_(func.lower(log.actor_email) == email,
-                             (log.event == _LOGIN) & (func.lower(log.resource) == email)))
+                             log.event.in_(_ABOUT_AN_ACCOUNT) & (func.lower(log.resource) == email)))
         if self.client == ROOT:
             found.append(log.workspace_id.is_(None))
         elif self.client:

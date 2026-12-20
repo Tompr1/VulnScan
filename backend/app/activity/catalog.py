@@ -24,6 +24,7 @@ class Category(str, Enum):
     PROBE = "probe"
     VIEW = "view"  # reading a sensitive record; its page polls, so it is recorded once in a while
     EXPORT = "export"  # data leaving the platform as a file
+    ALERT = "alert"  # raised by app.activity.watch
     OTHER = "other"
 
 
@@ -182,6 +183,9 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("POST", "/threat-intel/refresh"): Action("threat_intel.refreshed", "Rebuilt Threat Intel", _P),
     ("PUT", "/settings/leak-sources"): Action("leak_sources.updated", "Updated the leak sources", _P),
     ("POST", "/settings/leak-sources/check"): Action("leak_sources.checked", "Checked the leak sources", _P),
+    ("PUT", "/activity/alert-channels/{provider}"): Action("alert_channel.saved", "Saved an alert channel", _P, "alert_channel", ("provider",)),
+    ("DELETE", "/activity/alert-channels/{provider}"): Action("alert_channel.deleted", "Deleted an alert channel", _P, "alert_channel", ("provider",)),
+    ("POST", "/activity/alert-channels/{provider}/test"): Action("alert_channel.tested", "Tested an alert channel", _P, "alert_channel", ("provider",)),
     ("POST", "/settings/update/trigger"): Action("platform.update_started", "Started a platform update", _P),
 
     # Probes
@@ -200,7 +204,11 @@ ACTIONS: dict[tuple[str, str], Action] = {
 
 # What the platform does on its own, on no one's request.
 SCHEDULED_SCAN = Action("scan.schedule_ran", "A schedule launched a scan", _N, "scan")
-BACKGROUND_ACTIONS: tuple[Action, ...] = (SCHEDULED_SCAN,)
+SIGN_IN_FAILURES = Action("alert.sign_in_failures", "Repeated refused sign-ins", Category.ALERT, "sign_in")
+NEW_ADDRESS = Action("alert.new_address", "Super admin at a new address", Category.ALERT, "user")
+LOG_TRIMMED = Action("activity.trimmed", "Deleted the activity past its retention", Category.OTHER)
+PURGED = Action("platform.purged", "Purged every client and account", _C)  # python -m app.purge
+BACKGROUND_ACTIONS: tuple[Action, ...] = (SCHEDULED_SCAN, SIGN_IN_FAILURES, NEW_ADDRESS, LOG_TRIMMED, PURGED)
 
 # Several routes may stand for one action (an account is created from two places).
 ACTIONS_BY_CODE: dict[str, Action] = {a.code: a for a in (*ACTIONS.values(), *BACKGROUND_ACTIONS, UNKNOWN)}

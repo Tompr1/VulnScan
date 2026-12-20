@@ -5,7 +5,9 @@ A row belongs to the client when its table has a workspace_id equal to the
 client, or when it hangs from such a row by a foreign key (a device's apps
 and changes, an inventory audit run…). Reference data shared by every
 client (CVE catalog, datasets, platform settings) and the accounts are
-never touched: an account only loses its grants on the deleted client.
+never touched: an account only loses its grants on the deleted client. The
+activity log stays too: it tells who deleted the client, and what was done
+on it before. Its rows hold the client's name.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.db.session import Base
 
 # Tables never deleted with a client, even when a foreign key points to it.
-_NEVER = frozenset({"workspaces", "users", "user_groups", "client_groups",
+_NEVER = frozenset({"workspaces", "audit_logs", "users", "user_groups", "client_groups",
                     "cve_catalog", "cve_cpe_matches", "cve_datasets", "cve_sync_state", "platform_settings"})
 
 

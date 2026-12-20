@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  CATEGORY_LABELS, NO_FILTERS, activityQuery, browserName, detailLines, filterSessions, isFiltered, momentText, outcomeStatus,
+  CATEGORY_LABELS, NO_FILTERS, activityQuery, browserName, channelConfig, detailLines, filterSessions, isFiltered, itemStatus, keptText,
+  momentText, outcomeStatus,
   sessionLength, sessionStatus, summaryText, valueText, withCategory,
 } from "../src/design/activityModel.js";
 import { parseRoute, routeHash } from "../src/design/routes.js";
@@ -67,6 +68,23 @@ test("chaque résultat a son libellé, les lignes anciennes aussi", () => {
   assert.equal(outcomeStatus("denied").label, "refused");
   assert.equal(outcomeStatus("").label, "—");
   assert.ok(CATEGORY_LABELS.view && CATEGORY_LABELS.export);
+});
+
+test("une alerte se montre comme telle, envoyée ou non", () => {
+  assert.equal(itemStatus({ category: "alert", outcome: "success" }).label, "alert");
+  assert.equal(itemStatus({ category: "scan", outcome: "success" }).label, "done");
+});
+
+test("un canal n'envoie un secret que s'il est saisi", () => {
+  assert.deepEqual(channelConfig("webhook", { url: "", secret: " s " }), { secret: "s" });
+  assert.deepEqual(channelConfig("email", { smtp_host: " smtp.example ", smtp_port: 25, smtp_pass: "" }),
+                   { smtp_host: "smtp.example", smtp_port: "25", smtp_user: "", from_email: "", to_email: "" });
+});
+
+test("la durée de conservation se lit en clair", () => {
+  assert.equal(keptText(365), "kept for 12 months");
+  assert.equal(keptText(90), "kept for 90 days");
+  assert.equal(keptText(0), "kept for ever");
 });
 
 test("le navigateur se lit sans son identifiant complet", () => {

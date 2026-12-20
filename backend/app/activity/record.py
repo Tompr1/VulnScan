@@ -81,16 +81,19 @@ def acting_probe(request: Request, name: str, workspace_id: int) -> None:
 
 
 def record_background(
-    db: Session, action: Action, workspace_id: int, *, resource: str, resource_id: Any, **details: Any
+    db: Session, action: Action, workspace_id: int | None = None, *, resource: str = "", resource_id: Any = "",
+    outcome: str = SUCCESS, origin: Mapping[str, Any] | None = None, **details: Any
 ) -> None:
     """Record something the platform did on its own, in its own commit. Never
-    raises: what was done stands, logged or not."""
+    raises: what was done stands, logged or not. ``origin``: the session it
+    is about (its columns ip, location, user_agent, session_id)."""
     try:
-        client = db.get(models.Workspace, workspace_id)
+        client = db.get(models.Workspace, workspace_id) if workspace_id is not None else None
         db.add(models.AuditLog(
             workspace_id=workspace_id, workspace_name=client.name if client else "", actor_email=SYSTEM,
-            event=action.code, action=SYSTEM, outcome=SUCCESS, resource_type=action.subject,
+            event=action.code, action=SYSTEM, outcome=outcome, resource_type=action.subject,
             resource_id=_text(resource_id), resource=_text(public_url(resource)), details_json=_details(details),
+            **(origin or {}),
         ))
         db.commit()
     except Exception as exc:

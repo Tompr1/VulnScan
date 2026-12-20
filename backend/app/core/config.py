@@ -88,6 +88,9 @@ class Settings(BaseModel):
     # Silence after which the client is told its probe is offline (once),
     # then told again when it is back.
     PROBE_OFFLINE_ALERT_MINUTES: int = int(os.getenv("PROBE_OFFLINE_ALERT_MINUTES", "10"))
+    # The activity log and the sessions are deleted after this many days
+    # (app.activity.retention). 0: never.
+    ACTIVITY_RETENTION_DAYS: int = int(os.getenv("ACTIVITY_RETENTION_DAYS", "365"))
     # The probe image every probe should run, pinned by digest
     # (registry/v0cday-probe@sha256:...). Probes read it in their heartbeat;
     # each appliance's updater pulls it, checks its signature, and switches.
