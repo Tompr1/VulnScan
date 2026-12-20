@@ -29,7 +29,7 @@ from app.api import (
     routes_access, routes_activity, routes_activity_alerts, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_business_context,
     routes_credentials,
     routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_identities, routes_integrations,
-    routes_inventory, routes_leak_sources, routes_probe_agent, routes_probes, routes_reports, routes_scan,
+    routes_inventory, routes_leak_sources, routes_osquery, routes_probe_agent, routes_probes, routes_reports, routes_scan,
     routes_settings, routes_threat_intel, routes_web_auth,
 )
 from app.api.deps import get_db
@@ -57,6 +57,7 @@ ROUTERS = [
     routes_integrations, routes_ai, routes_api_scanner, routes_iac_scanner, routes_web_auth,
     routes_threat_intel, routes_assets, routes_reports, routes_events, routes_analytics, routes_inventory,
     routes_access, routes_activity, routes_activity_alerts, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources, routes_business_context,
+    routes_osquery,
 ]
 
 
@@ -83,6 +84,8 @@ class Ids:
     compte_annuaire: int = 916
     zone: int = 917
     element_cmdb: int = 918
+    reglages_osquery: int = 919
+    noeud_osquery: int = 920
     asset_client: int = 101
     job_client: int = 102
     fournisseur_ia_client: int = 103
@@ -123,10 +126,11 @@ VALEURS_DE_CHEMIN = {
     "subject_id": V.asset,
     "zone_id": V.zone,
     "session_id": "5e55" * 8,
+    "node_id": V.noeud_osquery,
 }
 
 # Paramètres de requête → objet du voisin visé.
-VALEURS_DE_REQUETE = {"job_a": V.job, "job_b": V.job, "template_id": V.modele_rapport}
+VALEURS_DE_REQUETE = {"job_a": V.job, "job_b": V.job, "template_id": V.modele_rapport, "node_id": V.noeud_osquery}
 
 # Corps valides des routes qui modifient un objet désigné dans le chemin : sans
 # eux, la validation (422) répondrait avant le contrôle d'appartenance.
@@ -152,6 +156,7 @@ CORPS = {
     ("POST", "/business-context/zones"): {"name": "pirate", "cidr": "10.10.0.0/16", "criticality": 5},
     ("POST", "/business-context/services"): {"name": "pirate", "criticality": 5},
     ("PUT", "/business-context/profile"): {"has_cmdb": True, "cmdb_tool": "glpi"},
+    ("PUT", "/osquery/settings"): {"enabled": True, "require_approval": True},
     ("POST", "/business-context/cmdb/add-targets"): {"item_ids": [V.element_cmdb], "asset_id": V.asset},
     ("POST", "/business-context/suggestions/decide"): {
         "decision": "accept", "subjects": [{"kind": "device", "id": V.appareil}, {"kind": "account", "id": V.compte_annuaire}],
@@ -315,6 +320,9 @@ def donnees(db, workspace, tmp_path):
                                 value_json=json.dumps({"onboarding": "done", "sector": "health", "note": "voisin"})),
         models.Probe(id=V.sonde, workspace_id=VOISIN, name="sonde-voisin", status="active",
                      secret_hash="0" * 64, hostname="probe.voisin.example"),
+        models.OsquerySettings(id=V.reglages_osquery, workspace_id=VOISIN, public_id="publicvoisin01",
+                               enroll_secret_hash="1" * 64, enroll_secret_enc=encrypt_str("secret-osquery-voisin"),
+                               require_approval=True),
     ])
     db.flush()
     db.add_all([
@@ -333,12 +341,17 @@ def donnees(db, workspace, tmp_path):
     db.flush()
     db.add_all([
         models.InventoryDeviceApp(device_id=V.appareil, name="logiciel-voisin", version="1.0"),
+        models.OsqueryNode(id=V.noeud_osquery, workspace_id=VOISIN, settings_id=V.reglages_osquery,
+                           host_identifier="uuid-voisin", node_key_hash="2" * 64, status="pending",
+                           hostname="pc.voisin.example", hardware_serial="serie-voisin"),
         models.FindingCve(finding_id=V.finding, workspace_id=VOISIN, cve="CVE-2099-0001"),
         models.ProbeEvent(probe_id=V.sonde, workspace_id=VOISIN, kind="job_claimed", job_id=V.job,
                           detail="scan de srv.voisin.example", at=maintenant),
         models.DiscoveryJob(id=V.decouverte, workspace_id=VOISIN, network_range="10.10.0.0/24", status="running",
                             total=254, probe_id=V.sonde,
                             hosts_json=json.dumps([{"ip": "10.10.0.5", "hostname": "nas.voisin.example"}])),
+        models.OsqueryNodeEvent(workspace_id=VOISIN, node_id=V.noeud_osquery, kind="enrolled",
+                                host_identifier="uuid-voisin", detail="status=pending voisin", at=maintenant),
         models.InventoryDeviceChange(device_id=V.appareil, kind="app_added", subject="logiciel-voisin",
                                      detected_at=maintenant),
         models.DirectoryAccountChange(account_id=V.compte_annuaire, kind="role_assigned", subject="role-voisin",

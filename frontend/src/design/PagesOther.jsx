@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Icons, Status, Prio } from "./icons.jsx";
 import { GEMINI_DEFAULT_RPM, GEMINI_KEY_PAGE, geminiExtra, modelOptionLabel, paceNote, tierLabel } from "./aiProvidersModel.js";
+import { OsqueryPanel } from "./OsqueryPanel.jsx";
 import { scanApi, credentialsApi, datasetsApi, settingsApi, integrationsApi, aiApi, slaApi, threatIntelApi, notificationPrefsApi, autoAiApi, slaAlertApi, autoReportApi, inventoryApi, canEdit, isAdmin, isGlobalAdmin } from "../api.js";
 
 function countPluginSelection(json) {
@@ -614,6 +615,7 @@ export function Settings({ initialTab }) {
     { id: "sla-alert", label: "SLA Alert", icon: Icons.Bell, minRole: "analyst" },
     { id: "integrations", label: "Integrations", icon: Icons.Layers, minRole: "admin" },
     { id: "notifications", label: "Notifications", icon: Icons.Bell, minRole: "analyst" },
+    { id: "osquery", label: "osquery agents", icon: Icons.Monitor, minRole: "analyst" },
     { id: "users", label: "Users & RBAC", icon: Icons.Lock, minRole: "admin" },
     { id: "system", label: "System", icon: Icons.Server },
   ];
@@ -667,6 +669,7 @@ export function Settings({ initialTab }) {
           {active === "sla-alert" && <SLAAlertPanel/>}
           {active === "integrations" && <IntegrationsPanel/>}
           {active === "notifications" && <NotificationPrefsPanel/>}
+          {active === "osquery" && <OsqueryPanel/>}
           {active === "users" && <UsersPanel/>}
           {active === "system" && <SystemPanel/>}
         </div>

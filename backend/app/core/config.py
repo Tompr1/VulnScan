@@ -107,6 +107,20 @@ class Settings(BaseModel):
     PROBE_UPDATE_PICKUP_SECONDS: int = int(os.getenv("PROBE_UPDATE_PICKUP_SECONDS", "600"))
     PROBE_UPDATE_RUN_SECONDS: int = int(os.getenv("PROBE_UPDATE_RUN_SECONDS", "3600"))
 
+    # osquery agents on the clients' devices (app.osquery). They reach the
+    # agent gateway, a process of its own, at /agent/<client public id>/….
+    # Its API is refused over plain HTTP unless this is turned off.
+    OSQUERY_REQUIRE_HTTPS: bool = os.getenv("OSQUERY_REQUIRE_HTTPS", "true").lower() in ("true", "1", "yes")
+    # Password of the gateway's own database role (v0cday_gateway), created
+    # by the backend at start. scripts/deploy.sh generates it.
+    OSQUERY_GATEWAY_DB_PASSWORD: str = os.getenv("OSQUERY_GATEWAY_DB_PASSWORD", "")
+    # Devices pending or active per client, unless set for the client.
+    OSQUERY_MAX_DEVICES_PER_CLIENT: int = int(os.getenv("OSQUERY_MAX_DEVICES_PER_CLIENT", "5000"))
+    # Enrollment attempts per minute from one address (a whole office behind
+    # one NAT address enrolls at once after a mass deployment: osquery
+    # retries, so a burst is only spread out).
+    OSQUERY_ENROLLMENTS_PER_MINUTE: int = int(os.getenv("OSQUERY_ENROLLMENTS_PER_MINUTE", "120"))
+
     NEO4J_URI: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
     NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")
     NEO4J_PASSWORD: str = os.getenv("NEO4J_PASSWORD", "password")

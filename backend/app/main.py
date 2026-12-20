@@ -37,6 +37,7 @@ from app.api.routes_activity_alerts import router as activity_alerts_router
 from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
+from app.api.routes_osquery import router as osquery_router
 from app.api.validation import install_validation_error_handler
 from app.core.production import check_production_settings
 
@@ -468,6 +469,18 @@ def _run_migrations(db: Session) -> None:
             logger.warning("Migration skipped (%s): %.120s", type(exc).__name__, sql.strip())
 
 
+def _ensure_osquery_gateway_role(db: Session) -> None:
+    """The osquery agent gateway's own database role, with its rights and
+    the row-level security keeping it inside one client (app.osquery.database)."""
+    from app.osquery.database import ensure_gateway_role
+
+    try:
+        ensure_gateway_role(db, settings.OSQUERY_GATEWAY_DB_PASSWORD)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("osquery gateway role not set up (%s): %s", type(exc).__name__, exc)
+
+
 def _ensure_first_client(db: Session) -> None:
     """A first client so that a fresh platform can be used at once. Clients
     are then managed from Access: one renamed or deleted is not re-created."""
@@ -494,6 +507,7 @@ def startup() -> None:
             db.rollback()
 
         _run_migrations(db)
+        _ensure_osquery_gateway_role(db)
 
         # Add scan_schedules table migration
         try:
@@ -1199,4 +1213,5 @@ app.include_router(activity_alerts_router)
 app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)
+app.include_router(osquery_router)
 

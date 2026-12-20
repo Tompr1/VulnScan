@@ -1,0 +1,174 @@
+"""
+Le rôle PostgreSQL de la passerelle des agents (PostgreSQL seulement :
+lancer avec V0CDAY_TEST_DATABASE_URL).
+
+La base elle-même garde la passerelle dans un client à la fois : même une
+requête fautive ou un code détourné ne lit ni n'écrit les appareils d'un
+autre client, et rien d'autre que les tables osquery n'est accessible.
+"""
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import sessionmaker
+
+from app.db import models
+from app.osquery import keys
+from app.osquery.database import GATEWAY_ROLE, ensure_gateway_role, scope_to_client
+from app.osquery.gateway import OsqueryGateway
+from app.osquery.protocol import HostFacts
+from tests.fakes import FakeClock
+from tests.integration.conftest import POSTGRES_URL
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not POSTGRES_URL, reason="PostgreSQL seulement (V0CDAY_TEST_DATABASE_URL)"),
+]
+
+MOT_DE_PASSE = "mot-de-passe-de-la-passerelle-'quote"
+
+
+@pytest.fixture
+def base(db, workspace):
+    """Deux clients avec chacun un appareil, et le rôle de la passerelle."""
+    db.add_all([
+        models.OsquerySettings(id=1, workspace_id=1, public_id="clientAaaaaaaaa01", enroll_secret_hash=keys.digest("sa"),
+                               enroll_secret_enc="chiffre-a"),
+        models.OsquerySettings(id=2, workspace_id=2, public_id="clientBbbbbbbbb02", enroll_secret_hash=keys.digest("sb"),
+                               enroll_secret_enc="chiffre-b"),
+    ])
+    db.flush()
+    db.add_all([
+        models.OsqueryNode(id=1, workspace_id=1, settings_id=1, host_identifier="pc-a", status="active", hostname="pc-a"),
+        models.OsqueryNode(id=2, workspace_id=2, settings_id=2, host_identifier="pc-b", status="active", hostname="pc-b"),
+        models.User(id=50, email="admin@corp.local", password_hash="x"),
+    ])
+    db.commit()
+    assert ensure_gateway_role(db, MOT_DE_PASSE)
+    return db
+
+
+@pytest.fixture
+def passerelle_db(base):
+    url = make_url(POSTGRES_URL).set(username=GATEWAY_ROLE, password=MOT_DE_PASSE)
+    engine = create_engine(url)
+    yield sessionmaker(bind=engine, autoflush=False)
+    engine.dispose()
+
+
+def refuse(session, sql, **params) -> bool:
+    try:
+        session.execute(text(sql), params)
+        session.commit()
+        return False
+    except DBAPIError:
+        session.rollback()
+        return True
+
+
+def test_sans_client_designe_la_passerelle_ne_voit_aucun_appareil(passerelle_db):
+    with passerelle_db() as session:
+        assert session.execute(text("SELECT count(*) FROM osquery_nodes")).scalar_one() == 0
+
+
+def test_une_fois_le_client_designe_la_passerelle_ne_voit_que_ses_appareils(passerelle_db):
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+
+        visibles = session.execute(text("SELECT hostname FROM osquery_nodes ORDER BY id")).scalars().all()
+        par_le_voisin = session.execute(text("SELECT count(*) FROM osquery_nodes WHERE workspace_id = 2")).scalar_one()
+
+    assert visibles == ["pc-a"] and par_le_voisin == 0
+
+
+def test_la_designation_du_client_ne_dure_que_la_transaction(passerelle_db):
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+        session.commit()
+
+        assert session.execute(text("SELECT count(*) FROM osquery_nodes")).scalar_one() == 0
+
+
+def test_la_passerelle_ne_peut_ni_creer_ni_modifier_un_appareil_d_un_autre_client(passerelle_db, base):
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+        creation = refuse(session, "INSERT INTO osquery_nodes (workspace_id, settings_id, host_identifier, status, "
+                                   "first_enrolled_at, last_enrolled_at, enroll_count) "
+                                   "VALUES (2, 2, 'intrus', 'active', now(), now(), 1)")
+        scope_to_client(session, 1)
+        modifies = session.execute(text("UPDATE osquery_nodes SET hostname = 'pirate' WHERE id = 2")).rowcount
+        session.commit()
+        scope_to_client(session, 1)
+        deplacement = refuse(session, "UPDATE osquery_nodes SET workspace_id = 2 WHERE id = 1")
+
+    base.expire_all()
+    assert creation and modifies == 0 and deplacement
+    assert [(n.id, n.workspace_id, n.hostname) for n in base.query(models.OsqueryNode).order_by(models.OsqueryNode.id)] == [
+        (1, 1, "pc-a"), (2, 2, "pc-b")]
+
+
+def test_la_passerelle_n_ecrit_pas_d_evenement_chez_un_autre_client(passerelle_db):
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+
+        assert refuse(session, "INSERT INTO osquery_node_events (workspace_id, kind, host_identifier, detail, at) "
+                               "VALUES (2, 'enrolled', 'x', '', now())")
+
+
+def test_la_passerelle_ne_supprime_aucun_appareil(passerelle_db):
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+
+        assert refuse(session, "DELETE FROM osquery_nodes WHERE id = 1")
+
+
+def test_la_passerelle_ne_lit_pas_le_secret_chiffre(passerelle_db):
+    with passerelle_db() as session:
+        assert refuse(session, "SELECT enroll_secret_enc FROM osquery_settings")
+        assert refuse(session, "SELECT * FROM osquery_settings")
+        lisible = session.execute(text("SELECT public_id, enroll_secret_hash FROM osquery_settings ORDER BY id")).all()
+
+    assert [r.public_id for r in lisible] == ["clientAaaaaaaaa01", "clientBbbbbbbbb02"]
+
+
+def test_la_passerelle_ne_modifie_pas_les_reglages_des_clients(passerelle_db):
+    with passerelle_db() as session:
+        assert refuse(session, "UPDATE osquery_settings SET require_approval = false")
+
+
+@pytest.mark.parametrize("table", ["users", "credentials", "findings", "workspaces", "audit_logs", "probes",
+                                   "inventory_devices", "workspace_settings", "scan_jobs", "integrations"])
+def test_la_passerelle_n_accede_a_aucune_autre_table(passerelle_db, table):
+    with passerelle_db() as session:
+        assert refuse(session, f"SELECT 1 FROM {table} LIMIT 1")
+
+
+def test_le_role_de_la_passerelle_n_a_aucun_privilege_d_administration(base):
+    role = base.execute(text(
+        "SELECT rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolreplication FROM pg_roles WHERE rolname = :r"
+    ), {"r": GATEWAY_ROLE}).one()
+
+    assert tuple(role) == (False, False, False, False, False)
+
+
+def test_recreer_le_role_a_chaque_demarrage_ne_change_rien(base, passerelle_db):
+    assert ensure_gateway_role(base, MOT_DE_PASSE)
+
+    with passerelle_db() as session:
+        scope_to_client(session, 2)
+        assert session.execute(text("SELECT hostname FROM osquery_nodes")).scalars().all() == ["pc-b"]
+
+
+def test_la_passerelle_inscrit_et_reconnait_les_appareils_avec_son_seul_role(passerelle_db, base):
+    passerelle = OsqueryGateway(passerelle_db, FakeClock().utc_now, default_max_devices=100)
+
+    a = passerelle.enroll("clientAaaaaaaaa01", "sa", "uuid-commun", HostFacts(hostname="nouveau-a"), "10.0.0.1")
+    b = passerelle.enroll("clientBbbbbbbbb02", "sb", "uuid-commun", HostFacts(hostname="nouveau-b"), "10.0.0.2")
+    croise = passerelle.enroll("clientBbbbbbbbb02", "sa", "uuid-autre", HostFacts(), "10.0.0.3")
+
+    assert a.node_key and b.node_key and croise.node_key is None
+    assert passerelle.authenticate("clientAaaaaaaaa01", a.node_key, "10.0.0.1").workspace_id == 1
+    assert passerelle.authenticate("clientBbbbbbbbb02", a.node_key, "10.0.0.1") is None
+    base.expire_all()
+    assert sorted((n.workspace_id, n.hostname) for n in base.query(models.OsqueryNode)) == [
+        (1, "nouveau-a"), (1, "pc-a"), (2, "nouveau-b"), (2, "pc-b")]

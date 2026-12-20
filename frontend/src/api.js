@@ -523,6 +523,19 @@ export const inventoryApi = {
   saveAlertSettings: (body) => api("/inventory/alert-settings", { method: "PUT", body }),
 };
 
+// osquery agents of the client's devices (app.osquery).
+export const osqueryApi = {
+  settings:     ()     => api("/osquery/settings"),
+  saveSettings: (body) => api("/osquery/settings", { method: "PUT", body }),
+  enrollSecret: ()     => api("/osquery/settings/enroll-secret"),
+  rotateSecret: (graceHours) => api("/osquery/settings/rotate-secret", { method: "POST", body: { grace_hours: graceHours } }),
+  nodes:        ()     => api("/osquery/nodes"),
+  events:       ()     => api("/osquery/events?limit=30"),
+  approve:      (id)   => api(`/osquery/nodes/${id}/approve`, { method: "POST" }),
+  block:        (id)   => api(`/osquery/nodes/${id}/block`, { method: "POST" }),
+  forget:       (id)   => api(`/osquery/nodes/${id}`, { method: "DELETE" }),
+};
+
 // Directory accounts of the client's Entra tenants (app.identity).
 export const identitiesApi = {
   list: ({ q, accountType, enabled } = {}) => {

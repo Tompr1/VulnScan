@@ -198,6 +198,14 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("PUT", "/probes/clients/{workspace_id}/execution"): Action("probe.client_execution_updated", "Changed where a client's scans run", _B, "client", ("workspace_id",)),
     ("PUT", "/probes/clients/{workspace_id}/allowlist"): Action("probe.client_networks_updated", "Changed the networks a client's scans may reach", _B, "client", ("workspace_id",)),
     ("POST", "/probe/v1/enroll"): Action("probe.enrolled", "A probe enrolled", _B, "probe"),
+
+    # osquery agents (the devices enroll through the agent gateway, a process of its own)
+    ("PUT", "/osquery/settings"): Action("osquery.settings_updated", "Changed the osquery settings", _P),
+    ("GET", "/osquery/settings/enroll-secret"): Action("osquery.secret_read", "Read the osquery enrollment secret", _P),
+    ("POST", "/osquery/settings/rotate-secret"): Action("osquery.secret_rotated", "Replaced the osquery enrollment secret", _P),
+    ("POST", "/osquery/nodes/{node_id}/approve"): Action("osquery.device_approved", "Approved an osquery device", _D, "osquery_device", ("node_id",)),
+    ("POST", "/osquery/nodes/{node_id}/block"): Action("osquery.device_blocked", "Blocked an osquery device", _D, "osquery_device", ("node_id",)),
+    ("DELETE", "/osquery/nodes/{node_id}"): Action("osquery.device_forgotten", "Forgot a blocked osquery device", _D, "osquery_device", ("node_id",)),
     ("POST", "/probe/v1/jobs/{job_id}/report"): Action("probe.scan_reported", "A probe reported a scan", _B, "scan", ("job_id",)),
     ("POST", "/probe/v1/discoveries/{discovery_id}/report"): Action("probe.discovery_reported", "A probe reported a discovery", _B, "discovery", ("discovery_id",)),
 }

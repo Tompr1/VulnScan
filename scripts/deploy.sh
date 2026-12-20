@@ -138,6 +138,11 @@ complete_env_file() {
     log "Adding a random REDIS_PASSWORD to .env"
     set_env_value REDIS_PASSWORD "$(openssl rand -hex 24)"
   fi
+  # The osquery agent gateway's own database role (created by the backend).
+  if [[ -z "$(env_value OSQUERY_GATEWAY_DB_PASSWORD)" ]]; then
+    log "Adding a random OSQUERY_GATEWAY_DB_PASSWORD to .env"
+    set_env_value OSQUERY_GATEWAY_DB_PASSWORD "$(openssl rand -hex 24)"
+  fi
   [[ "$DEPLOY_STACK" == prod ]] || return 0
   if [[ "$(env_value PUBLIC_HOST)" != "$PUBLIC_HOST" ]]; then
     log "Production: UI and API at https://$PUBLIC_HOST"

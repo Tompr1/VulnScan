@@ -8,7 +8,10 @@
 # - Postgres, Redis and Neo4j publish no port; Redis requires a password;
 # - the API is published on 127.0.0.1 only (health checks, bootstrap);
 # - code is baked in the images: no source mount, no --reload;
-# - APP_ENV=production: the API refuses to start with an unsafe setting.
+# - APP_ENV=production: the API refuses to start with an unsafe setting;
+# - the osquery agents of the clients' devices reach their own process, the
+#   agent gateway, on a network of its own: it reaches Caddy and Postgres
+#   (with a role limited to the osquery tables), never Redis, Neo4j or the API.
 # Same project name and volumes as development: switching keeps the data.
 name: v0cday-platform
 
@@ -36,6 +39,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-app}
     volumes: [db_data:/var/lib/postgresql/data]
+    networks: [default, agents]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app}"]
       interval: 5s
@@ -125,6 +129,41 @@ services:
       - ./scripts:/scripts:ro
     command: ["sh", "-c", "rq worker --url \"$$REDIS_URL\" datasets"]
 
+  # The only process the clients' osquery agents talk to (app.osquery.gateway_app).
+  # No .env, no data volume: its database role and nothing else.
+  agent-gateway:
+    image: v0cday-backend:latest
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+      # The backend creates the gateway's database role when it starts.
+      backend: {condition: service_healthy}
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg2://v0cday_gateway:${OSQUERY_GATEWAY_DB_PASSWORD:?set OSQUERY_GATEWAY_DB_PASSWORD in .env}@db:5432/${POSTGRES_DB:-app}
+      DB_POOL_SIZE: "5"
+      DB_MAX_OVERFLOW: "5"
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.0/8,::1/128,172.16.0.0/12}
+      OSQUERY_REQUIRE_HTTPS: "true"
+      OSQUERY_MAX_DEVICES_PER_CLIENT: ${OSQUERY_MAX_DEVICES_PER_CLIENT:-5000}
+      OSQUERY_ENROLLMENTS_PER_MINUTE: ${OSQUERY_ENROLLMENTS_PER_MINUTE:-120}
+      PYTHONDONTWRITEBYTECODE: "1"
+    command: ["uvicorn", "app.osquery.gateway_app:app", "--host", "0.0.0.0", "--port", "8890", "--workers", "2",
+              "--no-server-header"]
+    user: "65534:65534"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [agents]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8890/healthz')\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
   web:
     build:
       context: ./frontend
@@ -137,7 +176,9 @@ services:
       PUBLIC_HOST: ${PUBLIC_HOST:?set PUBLIC_HOST in .env (domain name or IP of the platform)}
       CADDY_TLS: ${CADDY_TLS:-internal}
       BACKEND_UPSTREAM: backend:8888
+      AGENT_GATEWAY_UPSTREAM: agent-gateway:8890
     ports: ["80:80", "443:443", "443:443/udp"]
+    networks: [default, agents]
     # The folder, not the file: a deploy replaces the Caddyfile by a new file
     # (rsync), and a single-file mount would keep showing the old one.
     # --watch reloads it when it changes (the admin API is off).
@@ -147,6 +188,11 @@ services:
       - caddy_data:/data        # certificates, and the internal CA's root
       - caddy_config:/config
     logging: *logging
+
+networks:
+  default:
+  # Caddy, the agent gateway and Postgres only.
+  agents:
 
 volumes:
   db_data:

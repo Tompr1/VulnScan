@@ -1,0 +1,135 @@
+"""
+The agent gateway: the only process osquery agents talk to.
+
+    uvicorn app.osquery.gateway_app:app --port 8890
+
+It runs apart from the platform's API, with nothing of the platform but
+its own database role (DATABASE_URL names it): no SECRET_KEY, no Redis, no
+data volume. A device that takes it over reaches the osquery tables of the
+client whose address it called, nothing more.
+
+Every route sits under /agent/<public_id>/v1/: the public id names the
+client, and the client is never read from the body.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from app.core.config import settings
+from app.core.net import client_ip, is_https
+from app.core.production import PRODUCTION
+from app.db.session import SessionLocal
+from app.osquery.enrollment import Refusal
+from app.osquery.gateway import OsqueryGateway
+from app.osquery.limits import BodyLimit, SlidingWindow
+from app.osquery.protocol import HostFacts, invalid
+
+logger = logging.getLogger("v0cday.osquery.gateway")
+
+# Enrollments are small; result logs (phase 1) are sent in batches.
+MAX_BODY_BYTES = 8 * 1024 * 1024
+_PUBLIC_ID = re.compile(r"^[A-Za-z0-9]{8,64}$")
+
+# A refusal answered with node_invalid, as osquery expects, and the status
+# that tells an operator reading logs why.
+_REFUSALS = {
+    Refusal.UNKNOWN_CLIENT: 404,
+    Refusal.WRONG_SECRET: 401,
+    Refusal.NO_IDENTIFIER: 400,
+    Refusal.BLOCKED: 403,
+    Refusal.TOO_MANY_DEVICES: 403,
+    Refusal.RETRY: 503,
+}
+
+
+class UnsafeGatewayConfiguration(RuntimeError):
+    pass
+
+
+def check_gateway_settings() -> None:
+    if (settings.APP_ENV or "").lower() == PRODUCTION and not settings.OSQUERY_REQUIRE_HTTPS:
+        raise UnsafeGatewayConfiguration("Refusing to start in production: OSQUERY_REQUIRE_HTTPS is off")
+
+
+def build_gateway() -> OsqueryGateway:
+    return OsqueryGateway(SessionLocal, lambda: datetime.now(timezone.utc), settings.OSQUERY_MAX_DEVICES_PER_CLIENT)
+
+
+def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindow | None = None) -> FastAPI:
+    check_gateway_settings()
+    gateway = gateway or build_gateway()
+    enroll_limit = enroll_limit or SlidingWindow(settings.OSQUERY_ENROLLMENTS_PER_MINUTE, 60, time.monotonic)
+    app = FastAPI(title="v0cday agent gateway", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES)
+
+    @app.exception_handler(HTTPException)
+    async def _http_error(_request: Request, exc: HTTPException):
+        return JSONResponse(invalid(str(exc.detail)) if exc.status_code in (401, 404) else {"error": str(exc.detail)},
+                            status_code=exc.status_code)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_request: Request, exc: Exception):
+        logger.exception("Agent gateway error: %s", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+    @app.get("/healthz")
+    def healthz():
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+        return {"ok": True}
+
+    @app.post("/agent/{public_id}/v1/enroll")
+    async def enroll(public_id: str, request: Request):
+        """osquery's enrollment: the client's secret and the device's host
+        identifier, traded for the device's node key."""
+        _require_secure(request)
+        _require_public_id(public_id)
+        ip = client_ip(request)
+        if not enroll_limit.allow(ip):
+            return JSONResponse({"error": "too many enrollments from this address, try again later"}, status_code=429)
+        body = await _json_body(request)
+        # Database work off the event loop.
+        enrolled = await run_in_threadpool(gateway.enroll, public_id, _str(body.get("enroll_secret")),
+                                           body.get("host_identifier"), HostFacts.of(body.get("host_details")), ip)
+        if enrolled.node_key is None:
+            logger.info("Enrollment refused (%s) at %s from %s", enrolled.refusal, public_id[:6], ip)
+            return JSONResponse(invalid(enrolled.refusal.value), status_code=_REFUSALS[enrolled.refusal])
+        return {"node_key": enrolled.node_key, "node_invalid": False}
+
+    return app
+
+
+def _require_secure(request: Request) -> None:
+    if settings.OSQUERY_REQUIRE_HTTPS and not is_https(request):
+        raise HTTPException(403, "The agent API is only served over HTTPS")
+
+
+def _require_public_id(public_id: str) -> None:
+    if not _PUBLIC_ID.match(public_id):
+        raise HTTPException(404, "unknown_client")
+
+
+async def _json_body(request: Request) -> dict:
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(400, "the body is not JSON") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "the body is not a JSON object")
+    return body
+
+
+def _str(value: object) -> str | None:
+    return value if isinstance(value, str) and len(value) <= 512 else None
+
+
+app = create_app()
