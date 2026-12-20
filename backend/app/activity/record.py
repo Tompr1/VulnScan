@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
@@ -54,6 +54,21 @@ def describe(
     notes.setdefault("details", {}).update(details)
 
 
+def changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What differs, as {field: {"from": …, "to": …}}. Never give it a secret:
+    name the secrets replaced in ``replaced=[…]`` instead."""
+    return {
+        name: {"from": before.get(name), "to": after.get(name)}
+        for name in {**before, **after} if before.get(name) != after.get(name)
+    }
+
+
+def some(names: Iterable[Any], limit: int = 50) -> list[str]:
+    """The names, the first ones only when there are too many for a row."""
+    names = [public_url(str(name)) for name in names]
+    return names if len(names) <= limit else [*names[:limit], f"… and {len(names) - limit} more"]
+
+
 def signed_in(request: Request, claims: Mapping[str, Any]) -> None:
     """The session this request opened, or moved to another client: the row
     is recorded under it, and not under the token received (if any)."""
@@ -75,7 +90,7 @@ def record_background(
         db.add(models.AuditLog(
             workspace_id=workspace_id, workspace_name=client.name if client else "", actor_email=SYSTEM,
             event=action.code, action=SYSTEM, outcome=SUCCESS, resource_type=action.subject,
-            resource_id=_text(resource_id), resource=_text(_public(resource)), details_json=_details(details),
+            resource_id=_text(resource_id), resource=_text(public_url(resource)), details_json=_details(details),
         ))
         db.commit()
     except Exception as exc:
@@ -105,7 +120,7 @@ def activity_entry(action: Action, request: Request, status_code: int, ip: str) 
         "status_code": status_code,
         "resource_type": action.subject,
         "resource_id": _text(notes.get("resource_id", _subject_id(action, request.path_params))),
-        "resource": _text(_public(notes.get("resource", ""))),
+        "resource": _text(public_url(notes.get("resource", ""))),
         "details_json": _details(notes.get("details", {})),
         "ip": ip[:64],
         "user_agent": request.headers.get("User-Agent", "")[:_MAX_USER_AGENT],
@@ -134,7 +149,7 @@ def _details(details: Mapping[str, Any]) -> str:
     return json.dumps(redact(dict(details)), ensure_ascii=False, default=str)
 
 
-def _public(resource: str) -> str:
+def public_url(resource: str) -> str:
     """A URL may carry a login ("https://user:pass@…") or a key in its query:
     neither belongs in the log."""
     if "://" not in resource:

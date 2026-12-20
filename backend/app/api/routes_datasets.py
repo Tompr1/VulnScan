@@ -4,11 +4,12 @@ import os
 import uuid
 
 import redis
-from fastapi import APIRouter, Depends, HTTPException, File, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, File, Query, Request, UploadFile
 from pydantic import BaseModel
 from rq import Queue
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe
 from app.api.deps import get_db, require_global_admin, require_shared_reader
 from app.core.config import settings
 from app.core.job_queue import get_job_queue
@@ -42,6 +43,11 @@ _CANONICAL_PATHS = {
 
 # Fields a global admin may change on a dataset record.
 _EDITABLE_FIELDS = {"name", "kind", "path", "enabled"}
+
+
+def _said(d: models.CveDataset) -> dict:
+    """What the activity log says of a dataset."""
+    return {"name": d.name, "kind": d.kind, "path": d.path, "enabled": d.enabled}
 
 
 def _queue_ti_rebuild() -> None:
@@ -143,6 +149,7 @@ def list_datasets(user=Depends(require_shared_reader("admin", "analyst", "viewer
 
 @router.post("")
 def create_dataset(
+    request: Request,
     body: DatasetCreate,
     user=Depends(require_global_admin),
     db: Session = Depends(get_db),
@@ -156,11 +163,13 @@ def create_dataset(
     db.add(d)
     db.commit()
     db.refresh(d)
+    describe(request, resource=d.name, resource_id=d.id, **_said(d))
     return {"id": d.id}
 
 
 @router.post("/upload")
 def upload_dataset(
+    request: Request,
     file: UploadFile = File(...),
     kind: str = Query(...),
     name: str = Query(""),
@@ -173,6 +182,7 @@ def upload_dataset(
     # A plain def: validating a large file runs in a worker thread, not on
     # the event loop every other request waits on.
     content = file.file.read()
+    describe(request, resource=name, kind=kind, file=file.filename, size_bytes=len(content))
     try:
         json.loads(content)
     except Exception:
@@ -195,6 +205,7 @@ def upload_dataset(
     db.add(d)
     db.commit()
     db.refresh(d)
+    describe(request, resource_id=d.id)
     if kind in _TI_FEEDER_KINDS:
         _queue_ti_rebuild()
     return {"dataset_id": d.id, "path": filepath}
@@ -202,6 +213,7 @@ def upload_dataset(
 
 @router.patch("/{ds_id}")
 def update_dataset(
+    request: Request,
     ds_id: int,
     body: dict,
     user=Depends(require_global_admin),
@@ -210,9 +222,12 @@ def update_dataset(
     d = db.get(models.CveDataset, ds_id)
     if not d:
         raise HTTPException(status_code=404, detail="Not found")
+    before = _said(d)
+    describe(request, resource=d.name)
     for k, v in body.items():
         if k in _EDITABLE_FIELDS:
             setattr(d, k, v)
+    describe(request, changes=changed(before, _said(d)))
     db.commit()
     if d.kind in _TI_FEEDER_KINDS and "enabled" in body:
         _queue_ti_rebuild()
@@ -221,6 +236,7 @@ def update_dataset(
 
 @router.patch("/{ds_id}/toggle")
 def toggle_dataset(
+    request: Request,
     ds_id: int,
     user=Depends(require_global_admin),
     db: Session = Depends(get_db),
@@ -228,6 +244,7 @@ def toggle_dataset(
     d = db.get(models.CveDataset, ds_id)
     if not d:
         raise HTTPException(status_code=404, detail="Not found")
+    describe(request, resource=d.name, changes=changed({"enabled": d.enabled}, {"enabled": not d.enabled}))
     d.enabled = not d.enabled
     db.commit()
     if d.kind in _TI_FEEDER_KINDS:
@@ -237,6 +254,7 @@ def toggle_dataset(
 
 @router.delete("/{ds_id}")
 def delete_dataset(
+    request: Request,
     ds_id: int,
     user=Depends(require_global_admin),
     db: Session = Depends(get_db),
@@ -246,6 +264,7 @@ def delete_dataset(
         raise HTTPException(status_code=404, detail="Not found")
 
     kind = d.kind
+    describe(request, resource=d.name, **_said(d))
 
     # Only delete the file if no other dataset record shares the same path
     # and the file is NOT a canonical dataset file (those are managed by the
@@ -298,6 +317,7 @@ def _job_status(r):
 
 @router.post("/refresh")
 def refresh_datasets(
+    request: Request,
     body: dict = {},
     user: dict = Depends(require_global_admin),
 ):
@@ -309,6 +329,7 @@ def refresh_datasets(
     elif "kinds" in body:
         kinds = body["kinds"]
 
+    describe(request, kinds=kinds or "all")
     if kinds:
         invalid = set(kinds) - _VALID_KINDS
         if invalid:

@@ -56,8 +56,10 @@ export function Dashboard({ openDrawer, setPage }) {
     let cancelled = false;
     (async () => {
       try {
-        const [allJobs, s, ti] = await Promise.all([
+        const [allJobs, latest, s, ti] = await Promise.all([
           scanApi.listJobs(),
+          // Findings of the most recent done job, for the priority list
+          scanApi.latestFindings().catch(() => null),
           settingsApi.stats().catch(() => null),
           threatIntelApi.stats().catch(() => null),
         ]);
@@ -66,18 +68,7 @@ export function Dashboard({ openDrawer, setPage }) {
         setStats(s);
         setTiStats(ti);
 
-        // Pull findings from the most recent done job for the priority list
-        const lastDone = (allJobs || []).find(j => j.status === "done");
-        if (lastDone) {
-          try {
-            const detail = await scanApi.getJob(lastDone.id);
-            if (!cancelled) {
-              const all = (detail.findings || []).map(f => ({ ...f, _target: detail.job.target }));
-              all.sort((a, b) => (b.risk_score || 0) - (a.risk_score || 0));
-              setRecentFindings(all.slice(0, 5));
-            }
-          } catch {}
-        }
+        setRecentFindings((latest?.findings || []).map(x => ({ ...x, _target: latest.target })));
       } catch (e) {
         if (!cancelled) setError(e.message);
       } finally {

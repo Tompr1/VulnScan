@@ -4,7 +4,9 @@ The name of every action the activity log records.
 A request is named after its route ("POST /scan/jobs" is "scan.launched"),
 so the log reads as actions and not as URLs. Every route that changes
 something must be listed here, in ``ACTIONS`` or in ``UNRECORDED``: a test
-discovers the application's routes and fails on a missing one.
+discovers the application's routes and fails on a missing one. Of the routes
+that only read, the log keeps the files taken out of the platform and the
+records of one machine, device, account or scan; not the lists and dashboards.
 """
 from __future__ import annotations
 
@@ -20,6 +22,8 @@ class Category(str, Enum):
     ACCESS = "access"  # accounts, groups, grants
     SETTINGS = "settings"  # settings, credentials, connections, shared datasets
     PROBE = "probe"
+    VIEW = "view"  # reading a sensitive record; its page polls, so it is recorded once in a while
+    EXPORT = "export"  # data leaving the platform as a file
     OTHER = "other"
 
 
@@ -35,8 +39,9 @@ class Action:
 # A request to change something at an address the application does not have.
 UNKNOWN = Action("request.unknown", "Request to an unknown address", Category.OTHER)
 
-_S, _C, _N, _D, _A, _P, _B = (
+_S, _C, _N, _D, _A, _P, _B, _V, _E = (
     Category.SESSION, Category.CLIENT, Category.SCAN, Category.DATA, Category.ACCESS, Category.SETTINGS, Category.PROBE,
+    Category.VIEW, Category.EXPORT,
 )
 
 ACTIONS: dict[tuple[str, str], Action] = {
@@ -105,6 +110,17 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("POST", "/business-context/cmdb/import"): Action("cmdb.imported", "Imported a CMDB", _D),
     ("DELETE", "/business-context/cmdb"): Action("cmdb.deleted", "Deleted the imported CMDB", _D),
     ("POST", "/business-context/cmdb/add-targets"): Action("cmdb.targets_added", "Added CMDB items as targets", _D),
+
+    # Sensitive records read
+    ("GET", "/scan/jobs/{job_id}"): Action("scan.viewed", "Viewed a scan", _V, "scan", ("job_id",)),
+    ("GET", "/assets/targets/overview"): Action("target.viewed", "Viewed a machine", _V, "target"),
+    ("GET", "/inventory/devices/{device_id}"): Action("device.viewed", "Viewed a device", _V, "device", ("device_id",)),
+    ("GET", "/inventory/identities/{account_id}"): Action("identity.viewed", "Viewed a directory account", _V, "identity", ("account_id",)),
+
+    # Files taken out of the platform
+    ("GET", "/reports/{job_id}/download"): Action("report.downloaded", "Downloaded a scan report", _E, "scan", ("job_id",)),
+    ("GET", "/business-context/services/report"): Action("business.service_report_downloaded", "Downloaded the report of a service", _E, "business_service"),
+    ("GET", "/business-context/cmdb/export"): Action("cmdb.exported", "Exported the CMDB", _E),
 
     # Accounts and rights
     ("POST", "/access/users"): Action("user.created", "Created an account", _A, "user"),

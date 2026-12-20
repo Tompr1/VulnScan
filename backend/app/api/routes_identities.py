@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe
 from app.api.deps import get_db, require_role
 from app.api.schemas.inventory import IdentityAuditPolicyRequest
 from app.core.workspace_settings import IDENTITY_AUDIT_KEY, get_workspace_setting, set_workspace_setting
@@ -56,14 +57,17 @@ def get_audit_policy(user=Depends(require_role("admin", "analyst", "viewer")), d
 
 
 @router.put("/audit-policy")
-def put_audit_policy(body: IdentityAuditPolicyRequest, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+def put_audit_policy(request: Request, body: IdentityAuditPolicyRequest, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
     policy = IdentityAuditPolicy(**{**body.model_dump(), "emergency_accounts": tuple(body.emergency_accounts)})
+    before = IdentityAuditPolicy.from_stored(get_workspace_setting(db, user["ws"], IDENTITY_AUDIT_KEY, {}))
+    describe(request, changes=changed(before.to_stored(), policy.to_stored()))
     set_workspace_setting(db, user["ws"], IDENTITY_AUDIT_KEY, policy.to_stored())
     return policy.to_stored()
 
 
 @router.get("/{account_id}")
 def account_detail(
+    request: Request,
     account_id: int,
     user=Depends(require_role("admin", "analyst", "viewer")),
     read_model: SqlDirectoryReadModel = Depends(get_directory_read_model),
@@ -73,4 +77,5 @@ def account_detail(
     account = read_model.account_detail(user["ws"], account_id)
     if account is None:
         raise HTTPException(404, "account not found")
+    describe(request, resource=account["user_principal_name"], name=account["display_name"])
     return account

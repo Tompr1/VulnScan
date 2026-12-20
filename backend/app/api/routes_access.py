@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.access.client_deletion import client_rows, delete_client_rows
 from app.access.domain import Grant, Role
 from app.access.repository import SqlAccessRepository
-from app.activity.record import describe
+from app.activity.record import changed, describe, some
 from app.api.deps import get_db, require_global_admin, require_user
 from app.api.routes_scan import get_cancellation_signal
 from app.core.auth import require_auth
@@ -57,18 +57,22 @@ def list_clients(db: Session = Depends(get_db)):
 
 
 @router.post("/clients", status_code=201)
-def create_client(body: NameBody, db: Session = Depends(get_db)):
+def create_client(request: Request, body: NameBody, db: Session = Depends(get_db)):
+    describe(request, resource=body.name)
     name = _unique_name(db, models.Workspace, body.name)
     client = models.Workspace(name=name)
     db.add(client)
     db.commit()
+    describe(request, resource=client.name, resource_id=client.id)
     logger.info("Client created: #%d %s", client.id, name)
     return {"id": client.id, "name": client.name}
 
 
 @router.patch("/clients/{client_id}")
-def rename_client(client_id: int, body: NameBody, db: Session = Depends(get_db)):
+def rename_client(request: Request, client_id: int, body: NameBody, db: Session = Depends(get_db)):
     client = _get(db, models.Workspace, client_id, "Client")
+    before = client.name
+    describe(request, resource=before, changes=changed({"name": before}, {"name": body.name.strip()}))
     client.name = _unique_name(db, models.Workspace, body.name, exclude_id=client_id)
     db.commit()
     return {"id": client.id, "name": client.name}
@@ -103,6 +107,7 @@ def client_data(client_id: int, db: Session = Depends(get_db)):
 
 @router.delete("/clients/{client_id}")
 def delete_client(
+    request: Request,
     client_id: int,
     confirm: str = "",
     db: Session = Depends(get_db),
@@ -113,6 +118,7 @@ def delete_client(
     reports, devices, settings, access. `confirm` must repeat the client's
     name. Running scans are told to stop; the accounts stay."""
     client = _get(db, models.Workspace, client_id, "Client")
+    describe(request, resource=client.name, access_removed=_grants_said(db, models.AccessGrant.workspace_id == client_id))
     if confirm.strip() != client.name:
         raise HTTPException(400, f"Type the client's name ('{client.name}') to confirm the deletion")
     if db.query(models.Workspace).count() == 1:
@@ -132,6 +138,7 @@ def delete_client(
     except Exception as exc:  # optional service: ids are never reused
         logger.warning("Graph of client #%d not deleted: %s", client_id, exc)
     total = sum(deleted.values())
+    describe(request, deleted_rows=total, scans_stopped=len(running))
     logger.info("Client deleted: #%d %s with %d rows (%s)", client_id, name, total,
                 ", ".join(f"{count} {table}" for table, count in sorted(deleted.items())) or "no data")
     return {"ok": True, "deleted": deleted, "total": total}
@@ -151,24 +158,30 @@ def list_client_groups(db: Session = Depends(get_db)):
 
 
 @router.post("/client-groups", status_code=201)
-def create_client_group(body: ClientGroupBody, db: Session = Depends(get_db)):
+def create_client_group(request: Request, body: ClientGroupBody, db: Session = Depends(get_db)):
     if body.name is None:
         raise HTTPException(422, "name is required")
+    describe(request, resource=body.name, clients=_names(db, models.Workspace, body.client_ids or []))
     group = models.ClientGroup(name=_unique_name(db, models.ClientGroup, body.name))
     db.add(group)
     db.flush()
     _set_members(db, models.ClientGroupMember, "client_group_id", group.id, "workspace_id",
                  _existing(db, models.Workspace, body.client_ids or [], "Client"))
     db.commit()
+    describe(request, resource_id=group.id)
     return {"id": group.id, "name": group.name, "client_ids": sorted(set(body.client_ids or []))}
 
 
 @router.patch("/client-groups/{group_id}")
-def update_client_group(group_id: int, body: ClientGroupBody, db: Session = Depends(get_db)):
+def update_client_group(request: Request, group_id: int, body: ClientGroupBody, db: Session = Depends(get_db)):
     group = _get(db, models.ClientGroup, group_id, "Client group")
+    describe(request, resource=group.name, changes=changed({"name": group.name}, {"name": (body.name or group.name).strip()}))
     if body.name is not None:
         group.name = _unique_name(db, models.ClientGroup, body.name, exclude_id=group_id)
     if body.client_ids is not None:
+        before = _members(db, models.ClientGroupMember.client_group_id, group_id, models.ClientGroupMember.workspace_id)
+        describe(request, clients_added=_names(db, models.Workspace, set(body.client_ids) - before),
+                 clients_removed=_names(db, models.Workspace, before - set(body.client_ids)))
         _set_members(db, models.ClientGroupMember, "client_group_id", group_id, "workspace_id",
                      _existing(db, models.Workspace, body.client_ids, "Client"))
     db.commit()
@@ -176,9 +189,13 @@ def update_client_group(group_id: int, body: ClientGroupBody, db: Session = Depe
 
 
 @router.delete("/client-groups/{group_id}")
-def delete_client_group(group_id: int, db: Session = Depends(get_db)):
+def delete_client_group(request: Request, group_id: int, db: Session = Depends(get_db)):
     """Its members stay; the grants given on the group go with it."""
     group = _get(db, models.ClientGroup, group_id, "Client group")
+    describe(
+        request, resource=group.name, access_removed=_grants_said(db, models.AccessGrant.client_group_id == group_id),
+        clients=_names(db, models.Workspace, _members(db, models.ClientGroupMember.client_group_id, group_id, models.ClientGroupMember.workspace_id)),
+    )
     db.query(models.AccessGrant).filter(models.AccessGrant.client_group_id == group_id).delete(synchronize_session=False)
     db.query(models.ClientGroupMember).filter(models.ClientGroupMember.client_group_id == group_id).delete(synchronize_session=False)
     db.delete(group)
@@ -218,8 +235,9 @@ def list_users(db: Session = Depends(get_db)):
 
 
 @router.post("/users", status_code=201)
-def create_user(body: UserCreateBody, db: Session = Depends(get_db)):
+def create_user(request: Request, body: UserCreateBody, db: Session = Depends(get_db)):
     email = body.email.strip()
+    describe(request, resource=email, super_admin=body.is_global_admin)
     if "@" not in email:
         raise HTTPException(422, "A valid email is required")
     _check_password(body.password)
@@ -228,12 +246,14 @@ def create_user(body: UserCreateBody, db: Session = Depends(get_db)):
     user = models.User(email=email, password_hash=hash_password(body.password), is_global_admin=body.is_global_admin)
     db.add(user)
     db.commit()
+    describe(request, resource_id=user.id)
     logger.info("User created: #%d %s (global admin: %s)", user.id, email, body.is_global_admin)
     return {"id": user.id, "email": user.email, "is_global_admin": user.is_global_admin}
 
 
 @router.patch("/users/{user_id}")
 def update_user(
+    request: Request,
     user_id: int,
     body: UserUpdateBody,
     me: models.User = Depends(require_user),
@@ -241,6 +261,13 @@ def update_user(
     db: Session = Depends(get_db),
 ):
     user = _get(db, models.User, user_id, "User")
+    describe(
+        request, resource=user.email, replaced=["password"] if body.password is not None else [],
+        changes=changed(
+            {"super_admin": user.is_global_admin},
+            {"super_admin": user.is_global_admin if body.is_global_admin is None else body.is_global_admin},
+        ),
+    )
     # The caller is a global admin: refusing to demote or delete oneself is
     # enough for the platform to always keep one.
     if body.is_global_admin is False and user.id == me.id:
@@ -257,8 +284,14 @@ def update_user(
 
 
 @router.delete("/users/{user_id}")
-def delete_user(user_id: int, me: models.User = Depends(require_user), db: Session = Depends(get_db)):
+def delete_user(request: Request, user_id: int, me: models.User = Depends(require_user), db: Session = Depends(get_db)):
     user = _get(db, models.User, user_id, "User")
+    describe(
+        request, resource=user.email, super_admin=user.is_global_admin,
+        access_removed=_grants_said(db, models.AccessGrant.user_id == user_id),
+        user_groups=_names(db, models.UserGroup, _members(
+            db, models.UserGroupMember.user_id, user_id, models.UserGroupMember.user_group_id)),
+    )
     if user.id == me.id:
         raise HTTPException(409, "You cannot delete your own account")
     db.query(models.AccessGrant).filter(models.AccessGrant.user_id == user_id).delete(synchronize_session=False)
@@ -376,24 +409,30 @@ def list_user_groups(db: Session = Depends(get_db)):
 
 
 @router.post("/user-groups", status_code=201)
-def create_user_group(body: UserGroupBody, db: Session = Depends(get_db)):
+def create_user_group(request: Request, body: UserGroupBody, db: Session = Depends(get_db)):
     if body.name is None:
         raise HTTPException(422, "name is required")
+    describe(request, resource=body.name, users=_names(db, models.User, body.user_ids or []))
     group = models.UserGroup(name=_unique_name(db, models.UserGroup, body.name))
     db.add(group)
     db.flush()
     _set_members(db, models.UserGroupMember, "user_group_id", group.id, "user_id",
                  _existing(db, models.User, body.user_ids or [], "User"))
     db.commit()
+    describe(request, resource_id=group.id)
     return {"id": group.id, "name": group.name, "user_ids": sorted(set(body.user_ids or []))}
 
 
 @router.patch("/user-groups/{group_id}")
-def update_user_group(group_id: int, body: UserGroupBody, db: Session = Depends(get_db)):
+def update_user_group(request: Request, group_id: int, body: UserGroupBody, db: Session = Depends(get_db)):
     group = _get(db, models.UserGroup, group_id, "User group")
+    describe(request, resource=group.name, changes=changed({"name": group.name}, {"name": (body.name or group.name).strip()}))
     if body.name is not None:
         group.name = _unique_name(db, models.UserGroup, body.name, exclude_id=group_id)
     if body.user_ids is not None:
+        before = _members(db, models.UserGroupMember.user_group_id, group_id, models.UserGroupMember.user_id)
+        describe(request, users_added=_names(db, models.User, set(body.user_ids) - before),
+                 users_removed=_names(db, models.User, before - set(body.user_ids)))
         _set_members(db, models.UserGroupMember, "user_group_id", group_id, "user_id",
                      _existing(db, models.User, body.user_ids, "User"))
     db.commit()
@@ -401,9 +440,13 @@ def update_user_group(group_id: int, body: UserGroupBody, db: Session = Depends(
 
 
 @router.delete("/user-groups/{group_id}")
-def delete_user_group(group_id: int, db: Session = Depends(get_db)):
+def delete_user_group(request: Request, group_id: int, db: Session = Depends(get_db)):
     """Its members stay; the grants given to the group go with it."""
     group = _get(db, models.UserGroup, group_id, "User group")
+    describe(
+        request, resource=group.name, access_removed=_grants_said(db, models.AccessGrant.user_group_id == group_id),
+        users=_names(db, models.User, _members(db, models.UserGroupMember.user_group_id, group_id, models.UserGroupMember.user_id)),
+    )
     db.query(models.AccessGrant).filter(models.AccessGrant.user_group_id == group_id).delete(synchronize_session=False)
     db.query(models.UserGroupMember).filter(models.UserGroupMember.user_group_id == group_id).delete(synchronize_session=False)
     db.delete(group)
@@ -445,7 +488,7 @@ def list_grants(db: Session = Depends(get_db)):
 
 
 @router.post("/grants", status_code=201)
-def create_grant(body: GrantBody, db: Session = Depends(get_db)):
+def create_grant(request: Request, body: GrantBody, db: Session = Depends(get_db)):
     if (body.user_id is None) == (body.user_group_id is None):
         raise HTTPException(422, "Give the role to exactly one of user_id or user_group_id")
     if (body.client_id is None) == (body.client_group_id is None):
@@ -458,6 +501,11 @@ def create_grant(body: GrantBody, db: Session = Depends(get_db)):
         _get(db, models.Workspace, body.client_id, "Client")
     else:
         _get(db, models.ClientGroup, body.client_group_id, "Client group")
+    grant = models.AccessGrant(
+        user_id=body.user_id, user_group_id=body.user_group_id,
+        workspace_id=body.client_id, client_group_id=body.client_group_id, role=body.role.value,
+    )
+    describe(request, resource=_grant_name(db, grant), role=grant.role)
     same = db.query(models.AccessGrant).filter(
         _is(models.AccessGrant.user_id, body.user_id),
         _is(models.AccessGrant.user_group_id, body.user_group_id),
@@ -466,26 +514,26 @@ def create_grant(body: GrantBody, db: Session = Depends(get_db)):
     ).first()
     if same is not None:
         raise HTTPException(409, f"This access is already granted (grant #{same.id}): change its role instead")
-    grant = models.AccessGrant(
-        user_id=body.user_id, user_group_id=body.user_group_id,
-        workspace_id=body.client_id, client_group_id=body.client_group_id, role=body.role.value,
-    )
     db.add(grant)
     db.commit()
+    describe(request, resource_id=grant.id)
     return {"id": grant.id, "role": grant.role}
 
 
 @router.patch("/grants/{grant_id}")
-def change_grant_role(grant_id: int, body: GrantRoleBody, db: Session = Depends(get_db)):
+def change_grant_role(request: Request, grant_id: int, body: GrantRoleBody, db: Session = Depends(get_db)):
     grant = _get(db, models.AccessGrant, grant_id, "Grant")
+    describe(request, resource=_grant_name(db, grant), changes=changed({"role": grant.role}, {"role": body.role.value}))
     grant.role = body.role.value
     db.commit()
     return {"id": grant.id, "role": grant.role}
 
 
 @router.delete("/grants/{grant_id}")
-def delete_grant(grant_id: int, db: Session = Depends(get_db)):
-    db.delete(_get(db, models.AccessGrant, grant_id, "Grant"))
+def delete_grant(request: Request, grant_id: int, db: Session = Depends(get_db)):
+    grant = _get(db, models.AccessGrant, grant_id, "Grant")
+    describe(request, resource=_grant_name(db, grant), role=grant.role)
+    db.delete(grant)
     db.commit()
     return {"ok": True}
 
@@ -512,6 +560,33 @@ def _set_members(db: Session, member_model, group_column: str, group_id: int, me
     """Replace a group's members."""
     db.query(member_model).filter(getattr(member_model, group_column) == group_id).delete(synchronize_session=False)
     db.add_all(member_model(**{group_column: group_id, member_column: member_id}) for member_id in sorted(ids))
+
+
+def _members(db: Session, group_column, group_id: int, member_column) -> set[int]:
+    return {member_id for (member_id,) in db.query(member_column).filter(group_column == group_id)}
+
+
+def _names(db: Session, model, ids) -> list[str]:
+    """The names of these rows (an account's is its address), for the log."""
+    column = model.email if model is models.User else model.name
+    return some(name for (name,) in db.query(column).filter(model.id.in_(set(ids))).order_by(column))
+
+
+def _grant_name(db: Session, grant: models.AccessGrant) -> str:
+    """"who → on what", for the log."""
+    def name(model, row_id: int) -> str:
+        return next(iter(_names(db, model, [row_id])), f"#{row_id}")
+
+    who = (name(models.User, grant.user_id) if grant.user_id is not None
+           else f"group {name(models.UserGroup, grant.user_group_id)}")
+    where = (name(models.Workspace, grant.workspace_id) if grant.workspace_id is not None
+             else f"group {name(models.ClientGroup, grant.client_group_id)}")
+    return f"{who} → {where}"
+
+
+def _grants_said(db: Session, condition) -> list[str]:
+    grants = db.query(models.AccessGrant).filter(condition).order_by(models.AccessGrant.id)
+    return some(f"{_grant_name(db, grant)} ({grant.role})" for grant in grants)
 
 
 def _memberships(db: Session, key_column, value_column) -> dict[int, list[int]]:

@@ -2,16 +2,22 @@
 Credential management API routes.
 Stores SSH keys and passwords encrypted with Fernet (via crypto.py).
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe
 from app.core.auth import require_auth
 from app.core.crypto import encrypt_str
 from app.api.deps import get_db, require_role
 from app.db import models
 
 router = APIRouter(prefix="/credentials", tags=["credentials"])
+
+
+def _said(c: models.Credential) -> dict:
+    """What the activity log says of a credential: never its secret."""
+    return {"name": c.name, "kind": c.kind, "username": c.username, "signs_in_with": c.secret_type}
 
 
 class CredCreate(BaseModel):
@@ -54,9 +60,11 @@ def list_creds(claims=Depends(require_role("admin", "analyst", "viewer")), db: S
 
 @router.post("")
 def create_cred(
+    request: Request,
     body: CredCreate, claims=Depends(require_role("admin", "analyst")), db: Session = Depends(get_db)
 ):
     ws = claims["ws"]
+    describe(request, resource=body.name)
 
     if not body.secret or not body.secret.strip():
         raise HTTPException(400, "Secret (key or password) is required")
@@ -73,11 +81,13 @@ def create_cred(
     db.add(c)
     db.commit()
     db.refresh(c)
+    describe(request, resource_id=c.id, **_said(c))
     return {"id": c.id}
 
 
 @router.put("/{cred_id}")
 def update_cred(
+    request: Request,
     cred_id: int, body: CredUpdate,
     claims=Depends(require_role("admin", "analyst")), db: Session = Depends(get_db),
 ):
@@ -93,6 +103,8 @@ def update_cred(
     if not c:
         raise HTTPException(status_code=404, detail="Not found")
 
+    before = _said(c)
+    describe(request, resource=c.name)
     if body.name is not None:
         c.name = body.name
     if body.kind is not None:
@@ -106,12 +118,15 @@ def update_cred(
     if body.passphrase is not None:
         c.passphrase_enc = encrypt_str(body.passphrase) if body.passphrase else None
 
+    replaced = [name for name, given in (("secret", (body.secret or "").strip()), ("passphrase", body.passphrase is not None)) if given]
+    describe(request, changes=changed(before, _said(c)), replaced=replaced)
     db.commit()
     return {"ok": True}
 
 
 @router.delete("/{cred_id}")
 def delete_cred(
+    request: Request,
     cred_id: int, claims=Depends(require_role("admin", "analyst")), db: Session = Depends(get_db)
 ):
     ws = claims["ws"]
@@ -125,6 +140,7 @@ def delete_cred(
     )
     if not c:
         raise HTTPException(status_code=404, detail="Not found")
+    describe(request, resource=c.name, **_said(c))
     db.delete(c)
     db.commit()
     return {"ok": True}

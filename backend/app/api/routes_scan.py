@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from app.activity.record import describe
+from app.activity.record import describe, public_url
 from app.activity.scans import describe_scan
 from app.api.deps import get_db, require_role
 from app.api.schemas.scan import (
@@ -333,8 +333,33 @@ def _extract_error_info(meta_json: str | None) -> dict | None:
     return None
 
 
+_LATEST_FINDINGS = 5
+
+
+@router.get("/latest-findings")
+def latest_findings(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
+    """The riskiest findings of the last completed scan, for the dashboard
+    (which must not read, hence log, the whole scan as if it were opened)."""
+    job = (
+        db.query(models.ScanJob)
+        .filter(models.ScanJob.workspace_id == user["ws"], models.ScanJob.status == "done")
+        .order_by(models.ScanJob.id.desc())
+        .first()
+    )
+    if job is None:
+        return {"target": None, "findings": []}
+    findings = (
+        db.query(models.Finding)
+        .filter(models.Finding.workspace_id == user["ws"], models.Finding.job_id == job.id)
+        .order_by(models.Finding.risk_score.desc().nullslast(), models.Finding.id)
+        .limit(_LATEST_FINDINGS)
+    )
+    return {"target": job.target, "findings": [serialize_finding(f) for f in findings]}
+
+
 @router.get("/jobs/{job_id}")
 def job_detail(
+    request: Request,
     job_id: int,
     user=Depends(require_role("admin", "analyst", "viewer")),
     db: Session = Depends(get_db),
@@ -349,6 +374,7 @@ def job_detail(
     )
     if not job:
         raise HTTPException(404, "job not found")
+    describe_scan(request, db, job)
 
     findings = (
         db.query(models.Finding)
@@ -524,11 +550,21 @@ def delete_job(
 
 @router.post("/suppress")
 def suppress(
+    request: Request,
     body: SuppressFindingRequest,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
     fp, reason = body.fingerprint, body.reason
+    finding = (
+        db.query(models.Finding)
+        .filter(models.Finding.workspace_id == user["ws"], models.Finding.fingerprint == fp)
+        .order_by(models.Finding.id.desc())
+        .first()
+    )
+    describe(request, resource=finding.title if finding else fp, justification=reason)
+    if finding is not None:
+        describe(request, resource_id=finding.id, target=public_url(finding.target), severity=finding.severity)
 
     existing = (
         db.query(models.SuppressedFinding)

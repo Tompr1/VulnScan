@@ -267,8 +267,12 @@ tenant; the CVE reference data is the only thing they share.
   action's name, the object, the outcome, the IP address and the browser.
   Scans are named by target, number, type and profile; those a schedule
   launches are recorded under `system`, with the schedule and who made it.
-  Secrets are never written. A new route must be named in `catalog.py` (a test
-  checks it); no screen yet.
+  Rights and settings keep their value before and after. Downloaded reports
+  and CMDB exports are recorded each time; opening a scan, a machine, a device
+  or a directory account is recorded once an hour per session (these pages
+  refresh themselves). Secrets are never written: the log only says which one
+  was replaced. A new route must be named in `catalog.py` (a test checks it);
+  no screen yet.
 - **Sessions**: every sign-in opens a session kept in `user_sessions`. Signing
   out, changing a password or deleting the account ends it at once, and super
   admins list and end sessions (`GET /access/sessions`,

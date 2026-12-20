@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe, some
 from app.api.deps import get_db, require_global_admin
 from app.core.config import settings
 from app.core.workspace_settings import client_allowlist, set_client_allowlist
@@ -116,22 +117,25 @@ def check_for_updates(db: Session = Depends(get_db)):
 
 
 @router.post("/update-all")
-def update_all(db: Session = Depends(get_db)):
+def update_all(request: Request, db: Session = Depends(get_db)):
     """Asks every enrolled probe whose code differs from the platform's to
     update. Appliances and probes that cannot be asked are left out."""
     platform = _platform_build()
-    requested = []
+    requested, names = [], []
     for probe in db.query(models.Probe).filter(models.Probe.status == "active").all():
         if updates.code_status(probe, platform) == updates.OUTDATED:
             updates.request_update(db, probe, platform, _now())
             requested.append(probe.id)
+            names.append(probe.name)
+    describe(request, probes=some(names), version=platform)
     return {"requested": requested, "platform_build": platform}
 
 
 @router.post("/{probe_id}/update")
-def update_probe(probe_id: int, db: Session = Depends(get_db)):
+def update_probe(request: Request, probe_id: int, db: Session = Depends(get_db)):
     """Asks this probe's updater to move it to the platform's commit."""
     probe = _get(db, probe_id)
+    _name(request, db, probe)
     try:
         updates.request_update(db, probe, _platform_build(), _now())
     except updates.UpdateNotPossible as exc:
@@ -141,20 +145,23 @@ def update_probe(probe_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("", status_code=201)
-def create_probe(body: ProbeCreateBody, db: Session = Depends(get_db)):
+def create_probe(request: Request, body: ProbeCreateBody, db: Session = Depends(get_db)):
     client = db.get(models.Workspace, body.workspace_id)
     if client is None:
         raise HTTPException(404, "Client not found")
+    describe(request, resource=body.name.strip(), client=client.name)
     enrollment = _registry(db).create(client.id, body.name.strip(), _now())
     probe = db.get(models.Probe, enrollment.probe_id)
+    describe(request, resource_id=probe.id)
     return {**_probe(probe, {client.id: client.name}, _now(), 0), "enrollment": _enrollment(enrollment)}
 
 
 @router.post("/{probe_id}/enrollment")
-def renew_enrollment(probe_id: int, db: Session = Depends(get_db)):
+def renew_enrollment(request: Request, probe_id: int, db: Session = Depends(get_db)):
     """A new one-time token, e.g. for a reinstalled VM: once used, the
     probe's previous secret no longer works."""
     probe = _get(db, probe_id)
+    _name(request, db, probe)
     try:
         return _enrollment(_registry(db).new_enrollment(probe, _now()))
     except ProbeStateError as exc:
@@ -162,8 +169,9 @@ def renew_enrollment(probe_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{probe_id}/revoke")
-def revoke_probe(probe_id: int, db: Session = Depends(get_db)):
+def revoke_probe(request: Request, probe_id: int, db: Session = Depends(get_db)):
     probe = _get(db, probe_id)
+    _name(request, db, probe)
     _registry(db).revoke(probe, _now())
     _close_discoveries(db, probe, f"The probe {probe.name} was revoked")
     client = db.get(models.Workspace, probe.workspace_id)
@@ -171,8 +179,9 @@ def revoke_probe(probe_id: int, db: Session = Depends(get_db)):
 
 
 @router.delete("/{probe_id}")
-def delete_probe(probe_id: int, db: Session = Depends(get_db)):
+def delete_probe(request: Request, probe_id: int, db: Session = Depends(get_db)):
     probe = _get(db, probe_id)
+    _name(request, db, probe)
     _close_discoveries(db, probe, f"The probe {probe.name} was deleted")
     db.query(models.ScanJob).filter(models.ScanJob.probe_id == probe.id).update({"probe_id": None})
     db.query(models.DiscoveryJob).filter(models.DiscoveryJob.probe_id == probe.id).update({"probe_id": None})
@@ -192,28 +201,36 @@ def probe_events(probe_id: int, limit: int = Query(default=200, ge=1, le=1000), 
 
 
 @router.put("/clients/{workspace_id}/execution")
-def set_client_execution(workspace_id: int, body: ExecutionBody, db: Session = Depends(get_db)):
+def set_client_execution(request: Request, workspace_id: int, body: ExecutionBody, db: Session = Depends(get_db)):
     """The scan types of this client that run on its probe; the others run
     on the platform. Applies to jobs queued from now on."""
-    if db.get(models.Workspace, workspace_id) is None:
+    client = db.get(models.Workspace, workspace_id)
+    if client is None:
         raise HTTPException(404, "Client not found")
+    before = probe_scan_types(db, workspace_id)
+    describe(request, resource=client.name, changes=changed({"on_its_probe": before}, {"on_its_probe": body.scan_types}))
     try:
         chosen = set_probe_scan_types(db, workspace_id, body.scan_types)
     except NotDelegableError as exc:
         raise HTTPException(422, str(exc)) from None
+    describe(request, changes=changed({"on_its_probe": before}, {"on_its_probe": chosen}))
     return {"workspace_id": workspace_id, "probe_scan_types": chosen, "probe_scan_types_default": False}
 
 
 @router.put("/clients/{workspace_id}/allowlist")
-def set_client_networks(workspace_id: int, body: AllowlistBody, db: Session = Depends(get_db)):
+def set_client_networks(request: Request, workspace_id: int, body: AllowlistBody, db: Session = Depends(get_db)):
     """The networks this client's internal scans may reach, checked when a
     scan is launched and again by the probe. Applies from the next scan."""
-    if db.get(models.Workspace, workspace_id) is None:
+    client = db.get(models.Workspace, workspace_id)
+    if client is None:
         raise HTTPException(404, "Client not found")
+    describe(request, resource=client.name)
     try:
         entries = parse_entries(body.allowlist)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    # None: the platform default applies.
+    describe(request, changes=changed({"networks": client_allowlist(db, workspace_id)}, {"networks": entries or None}))
     set_client_allowlist(db, workspace_id, entries or None)
     return {"workspace_id": workspace_id, "allowlist": entries or None}
 
@@ -241,6 +258,12 @@ def _get(db: Session, probe_id: int) -> models.Probe:
     if probe is None:
         raise HTTPException(404, "Probe not found")
     return probe
+
+
+def _name(request: Request, db: Session, probe: models.Probe) -> None:
+    """Name the probe and its client in the activity log."""
+    client = db.get(models.Workspace, probe.workspace_id)
+    describe(request, resource=probe.name, client=client.name if client else "")
 
 
 def _probe(probe: models.Probe, client_names: dict[int, str], now: datetime, running_jobs: int) -> dict:

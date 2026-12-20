@@ -9,9 +9,10 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
+from app.activity.record import FAILED, changed, describe
 from app.api.deps import get_db, require_role
 from app.api.schemas.inventory import AlertSettingsRequest, CreateIntuneConnectionRequest, UpdateIntuneConnectionRequest
 from app.core.crypto import encrypt_str
@@ -60,10 +61,12 @@ def list_connections(user=Depends(require_role("admin", "analyst", "viewer")), d
 
 @router.post("/connections", status_code=201)
 def create_connection(
+    request: Request,
     body: CreateIntuneConnectionRequest,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
+    describe(request, resource=body.name)
     row = models.InventoryConnection(
         workspace_id=user["ws"],
         provider=INTUNE,
@@ -78,30 +81,35 @@ def create_connection(
     db.add(row)
     db.commit()
     db.refresh(row)
+    describe(request, resource_id=row.id, **_said(row))
     logger.info("Inventory connection #%d created (%s)", row.id, row.name)
     return _public(row)
 
 
 @router.put("/connections/{connection_id}")
 def update_connection(
+    request: Request,
     connection_id: int,
     body: UpdateIntuneConnectionRequest,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
     row = _connection_or_404(db, user["ws"], connection_id)
+    before = _said(row)
+    describe(request, resource=row.name)
     changes = body.model_dump(exclude_unset=True, exclude={"client_secret"})
     for field_name, value in changes.items():
         setattr(row, field_name, str(value) if field_name in ("tenant_id", "client_id") else value)
     if body.client_secret is not None:
         row.client_secret_enc = encrypt_str(body.client_secret.get_secret_value())
+    describe(request, changes=changed(before, _said(row)), replaced=["client_secret"] if body.client_secret is not None else [])
     db.commit()
     db.refresh(row)
     return _public(row)
 
 
 @router.delete("/connections/{connection_id}")
-def delete_connection(connection_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+def delete_connection(request: Request, connection_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
     row = _connection_or_404(db, user["ws"], connection_id)
     devices = db.query(models.InventoryDevice.id).filter(models.InventoryDevice.connection_id == row.id)
     # Findings stay (job history) but lose their device link.
@@ -126,6 +134,7 @@ def delete_connection(connection_id: int, user=Depends(require_role("admin")), d
     removed_accounts = db.query(models.DirectoryAccount).filter(models.DirectoryAccount.connection_id == row.id).delete(
         synchronize_session=False
     )
+    describe(request, resource=row.name, **_said(row), deleted_devices=removed, deleted_accounts=removed_accounts)
     db.delete(row)
     db.commit()
     return {"ok": True, "deleted_devices": removed, "deleted_accounts": removed_accounts}
@@ -133,6 +142,7 @@ def delete_connection(connection_id: int, user=Depends(require_role("admin")), d
 
 @router.post("/connections/{connection_id}/test")
 def test_connection(
+    request: Request,
     connection_id: int,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -143,6 +153,7 @@ def test_connection(
     when directory accounts are collected, also lists which of their data
     the application can read (each optional one names what to grant)."""
     row = _connection_or_404(db, user["ws"], connection_id)
+    describe(request, resource=row.name)
     credentials = credentials_of(row)
     try:
         source_factory(credentials).check_access()
@@ -152,7 +163,10 @@ def test_connection(
         return {"ok": True, "message": "Connected to Microsoft Intune"}
     checks = directory_factory(credentials).check_access()
     missing = [c for c in checks if not c.ok]
+    if missing:
+        describe(request, unreadable=[c.name for c in missing])
     if any(c.required for c in missing):
+        describe(request, outcome=FAILED)
         message = "Connected to Microsoft Intune, but the directory accounts cannot be read"
     elif missing:
         message = f"Connected to Microsoft Intune and Entra ID; {len(missing)} optional data cannot be read"
@@ -167,16 +181,19 @@ def test_connection(
 
 @router.post("/connections/{connection_id}/sync", status_code=202)
 def sync_connection(
+    request: Request,
     connection_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
     queue: ScanJobQueue = Depends(get_job_queue),
 ):
     row = _connection_or_404(db, user["ws"], connection_id)
+    describe(request, resource=row.name)
     try:
         job = ScanJobSubmission(db, queue).submit_inventory(row, user.get("uid"), datetime.now(timezone.utc))
     except QueueUnavailableError as exc:
         raise HTTPException(503, f"Could not enqueue inventory sync: {exc}")
+    describe(request, scan=job.id)
     return {"job_id": job.id, "status": job.status}
 
 
@@ -191,8 +208,10 @@ def get_alert_settings(user=Depends(require_role("admin", "analyst", "viewer")),
 
 
 @router.put("/alert-settings")
-def put_alert_settings(body: AlertSettingsRequest, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+def put_alert_settings(request: Request, body: AlertSettingsRequest, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
     settings = AlertSettings.from_stored(body.model_dump())
+    before = AlertSettings.from_stored(get_workspace_setting(db, user["ws"], INVENTORY_ALERTS_KEY, {}))
+    describe(request, changes=changed(before.to_stored(), settings.to_stored()))
     set_workspace_setting(db, user["ws"], INVENTORY_ALERTS_KEY, settings.to_stored())
     return settings.to_stored()
 
@@ -211,6 +230,7 @@ def list_devices(
 
 @router.get("/devices/{device_id}")
 def device_detail(
+    request: Request,
     device_id: int,
     user=Depends(require_role("admin", "analyst", "viewer")),
     read_model: SqlInventoryReadModel = Depends(get_inventory_read_model),
@@ -219,7 +239,16 @@ def device_detail(
     device = read_model.device_detail(user["ws"], device_id)
     if device is None:
         raise HTTPException(404, "device not found")
+    describe(request, resource=device["name"], user=device["user_principal_name"])
     return device
+
+
+def _said(row: models.InventoryConnection) -> dict[str, Any]:
+    """What the activity log says of a connection: never its secret."""
+    return {
+        "name": row.name, "tenant_id": row.tenant_id, "application_id": row.client_id, "sync_frequency": row.sync_frequency,
+        "collect_identities": row.collect_identities, "check_leaks": row.check_leaks,
+    }
 
 
 def _connection_or_404(db: Session, workspace_id: int, connection_id: int) -> models.InventoryConnection:

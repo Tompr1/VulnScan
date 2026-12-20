@@ -1,7 +1,6 @@
 """
 Settings API — manage platform configuration from the UI.
 """
-import copy
 import json
 import logging
 import os
@@ -9,12 +8,13 @@ import re
 from datetime import datetime, timezone
 
 import redis
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.access.domain import Role
 from app.access.repository import SqlAccessRepository
+from app.activity.record import changed, describe
 from app.api.deps import get_db, require_global_admin, require_role, require_shared_reader
 from app.business_context.repository import BusinessContextRepository
 from app.core.config import settings
@@ -70,12 +70,15 @@ def get_allowlist(user=Depends(require_role("admin")), db: Session = Depends(get
 
 @router.put("/allowlist")
 def update_allowlist(
+    request: Request,
     body: AllowlistUpdate,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
     """Set the client's allowlist; it applies from the next scan on."""
     entries = _split_entries(body.allowlist)
+    # None: the platform default applies.
+    describe(request, changes=changed({"allowlist": client_allowlist(db, user["ws"])}, {"allowlist": entries or None}))
     for entry in entries:
         if not _valid_allowlist_entry(entry):
             raise HTTPException(400, f"Invalid allowlist entry: '{entry}'. Use CIDR (10.0.0.0/8), IP, or domain suffix (.example.com)")
@@ -196,11 +199,13 @@ class UserCreate(BaseModel):
 
 @router.post("/users")
 def create_user(
+    request: Request,
     body: UserCreate,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
     ws = user["ws"]
+    describe(request, resource=body.email, role=body.role)
     if not body.email or not body.password:
         raise HTTPException(400, "Email and password required")
     if body.role not in ("admin", "analyst", "viewer"):
@@ -219,6 +224,7 @@ def create_user(
     SqlAccessRepository(db).grant_client(new_user.id, ws, Role(body.role))
     db.commit()
     db.refresh(new_user)
+    describe(request, resource_id=new_user.id)
     logger.info("User created: %s (role=%s, client=%d) by %s", body.email, body.role, ws, user.get("sub", "?"))
     return {"id": new_user.id, "email": new_user.email, "role": body.role}
 
@@ -230,6 +236,7 @@ class PasswordChange(BaseModel):
 
 @router.put("/users/me/password")
 def change_own_password(
+    request: Request,
     body: PasswordChange,
     user=Depends(require_role("admin", "analyst", "viewer")),
     db: Session = Depends(get_db),
@@ -238,7 +245,9 @@ def change_own_password(
     target = db.query(models.User).filter(models.User.email == user["sub"]).first()
     if not target:
         raise HTTPException(404, "User not found")
+    describe(request, resource=target.email, resource_id=target.id)
     if not verify_password(body.current_password, target.password_hash):
+        describe(request, reason="wrong current password")
         raise HTTPException(403, "Current password is incorrect")
     if len(body.new_password) < PASSWORD_MIN_LENGTH:
         raise HTTPException(400, f"New password must be at least {PASSWORD_MIN_LENGTH} characters")
@@ -256,6 +265,7 @@ class AdminPasswordReset(BaseModel):
 
 @router.put("/users/{user_id}/password")
 def admin_reset_password(
+    request: Request,
     user_id: int,
     body: AdminPasswordReset,
     user=Depends(require_role("admin")),
@@ -263,6 +273,7 @@ def admin_reset_password(
 ):
     """Allow admins to reset the password of a user of their client."""
     target = _manageable_user(db, user["ws"], user_id)
+    describe(request, resource=target.email)
     if len(body.new_password) < PASSWORD_MIN_LENGTH:
         raise HTTPException(400, f"New password must be at least {PASSWORD_MIN_LENGTH} characters")
     target.password_hash = hash_password(body.new_password)
@@ -275,11 +286,14 @@ def admin_reset_password(
 
 @router.delete("/users/{user_id}")
 def delete_user(
+    request: Request,
     user_id: int,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
     target = _manageable_user(db, user["ws"], user_id)
+    role = SqlAccessRepository(db).access_of(target).role_on(user["ws"])
+    describe(request, resource=target.email, role=role.value if role else None)
     if target.email == user.get("sub"):
         raise HTTPException(400, "Cannot delete your own account")
     UserSessions(db).end_all_of(target.id, EndReason.ACCOUNT_DELETED)
@@ -303,10 +317,12 @@ class IntegrationTest(BaseModel):
 
 @router.post("/integrations/test")
 def test_integration(
+    request: Request,
     body: IntegrationTest,
     user=Depends(require_role("admin")),
 ):
     """Test an integration (Slack, Email, Webhook). Best-effort — returns success or error."""
+    describe(request, resource=body.type)
     if body.type == "slack":
         if not body.url or "hooks.slack" not in body.url:
             raise HTTPException(400, "Invalid Slack webhook URL")
@@ -524,7 +540,7 @@ DEFAULT_SLA = {
 
 @router.get("/sla")
 def get_sla(user=Depends(require_role("admin")), db: Session = Depends(get_db)):
-    return get_workspace_setting(db, user["ws"], "sla", copy.deepcopy(DEFAULT_SLA))
+    return get_workspace_setting(db, user["ws"], "sla", DEFAULT_SLA)
 
 
 class SLAUpdate(BaseModel):
@@ -536,10 +552,10 @@ class SLAUpdate(BaseModel):
 
 
 @router.put("/sla")
-def put_sla(body: SLAUpdate, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
-    # A copy: updating the defaults themselves would change every client's.
-    current = get_workspace_setting(db, user["ws"], "sla", copy.deepcopy(DEFAULT_SLA))
+def put_sla(request: Request, body: SLAUpdate, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    current = get_workspace_setting(db, user["ws"], "sla", DEFAULT_SLA)
     incoming = body.dict(exclude_unset=True)
+    describe(request, changes=changed(_sla_said(current), _sla_said({**current, **incoming})))
     current.update(incoming)
     set_workspace_setting(db, user["ws"], "sla", current)
     _apply_deadlines(db, user["ws"])
@@ -547,10 +563,20 @@ def put_sla(body: SLAUpdate, user=Depends(require_role("admin")), db: Session = 
 
 
 @router.post("/sla/reset")
-def reset_sla(user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+def reset_sla(request: Request, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    current = get_workspace_setting(db, user["ws"], "sla", DEFAULT_SLA)
+    describe(request, changes=changed(_sla_said(current), _sla_said(DEFAULT_SLA)))
     set_workspace_setting(db, user["ws"], "sla", DEFAULT_SLA)
     _apply_deadlines(db, user["ws"])
     return DEFAULT_SLA
+
+
+def _sla_said(config: dict) -> dict:
+    """The configuration with one field per severity, so the activity log
+    tells which deadline moved."""
+    rest = {name: value for name, value in config.items() if name != "policies"}
+    policies = [p for p in config.get("policies") or [] if isinstance(p, dict)]
+    return {**{f"{p.get('sev')} findings": p for p in policies}, **rest}
 
 
 def _apply_deadlines(db: Session, workspace_id: int) -> None:
@@ -576,6 +602,7 @@ def get_notification_prefs(
 
 @router.put("/notifications")
 def put_notification_prefs(
+    request: Request,
     body: dict,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -594,6 +621,7 @@ def put_notification_prefs(
 
     # Merge with defaults so missing keys get defaults
     current = notification_preferences(db, user["ws"])
+    describe(request, changes=changed(current, {**current, **cleaned}))
     current.update(cleaned)
     set_workspace_setting(db, user["ws"], "notification_preferences", current)
     return current
@@ -601,9 +629,11 @@ def put_notification_prefs(
 
 @router.post("/notifications/reset")
 def reset_notification_prefs(
+    request: Request,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
+    describe(request, changes=changed(notification_preferences(db, user["ws"]), DEFAULT_NOTIFICATION_PREFS))
     set_workspace_setting(db, user["ws"], "notification_preferences", DEFAULT_NOTIFICATION_PREFS)
     return DEFAULT_NOTIFICATION_PREFS
 
@@ -662,6 +692,7 @@ class AutoAIUpdate(BaseModel):
 
 @router.put("/auto-ai")
 def put_auto_ai(
+    request: Request,
     body: AutoAIUpdate,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -674,6 +705,7 @@ def put_auto_ai(
     if "mode" in incoming and incoming["mode"] not in _valid_modes:
         raise HTTPException(400, f"Mode must be one of: {', '.join(_valid_modes)}")
 
+    describe(request, changes=changed(current, {**current, **incoming}))
     current.update(incoming)
     set_workspace_setting(db, user["ws"], "auto_ai_analysis", current)
     logger.info("Auto AI analysis updated by %s: %s", user.get("sub", "?"), current)
@@ -703,6 +735,7 @@ class SLAAlertUpdate(BaseModel):
 
 @router.put("/sla-alert")
 def put_sla_alert(
+    request: Request,
     body: SLAAlertUpdate,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -711,6 +744,7 @@ def put_sla_alert(
     incoming = body.dict(exclude_unset=True)
     if "interval_minutes" in incoming and incoming["interval_minutes"] < 15:
         raise HTTPException(400, "Interval must be at least 15 minutes")
+    describe(request, changes=changed(current, {**current, **incoming}))
     current.update(incoming)
     set_workspace_setting(db, user["ws"], "sla_breach_alert", current)
     logger.info("SLA breach alert updated by %s: %s", user.get("sub", "?"), current)
@@ -737,6 +771,7 @@ class DatasetRefreshUpdate(BaseModel):
 
 @router.put("/dataset-refresh")
 def put_dataset_refresh(
+    request: Request,
     body: DatasetRefreshUpdate,
     user=Depends(require_global_admin),
     db: Session = Depends(get_db),
@@ -748,6 +783,7 @@ def put_dataset_refresh(
         iv = incoming["interval_hours"]
         if not isinstance(iv, int) or not (1 <= iv <= 168):
             raise HTTPException(400, "interval_hours must be between 1 and 168")
+    describe(request, changes=changed(current, {**current, **incoming}))
     current.update(incoming)
     set_platform_setting(db, DATASET_REFRESH_KEY, current)
     logger.info("Dataset refresh schedule updated by %s: %s", user.get("sub", "?"), current)
@@ -776,6 +812,7 @@ class AutoReportUpdate(BaseModel):
 
 @router.put("/auto-report")
 def put_auto_report(
+    request: Request,
     body: AutoReportUpdate,
     user=Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -787,6 +824,7 @@ def put_auto_report(
     if "format" in incoming and incoming["format"] not in ("pdf",):
         raise HTTPException(400, "Format must be: pdf")
 
+    describe(request, changes=changed(current, {**current, **incoming}))
     current.update(incoming)
     set_workspace_setting(db, user["ws"], "auto_report", current)
     logger.info("Auto report config updated by %s: %s", user.get("sub", "?"), current)

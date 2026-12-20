@@ -290,6 +290,7 @@ export const analyticsApi = {
 export const scanApi = {
   listJobs:   ()       => api("/scan/jobs"),
   getJob:     (id)     => api(`/scan/jobs/${id}`),
+  latestFindings: ()   => api("/scan/latest-findings"),
   createJob:  (body)   => api("/scan/jobs", { method: "POST", body }),
   cancelJob:  (id)     => api(`/scan/jobs/${id}/cancel`, { method: "POST" }),
   deleteJob:  (id)     => api(`/scan/jobs/${id}`, { method: "DELETE" }),

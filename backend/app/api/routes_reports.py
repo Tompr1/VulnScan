@@ -4,11 +4,13 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.activity.record import changed, describe
+from app.activity.scans import describe_scan
 from app.api.deps import get_db, require_role
 from app.db import models
 from app.risk.cvss_engine import cvss_baseline_from_severity
@@ -143,6 +145,7 @@ def list_templates(
 
 @router.post("/templates")
 def create_template(
+    request: Request,
     body: TemplateCreate,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -166,11 +169,13 @@ def create_template(
     db.add(t)
     db.commit()
     db.refresh(t)
+    describe(request, resource=t.name, resource_id=t.id, sections=sections)
     return _serialize_template(t)
 
 
 @router.patch("/templates/{tpl_id}")
 def update_template(
+    request: Request,
     tpl_id: int,
     body: TemplateUpdate,
     user=Depends(require_role("admin", "analyst")),
@@ -182,6 +187,8 @@ def update_template(
     ).first()
     if not t:
         raise HTTPException(404, "Template not found")
+    before = _said(t)
+    describe(request, resource=t.name)
     if t.builtin:
         raise HTTPException(400, "Built-in templates can't be edited — clone first")
 
@@ -199,6 +206,7 @@ def update_template(
         t.severities_json = json.dumps(data["severities"] or [])
     if "options" in data:
         t.options_json = json.dumps(data["options"] or {})
+    describe(request, changes=changed(before, _said(t)))
     t.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(t)
@@ -207,6 +215,7 @@ def update_template(
 
 @router.post("/templates/{tpl_id}/clone")
 def clone_template(
+    request: Request,
     tpl_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -229,11 +238,13 @@ def clone_template(
     db.add(t)
     db.commit()
     db.refresh(t)
+    describe(request, resource=t.name, resource_id=t.id, copied_from=src.name)
     return _serialize_template(t)
 
 
 @router.delete("/templates/{tpl_id}")
 def delete_template(
+    request: Request,
     tpl_id: int,
     user=Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
@@ -244,6 +255,7 @@ def delete_template(
     ).first()
     if not t:
         raise HTTPException(404, "Template not found")
+    describe(request, resource=t.name)
     if t.builtin:
         raise HTTPException(400, "Built-in templates can't be deleted")
     db.delete(t)
@@ -252,6 +264,14 @@ def delete_template(
 
 
 # ─── Report list + generation ───────────────────────────────────────────────
+
+def _said(t: models.ReportTemplate) -> dict:
+    """What the activity log says of a template."""
+    return {
+        "name": t.name, "description": t.description, "sections": json.loads(t.sections_json or "[]"),
+        "severities": json.loads(t.severities_json or "[]"), "options": json.loads(t.options_json or "{}"),
+    }
+
 
 def _job_findings(db: Session, ws: int, job_id: int):
     job = (
@@ -414,6 +434,7 @@ def list_reports(
 
 @router.get("/{job_id}/download")
 def download_report(
+    request: Request,
     job_id: int,
     format: str = "json",
     template_id: int | None = None,
@@ -422,15 +443,18 @@ def download_report(
 ):
     """Generate and stream the report for a scan job in the requested format."""
     fmt = format.lower()
+    describe(request, format=fmt[:20])
     if fmt not in ("json", "csv", "sarif", "md", "pdf", "docx", "xlsx"):
         raise HTTPException(400, f"Unsupported format: {format}. Use json|csv|sarif|md|pdf|docx|xlsx")
 
     job, findings = _job_findings(db, user["ws"], job_id)
+    describe_scan(request, db, job)
     template = _resolve_template(db, user["ws"], template_id)
 
     # Apply severity filter from template
     sev_filter = set(template.get("severities") or ["critical", "high", "medium", "low", "info"])
     findings = [f for f in findings if f.severity in sev_filter]
+    describe(request, template=template.get("name"), findings=len(findings))
 
     # Fetch latest AI analysis if the template wants the ai_summary section
     ai = None
