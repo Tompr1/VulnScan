@@ -82,6 +82,13 @@ if [[ -z "$TOKEN" ]]; then
 fi
 green "Login successful"
 
+# An admin chooses between the clients: open the first one.
+CLIENT_ID="$(python3 -c "import sys,json; print((json.loads(sys.argv[1]).get('clients') or [{}])[0].get('id',''))" "$LOGIN_RESPONSE")"
+if [[ -n "$CLIENT_ID" ]]; then
+  TOKEN="$(curl -sf -X POST "${API_BASE}/auth/select-client/${CLIENT_ID}" -H "Authorization: Bearer ${TOKEN}" \
+    | python3 -c "import sys,json; print(json.load(sys.stdin)['token'])")"
+fi
+
 # ── Upload datasets ───────────────────────────────────────────────────────────
 if [[ ! -d "$DATA_DIR" ]]; then
   yellow "No data/cve directory found — skipping dataset upload"

@@ -267,12 +267,18 @@ tenant; the CVE reference data is the only thing they share.
   action's name, the object, the outcome, the IP address and the browser.
   Secrets are never written. A new route must be named in `catalog.py` (a test
   checks it); no screen yet.
+- **Sessions**: every sign-in opens a session kept in `user_sessions`. Signing
+  out, changing a password or deleting the account ends it at once, and super
+  admins list and end sessions (`GET /access/sessions`,
+  `DELETE /access/sessions/{id}`; no screen yet).
 - **Deleting a client** (Root → Clients & access → trash): a window lists
   what goes with it; typing the client's name deletes it with all its rows,
   its attack graph, and stops its running scans. Accounts and shared data
   stay; the last client cannot be deleted.
 
-**API**: `POST /auth/login` returns the reachable clients,
+**API**: `POST /auth/login` returns the reachable clients and
+opens the client only when there is a single one (never for a super admin),
+`POST /auth/logout` ends the session,
 `POST /auth/select-client/{id}` / `POST /auth/select-root` switch context,
 `GET /auth/clients` feeds the context window, `/access/*` manages access
 (super admins).

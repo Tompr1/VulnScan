@@ -5,7 +5,7 @@ tell, per client, who changed what, and spot refused attempts.
 
 The middleware fills the row from the request alone. A route adds what only
 it knows (the target of a scan, the name of a deleted client) with
-``describe``.
+``describe``, and the routes that open a session say whose with ``signed_in``.
 """
 from __future__ import annotations
 
@@ -30,16 +30,26 @@ def outcome_of(status_code: int) -> str:
     return DENIED if status_code in _DENIED_STATUSES else FAILED
 
 
-def describe(request: Request, *, resource: str | None = None, resource_id: Any = None, **details: Any) -> None:
+def describe(
+    request: Request, *, resource: str | None = None, resource_id: Any = None, outcome: str | None = None, **details: Any
+) -> None:
     """Add to the row of this request: the name of the object, its id when
-    the path does not hold it, and details (secrets are redacted). Several
-    calls add up."""
+    the path does not hold it, the outcome when the status code does not tell
+    it, and details (secrets are redacted). Several calls add up."""
     notes = _notes(request)
     if resource is not None:
         notes["resource"] = resource
     if resource_id is not None:
         notes["resource_id"] = resource_id
+    if outcome is not None:
+        notes["outcome"] = outcome
     notes.setdefault("details", {}).update(details)
+
+
+def signed_in(request: Request, claims: Mapping[str, Any]) -> None:
+    """The session this request opened, or moved to another client: the row
+    is recorded under it, and not under the token received (if any)."""
+    _notes(request)["claims"] = dict(claims)
 
 
 def _notes(request: Request) -> dict[str, Any]:
@@ -51,15 +61,16 @@ def _notes(request: Request) -> dict[str, Any]:
 def activity_entry(action: Action, request: Request, status_code: int, ip: str) -> dict[str, Any]:
     """The row of a request. An invalid or missing token records no actor
     and no client: only a verified token is trusted."""
-    claims = _claims(request.headers.get("Authorization", ""))
     notes = _notes(request)
+    claims = notes.get("claims") or _claims(request.headers.get("Authorization", ""))
     return {
         "workspace_id": _int_or_none(claims.get("ws")),
         "user_id": _int_or_none(claims.get("uid")),
         "actor_email": _text(claims.get("sub") or ""),
+        "session_id": str(claims["sid"])[:32] if claims.get("sid") else None,
         "event": action.code,
         "action": _text(f"{request.method} {request.url.path}"),
-        "outcome": outcome_of(status_code),
+        "outcome": notes.get("outcome") or outcome_of(status_code),
         "status_code": status_code,
         "resource_type": action.subject,
         "resource_id": _text(notes.get("resource_id", _subject_id(action, request.path_params))),

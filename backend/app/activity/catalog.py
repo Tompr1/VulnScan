@@ -13,7 +13,7 @@ from enum import Enum
 
 
 class Category(str, Enum):
-    SESSION = "session"  # signing in, changing one's password
+    SESSION = "session"  # signing in and out, changing one's password
     CLIENT = "client"  # opening a client or Root, managing the clients
     SCAN = "scan"  # scans, discoveries, schedules
     DATA = "data"  # what a client's technicians maintain: assets, context, findings
@@ -42,6 +42,8 @@ _S, _C, _N, _D, _A, _P, _B = (
 ACTIONS: dict[tuple[str, str], Action] = {
     # Sessions
     ("POST", "/auth/login"): Action("session.login", "Signed in", _S, "user"),
+    ("POST", "/auth/logout"): Action("session.logout", "Signed out", _S),
+    ("DELETE", "/access/sessions/{session_id}"): Action("session.revoked", "Ended a session", _S, "session", ("session_id",)),
     ("PUT", "/settings/users/me/password"): Action("session.password_changed", "Changed own password", _S, "user"),
 
     # Clients

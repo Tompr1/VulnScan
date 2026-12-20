@@ -122,6 +122,7 @@ VALEURS_DE_CHEMIN = {
     "subject_kind": "asset",
     "subject_id": V.asset,
     "zone_id": V.zone,
+    "session_id": "5e55" * 8,
 }
 
 # Paramètres de requête → objet du voisin visé.

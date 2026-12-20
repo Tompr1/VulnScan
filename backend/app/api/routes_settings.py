@@ -19,6 +19,7 @@ from app.api.deps import get_db, require_global_admin, require_role, require_sha
 from app.business_context.repository import BusinessContextRepository
 from app.core.config import settings
 from app.core.password import PASSWORD_MIN_LENGTH, hash_password, verify_password
+from app.core.sessions import EndReason, UserSessions
 from app.core.platform_settings import (
     DATASET_REFRESH_KEY,
     DEFAULT_DATASET_REFRESH,
@@ -243,6 +244,7 @@ def change_own_password(
         raise HTTPException(400, f"New password must be at least {PASSWORD_MIN_LENGTH} characters")
     target.password_hash = hash_password(body.new_password)
     target.updated_at = datetime.now(timezone.utc)
+    UserSessions(db).end_all_of(target.id, EndReason.PASSWORD_CHANGED, keep=user.get("sid"))
     db.commit()
     logger.info("Password changed by %s", user.get("sub", "?"))
     return {"ok": True, "message": "Password updated successfully"}
@@ -265,6 +267,7 @@ def admin_reset_password(
         raise HTTPException(400, f"New password must be at least {PASSWORD_MIN_LENGTH} characters")
     target.password_hash = hash_password(body.new_password)
     target.updated_at = datetime.now(timezone.utc)
+    UserSessions(db).end_all_of(target.id, EndReason.PASSWORD_CHANGED, keep=user.get("sid"))
     db.commit()
     logger.info("Password reset for %s (#%d) by admin %s", target.email, user_id, user.get("sub", "?"))
     return {"ok": True, "message": f"Password reset for {target.email}"}
@@ -279,6 +282,7 @@ def delete_user(
     target = _manageable_user(db, user["ws"], user_id)
     if target.email == user.get("sub"):
         raise HTTPException(400, "Cannot delete your own account")
+    UserSessions(db).end_all_of(target.id, EndReason.ACCOUNT_DELETED)
     db.delete(target)
     db.commit()
     logger.info("User deleted: #%d %s by %s", user_id, target.email, user.get("sub", "?"))

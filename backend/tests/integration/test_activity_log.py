@@ -4,6 +4,7 @@ client, sur quel objet et avec quel résultat : un refus sur le client d'un
 autre se voit, une erreur du serveur aussi.
 """
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -23,6 +24,7 @@ from app.db import models
 pytestmark = pytest.mark.integration
 
 TECH = 7
+SESSION = "a1" * 16
 
 
 def bearer(ttl_seconds=3600, **claims):
@@ -30,7 +32,7 @@ def bearer(ttl_seconds=3600, **claims):
 
 
 def jeton_du_tech(**autres):
-    return {"Authorization": bearer(uid=TECH, sub="tech@msp.example", **{"ws": 1, **autres})}
+    return {"Authorization": bearer(uid=TECH, sub="tech@msp.example", sid=SESSION, **{"ws": 1, **autres})}
 
 
 def journal(db):
@@ -102,6 +104,7 @@ def test_l_entree_nomme_le_compte_le_client_l_action_l_objet_et_le_resultat(rout
 
     e = seule_ligne(db)
     assert (e.workspace_id, e.workspace_name, e.user_id, e.actor_email) == (1, "Acme", TECH, "tech@msp.example")
+    assert e.session_id == SESSION
     assert (e.event, e.action, e.outcome, e.status_code) == ("thing.done", "POST /things/12", "success", 200)
     assert (e.resource_type, e.resource_id, e.resource, e.details_json) == ("thing", "12", "", "{}")
     assert (e.ip, e.location, e.user_agent) == ("198.51.100.4", "lieu de 198.51.100.4", "curl")
@@ -186,6 +189,8 @@ def application(session_factory, client_1, db, monkeypatch):
     db.add(models.User(id=TECH, email="tech@msp.example", password_hash="x"))
     db.flush()
     db.add(models.AccessGrant(user_id=TECH, workspace_id=1, role="analyst"))
+    db.add(models.UserSession(id=SESSION, user_id=TECH, email="tech@msp.example",
+                              expires_at=datetime.now(timezone.utc) + timedelta(hours=12)))
     db.commit()
     monkeypatch.setattr(main, "SessionLocal", session_factory)
     monkeypatch.setattr(settings, "REDIS_URL", "redis://127.0.0.1:1/0")  # rate limit ouvert
@@ -204,15 +209,59 @@ def test_une_tentative_d_ouvrir_le_client_d_un_autre_est_journalisee(application
     application.post("/auth/select-client/2", headers=jeton_du_tech())
 
     e = seule_ligne(db)
-    assert (e.event, e.resource_type, e.resource_id) == ("client.opened", "client", "2")
-    assert (e.workspace_id, e.user_id, e.status_code, e.outcome) == (1, TECH, 404, "failed")
+    assert (e.event, e.resource_type, e.resource_id, e.resource) == ("client.opened", "client", "2", "voisin")
+    # Le 404 ne dit pas au technicien que ce client existe ; le journal dit que c'est un refus.
+    assert (e.workspace_id, e.user_id, e.status_code, e.outcome) == (1, TECH, 404, "denied")
 
 
-def test_un_echec_de_connexion_est_journalise_sans_auteur(application, db):
+def test_ouvrir_un_client_inexistant_n_est_pas_un_refus(application, db):
+    application.post("/auth/select-client/99", headers=jeton_du_tech())
+
+    e = seule_ligne(db)
+    assert (e.resource_id, e.resource, e.outcome) == ("99", "", "failed")
+
+
+# ── Connexions ───────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "email, compte_vise, raison",
+    [("tech@msp.example", (str(TECH), "tech@msp.example"), "wrong password"),
+     ("inconnu@msp.example", ("", "inconnu@msp.example"), "unknown account"),
+     ("MonMotDePasse!", ("", "(not an e-mail address)"), "unknown account")],
+    ids=["mauvais mot de passe", "compte inconnu", "mot de passe tapé à la place de l'adresse"],
+)
+def test_un_echec_de_connexion_dit_le_compte_vise_sans_le_donner_pour_auteur(application, db, email, compte_vise, raison):
+    application.post("/auth/login", json={"email": email, "password": "faux"})
+
+    e = seule_ligne(db)
+    assert (e.event, e.outcome, e.status_code) == ("session.login", "denied", 401)
+    assert (e.user_id, e.actor_email, e.session_id) == (None, "", None)
+    assert ((e.resource_id, e.resource), json.loads(e.details_json)) == (compte_vise, {"reason": raison})
+
+
+def test_une_connexion_bloquee_apres_trop_d_essais_dit_le_compte_vise(application, db, monkeypatch):
+    class RedisPlein:
+        def pipeline(self):
+            return self
+
+        def zremrangebyscore(self, *a):
+            pass
+
+        def zcard(self, *a):
+            pass
+
+        def execute(self):
+            return [0, 5]
+
+        def zrange(self, *a, **k):
+            return []
+
+    monkeypatch.setattr(rate_limit, "_get_redis", RedisPlein)
+
     application.post("/auth/login", json={"email": "tech@msp.example", "password": "faux"})
 
     e = seule_ligne(db)
-    assert (e.event, e.outcome, e.user_id, e.actor_email) == ("session.login", "denied", None, "")
+    assert (e.status_code, e.outcome, e.resource) == (429, "denied", "tech@msp.example")
 
 
 def test_une_requete_invalide_est_journalisee_sous_le_nom_de_son_action(application, db):

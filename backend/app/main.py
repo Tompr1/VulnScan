@@ -289,6 +289,7 @@ def _run_migrations(db: Session) -> None:
         # event: their method and path still say what was done.
         """
         ALTER TABLE audit_logs
+            ADD COLUMN IF NOT EXISTS session_id VARCHAR(32),
             ADD COLUMN IF NOT EXISTS event VARCHAR(64) NOT NULL DEFAULT '',
             ADD COLUMN IF NOT EXISTS outcome VARCHAR(10) NOT NULL DEFAULT '',
             ADD COLUMN IF NOT EXISTS resource_type VARCHAR(40) NOT NULL DEFAULT '',
@@ -302,6 +303,9 @@ def _run_migrations(db: Session) -> None:
         """,
         """
         CREATE INDEX IF NOT EXISTS ix_audit_logs_event ON audit_logs (event);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_audit_logs_session_id ON audit_logs (session_id);
         """,
         # Scan probes (table created by create_all above): where each job
         # runs, and which probe claimed it.

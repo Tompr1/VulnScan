@@ -31,6 +31,24 @@ class User(Base):
     last_login_location: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
+class UserSession(Base):
+    """A sign-in to the web interface, until it ends (app.core.sessions).
+    Kept once ended and once its account is deleted: no foreign key."""
+
+    __tablename__ = "user_sessions"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # "sid" of its tokens
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    email: Mapped[str] = mapped_column(String(255))
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    location: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    user_agent: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # of its latest token
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
 # ── Access control: who may open which client (workspace) ──────────────────
 
 class ClientGroup(Base):
@@ -345,6 +363,7 @@ class AuditLog(Base):
     workspace_name: Mapped[str] = mapped_column(String(255), default="")  # as it was then
     user_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     actor_email: Mapped[str] = mapped_column(String(255), default="")
+    session_id: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)  # user_sessions.id
     event: Mapped[str] = mapped_column(String(64), index=True, default="")  # code of app.activity.catalog
     action: Mapped[str] = mapped_column(String(255))  # method and path
     outcome: Mapped[str] = mapped_column(String(10), default="")  # success | denied | failed

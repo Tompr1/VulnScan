@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -22,9 +22,12 @@ from sqlalchemy.orm import Session
 from app.access.client_deletion import client_rows, delete_client_rows
 from app.access.domain import Grant, Role
 from app.access.repository import SqlAccessRepository
+from app.activity.record import describe
 from app.api.deps import get_db, require_global_admin, require_user
 from app.api.routes_scan import get_cancellation_signal
+from app.core.auth import require_auth
 from app.core.password import PASSWORD_MIN_LENGTH, hash_password
+from app.core.sessions import EndReason, UserSessions, is_active
 from app.db import models
 from app.scanner.cancellation import CancellationSignal
 
@@ -234,6 +237,7 @@ def update_user(
     user_id: int,
     body: UserUpdateBody,
     me: models.User = Depends(require_user),
+    claims: dict = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
     user = _get(db, models.User, user_id, "User")
@@ -246,6 +250,7 @@ def update_user(
     if body.password is not None:
         _check_password(body.password)
         user.password_hash = hash_password(body.password)
+        UserSessions(db).end_all_of(user.id, EndReason.PASSWORD_CHANGED, keep=claims.get("sid"))
     user.updated_at = datetime.now(timezone.utc)
     db.commit()
     return {"id": user.id, "email": user.email, "is_global_admin": user.is_global_admin}
@@ -258,9 +263,59 @@ def delete_user(user_id: int, me: models.User = Depends(require_user), db: Sessi
         raise HTTPException(409, "You cannot delete your own account")
     db.query(models.AccessGrant).filter(models.AccessGrant.user_id == user_id).delete(synchronize_session=False)
     db.query(models.UserGroupMember).filter(models.UserGroupMember.user_id == user_id).delete(synchronize_session=False)
+    UserSessions(db).end_all_of(user_id, EndReason.ACCOUNT_DELETED)
     db.delete(user)
     db.commit()
     logger.info("User deleted: #%d %s", user_id, user.email)
+    return {"ok": True}
+
+
+# ─── Sessions ─────────────────────────────────────────────────────────────────
+
+_MAX_SESSIONS = 500
+
+
+@router.get("/sessions")
+def list_sessions(
+    user_id: int | None = None,
+    active: bool = True,
+    claims: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Who is signed in, from where, the latest activity first; with
+    ``active=false``, the ended and expired sessions too."""
+    query = db.query(models.UserSession)
+    if user_id is not None:
+        query = query.filter(models.UserSession.user_id == user_id)
+    if active:
+        query = query.filter(models.UserSession.ended_at.is_(None),
+                             models.UserSession.expires_at > datetime.now(timezone.utc))
+    return [
+        {
+            "id": s.id,
+            "user_id": s.user_id,
+            "email": s.email,
+            "ip": s.ip,
+            "location": s.location,
+            "user_agent": s.user_agent,
+            "started_at": _iso(s.started_at),
+            "last_seen_at": _iso(s.last_seen_at),
+            "ended_at": _iso(s.ended_at),
+            "end_reason": s.end_reason,
+            "active": is_active(s),
+            "current": s.id == claims.get("sid"),
+        }
+        for s in query.order_by(models.UserSession.last_seen_at.desc()).limit(_MAX_SESSIONS)
+    ]
+
+
+@router.delete("/sessions/{session_id}")
+def end_session(session_id: str, request: Request, db: Session = Depends(get_db)):
+    """Sign a session out remotely: its next request is refused."""
+    session = _get(db, models.UserSession, session_id, "Session")
+    describe(request, resource=session.email)
+    UserSessions(db).end(session_id, EndReason.REVOKED)
+    db.commit()
     return {"ok": True}
 
 
