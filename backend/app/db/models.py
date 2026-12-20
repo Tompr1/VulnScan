@@ -930,6 +930,35 @@ class OsqueryNode(Base):
     decided_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Kept up to date from the device's system snapshots (app.osquery.collection).
+    hardware_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    os_build: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    os_release: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kernel_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    arch: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    disk_encryption: Mapped[str | None] = mapped_column(String(16), nullable=True)  # encrypted | not_encrypted | unknown
+    last_result_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The last error osquery reported (a query that failed on this device).
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OsqueryResult(Base):
+    """The latest snapshot of one query on one device: the rows osquery
+    sent, as JSON, cut to size (app.osquery.collection). Replaced by the
+    next snapshot; gone with the device."""
+
+    __tablename__ = "osquery_results"
+    __table_args__ = (UniqueConstraint("node_id", "query_name", name="uq_osquery_result_query"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("osquery_nodes.id", ondelete="CASCADE"), index=True)
+    query_name: Mapped[str] = mapped_column(String(64))
+    rows_json: Mapped[str] = mapped_column(Text, default="[]")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class OsqueryNodeEvent(Base):

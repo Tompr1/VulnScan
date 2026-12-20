@@ -40,6 +40,14 @@ class SlidingWindow:
             return allowed
 
 
+    def exceeded(self, key: str) -> bool:
+        """Whether ``key`` has used up its window, without counting an event."""
+        now = self._clock()
+        with self._lock:
+            events = self._events.get(key)
+            return bool(events) and sum(1 for at in events if now - at < self._window) >= self._limit
+
+
 class BodyTooLarge(Exception):
     pass
 

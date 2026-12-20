@@ -120,6 +120,10 @@ class Settings(BaseModel):
     # one NAT address enrolls at once after a mass deployment: osquery
     # retries, so a burst is only spread out).
     OSQUERY_ENROLLMENTS_PER_MINUTE: int = int(os.getenv("OSQUERY_ENROLLMENTS_PER_MINUTE", "120"))
+    # How often devices send their inventory snapshots (seconds, at least 60).
+    OSQUERY_SNAPSHOT_INTERVAL: int = int(os.getenv("OSQUERY_SNAPSHOT_INTERVAL", "3600"))
+    # Config and log requests of one device per minute, and failed ones per address.
+    OSQUERY_REQUESTS_PER_MINUTE: int = int(os.getenv("OSQUERY_REQUESTS_PER_MINUTE", "120"))
 
     NEO4J_URI: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
     NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")

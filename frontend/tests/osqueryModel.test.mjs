@@ -65,3 +65,42 @@ test("le secret masqué n'en montre que les bords", () => {
 test("les délais de grâce restent dans ce que l'API accepte", () => {
   assert.ok(GRACE_OPTIONS.every(o => o.hours >= 0 && o.hours <= 168));
 });
+
+import { buildLabel, connectivityPill, encryptionLabel, filterItems, softwareSummary } from "../src/design/osqueryModel.js";
+
+test("en ligne ou silencieux ne concerne que les appareils actifs", () => {
+  assert.deepEqual(connectivityPill({ status: "active", connectivity: "online" }), { label: "online", pill: "done" });
+  assert.deepEqual(connectivityPill({ status: "active", connectivity: "silent" }), { label: "silent", pill: "failed" });
+  assert.equal(connectivityPill({ status: "pending", connectivity: "online" }), null);
+  assert.equal(connectivityPill({ status: "active" }).label, "never seen");
+});
+
+test("le chiffrement du disque se lit en clair", () => {
+  assert.equal(encryptionLabel("encrypted").label, "Encrypted");
+  assert.equal(encryptionLabel("not_encrypted").tone, "bad");
+  assert.equal(encryptionLabel(null).label, "—");
+});
+
+test("le build et la version de diffusion du système", () => {
+  assert.equal(buildLabel({ os_build: "26100.2605", os_release: "24H2" }), "build 26100.2605 (24H2)");
+  assert.equal(buildLabel({ os_release: "noble" }), "(noble)");
+  assert.equal(buildLabel({}), "");
+});
+
+test("la recherche de logiciels demande chaque mot tapé", () => {
+  const liste = [
+    { kind: "deb package", name: "openssl", version: "3.0.13", vendor: "Ubuntu" },
+    { kind: "deb package", name: "libssl3", version: "3.0.13", vendor: "Ubuntu" },
+    { kind: "Windows program", name: "7-Zip", version: "24.08", vendor: "Igor Pavlov" },
+  ];
+  assert.deepEqual(filterItems(liste, "ssl 3.0").map(i => i.name), ["openssl", "libssl3"]);
+  assert.deepEqual(filterItems(liste, "  PAVLOV ").map(i => i.name), ["7-Zip"]);
+  assert.equal(filterItems(liste, "").length, 3);
+  assert.deepEqual(filterItems(undefined, "x"), []);
+});
+
+test("le résumé des logiciels compte par sorte", () => {
+  assert.equal(softwareSummary([{ kind: "deb package" }, { kind: "deb package" }, { kind: "macOS app" }]),
+               "2 deb packages · 1 macOS app");
+  assert.equal(softwareSummary([]), "nothing collected yet");
+});

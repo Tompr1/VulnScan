@@ -163,6 +163,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://v0cday_gateway:${OSQUERY_GATEWAY_DB_PASSWORD:-}@db:5432/${POSTGRES_DB:-app}
       OSQUERY_REQUIRE_HTTPS: ${OSQUERY_REQUIRE_HTTPS:-false}
+      OSQUERY_SNAPSHOT_INTERVAL: ${OSQUERY_SNAPSHOT_INTERVAL:-3600}
       DB_POOL_SIZE: "5"
     volumes:
       - ./backend:/app

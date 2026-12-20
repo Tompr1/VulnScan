@@ -349,3 +349,17 @@ def test_un_corps_trop_gros_est_refuse_avant_d_etre_lu(agent, db):
 
 def test_la_passerelle_ne_publie_pas_de_documentation(agent):
     assert [agent.get(chemin).status_code for chemin in ("/docs", "/openapi.json", "/redoc")] == [404, 404, 404]
+
+
+def test_un_meme_refus_repete_n_est_note_qu_une_fois_par_heure(agent, db, horloge):
+    # osquery retente sans fin l'inscription refusée d'un appareil bloqué.
+    for _ in range(5):
+        inscrire(agent, secret="mauvais")
+    horloge.advance(30 * 60)
+    inscrire(agent, secret="mauvais")
+    horloge.advance(31 * 60)
+    inscrire(agent, secret="mauvais")
+    inscrire(agent, hote="autre-appareil", secret="mauvais")
+
+    # la première, une heure plus tard, et celle d'un autre appareil
+    assert evenements(db, 1).count(("refused", "wrong_secret")) == 3

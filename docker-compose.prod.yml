@@ -148,6 +148,8 @@ services:
       OSQUERY_REQUIRE_HTTPS: "true"
       OSQUERY_MAX_DEVICES_PER_CLIENT: ${OSQUERY_MAX_DEVICES_PER_CLIENT:-5000}
       OSQUERY_ENROLLMENTS_PER_MINUTE: ${OSQUERY_ENROLLMENTS_PER_MINUTE:-120}
+      OSQUERY_SNAPSHOT_INTERVAL: ${OSQUERY_SNAPSHOT_INTERVAL:-3600}
+      OSQUERY_REQUESTS_PER_MINUTE: ${OSQUERY_REQUESTS_PER_MINUTE:-120}
       PYTHONDONTWRITEBYTECODE: "1"
     command: ["uvicorn", "app.osquery.gateway_app:app", "--host", "0.0.0.0", "--port", "8890", "--workers", "2",
               "--no-server-header"]

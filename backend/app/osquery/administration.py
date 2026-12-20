@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.db import models
 from app.osquery import keys
+from app.osquery.collection import ONLINE_WINDOW
 from app.osquery.enrollment import NodeStatus
 
 APPROVED, BLOCKED, FORGOTTEN = "approved", "blocked", "forgotten"
@@ -103,7 +104,30 @@ class OsqueryAdministration:
         found = dict(rows.all())
         return {status.value: found.get(status.value, 0) for status in NodeStatus}
 
+    def connectivity_counts(self, workspace_id: int) -> dict[str, int]:
+        """Active devices heard from within ONLINE_WINDOW, and the others."""
+        since = self._clock() - ONLINE_WINDOW
+        active = (
+            self._db.query(models.OsqueryNode)
+            .filter(models.OsqueryNode.workspace_id == workspace_id, models.OsqueryNode.status == NodeStatus.ACTIVE.value)
+        )
+        online = active.filter(models.OsqueryNode.last_seen_at >= since).count()
+        return {"online": online, "silent": active.count() - online}
+
     # ── Devices ──────────────────────────────────────────────────────────────
+
+    def node(self, workspace_id: int, node_id: int) -> models.OsqueryNode:
+        return self._node(workspace_id, node_id)
+
+    def results(self, workspace_id: int, node_id: int) -> dict[str, models.OsqueryResult]:
+        """The latest snapshot of each query of one of the client's devices."""
+        node = self._node(workspace_id, node_id)
+        rows = (
+            self._db.query(models.OsqueryResult)
+            .filter(models.OsqueryResult.workspace_id == workspace_id, models.OsqueryResult.node_id == node.id)
+            .all()
+        )
+        return {row.query_name: row for row in rows}
 
     def nodes(self, workspace_id: int, status: NodeStatus | None = None) -> list[models.OsqueryNode]:
         query = self._db.query(models.OsqueryNode).filter(models.OsqueryNode.workspace_id == workspace_id)
@@ -144,6 +168,7 @@ class OsqueryAdministration:
             {models.OsqueryNodeEvent.node_id: None}, synchronize_session=False
         )
         self._event(node, FORGOTTEN, user_id, node_id=None)
+        self._db.query(models.OsqueryResult).filter(models.OsqueryResult.node_id == node.id).delete(synchronize_session=False)
         self._db.delete(node)
         self._db.commit()
         return name

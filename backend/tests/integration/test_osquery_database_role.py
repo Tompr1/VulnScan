@@ -172,3 +172,45 @@ def test_la_passerelle_inscrit_et_reconnait_les_appareils_avec_son_seul_role(pas
     base.expire_all()
     assert sorted((n.workspace_id, n.hostname) for n in base.query(models.OsqueryNode)) == [
         (1, "nouveau-a"), (1, "pc-a"), (2, "nouveau-b"), (2, "pc-b")]
+
+
+def test_la_passerelle_n_ecrit_ni_ne_lit_les_resultats_d_un_autre_client(passerelle_db, base):
+    base.add(models.OsqueryResult(workspace_id=2, node_id=2, query_name="v0_programs", rows_json='[{"name": "b"}]'))
+    base.commit()
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+        lus = session.execute(text("SELECT count(*) FROM osquery_results")).scalar_one()
+        modifies = session.execute(text("UPDATE osquery_results SET rows_json = '[]'")).rowcount
+        session.commit()
+        scope_to_client(session, 1)
+        creation = refuse(session, "INSERT INTO osquery_results (workspace_id, node_id, query_name, rows_json, row_count, "
+                                   "truncated, collected_at, received_at) VALUES (2, 2, 'v0_apps', '[]', 0, false, now(), now())")
+        scope_to_client(session, 2)
+        suppression = refuse(session, "DELETE FROM osquery_results")
+
+    base.expire_all()
+    assert lus == 0 and modifies == 0 and creation and suppression
+    assert [r.rows_json for r in base.query(models.OsqueryResult)] == ['[{"name": "b"}]']
+
+
+def test_la_passerelle_garde_les_instantanes_avec_son_seul_role(passerelle_db, base):
+    from datetime import datetime, timezone
+
+    from app.osquery.collection import Snapshot
+    from app.osquery.gateway import NodeIdentity
+    from app.osquery.enrollment import NodeStatus
+    passerelle = OsqueryGateway(passerelle_db, FakeClock().utc_now, default_max_devices=100)
+    moment = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    instantanes = {
+        "v0_os_version": Snapshot("v0_os_version", [{"name": "Ubuntu", "version": "24.04.1 LTS", "codename": "noble"}], False, moment),
+        "v0_deb_packages": Snapshot("v0_deb_packages", [{"name": "openssl", "version": "3.0.13"}], False, moment),
+    }
+
+    gardes = passerelle.store_results(NodeIdentity(1, 1, 1, "pc-a", NodeStatus.ACTIVE), instantanes)
+    ailleurs = passerelle.store_results(NodeIdentity(2, 1, 1, "pc-b", NodeStatus.ACTIVE), instantanes)
+
+    base.expire_all()
+    assert gardes == 2 and ailleurs == 0
+    assert sorted((r.workspace_id, r.node_id, r.query_name) for r in base.query(models.OsqueryResult)) == [
+        (1, 1, "v0_deb_packages"), (1, 1, "v0_os_version")]
+    assert base.get(models.OsqueryNode, 1).os_release == "noble"

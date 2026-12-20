@@ -40,6 +40,7 @@ READABLE_SETTINGS_COLUMNS = (
 ROW_SCOPED_TABLES = {
     "osquery_nodes": "SELECT, INSERT, UPDATE",
     "osquery_node_events": "SELECT, INSERT",
+    "osquery_results": "SELECT, INSERT, UPDATE",
 }
 
 

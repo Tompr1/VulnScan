@@ -10,6 +10,14 @@ client whose address it called, nothing more.
 
 Every route sits under /agent/<public_id>/v1/: the public id names the
 client, and the client is never read from the body.
+
+    enroll   the client's secret → the device's node key
+    config   the queries the device runs (none while it waits for approval)
+    log      the snapshots ("result") and errors ("status") it sends back
+
+A node key unknown at this address, or of a blocked device, is answered
+with node_invalid: osquery then enrolls again, and a blocked device is
+refused there.
 """
 from __future__ import annotations
 
@@ -28,14 +36,15 @@ from app.core.config import settings
 from app.core.net import client_ip, is_https
 from app.core.production import PRODUCTION
 from app.db.session import SessionLocal
-from app.osquery.enrollment import Refusal
-from app.osquery.gateway import OsqueryGateway
+from app.osquery import collection
+from app.osquery.enrollment import NodeStatus, Refusal
+from app.osquery.gateway import NodeIdentity, OsqueryGateway
 from app.osquery.limits import BodyLimit, SlidingWindow
 from app.osquery.protocol import HostFacts, invalid
 
 logger = logging.getLogger("v0cday.osquery.gateway")
 
-# Enrollments are small; result logs (phase 1) are sent in batches.
+# Enrollments are small; result logs are sent in batches.
 MAX_BODY_BYTES = 8 * 1024 * 1024
 _PUBLIC_ID = re.compile(r"^[A-Za-z0-9]{8,64}$")
 
@@ -64,10 +73,14 @@ def build_gateway() -> OsqueryGateway:
     return OsqueryGateway(SessionLocal, lambda: datetime.now(timezone.utc), settings.OSQUERY_MAX_DEVICES_PER_CLIENT)
 
 
-def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindow | None = None) -> FastAPI:
+def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindow | None = None,
+               node_limit: SlidingWindow | None = None, failure_limit: SlidingWindow | None = None) -> FastAPI:
     check_gateway_settings()
     gateway = gateway or build_gateway()
     enroll_limit = enroll_limit or SlidingWindow(settings.OSQUERY_ENROLLMENTS_PER_MINUTE, 60, time.monotonic)
+    # Requests of one device, and requests with a wrong node key from one address.
+    node_limit = node_limit or SlidingWindow(settings.OSQUERY_REQUESTS_PER_MINUTE, 60, time.monotonic)
+    failure_limit = failure_limit or SlidingWindow(settings.OSQUERY_REQUESTS_PER_MINUTE, 60, time.monotonic)
     app = FastAPI(title="v0cday agent gateway", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES)
 
@@ -104,6 +117,45 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
             logger.info("Enrollment refused (%s) at %s from %s", enrolled.refusal, public_id[:6], ip)
             return JSONResponse(invalid(enrolled.refusal.value), status_code=_REFUSALS[enrolled.refusal])
         return {"node_key": enrolled.node_key, "node_invalid": False}
+
+    async def _identify(public_id: str, request: Request) -> tuple[NodeIdentity | None, dict, JSONResponse | None]:
+        """The device signing this request, its body, or the answer to give instead."""
+        _require_secure(request)
+        _require_public_id(public_id)
+        ip = client_ip(request)
+        if failure_limit.exceeded(ip):
+            return None, {}, JSONResponse({"error": "too many failed requests from this address"}, status_code=429)
+        body = await _json_body(request)
+        identity = await run_in_threadpool(gateway.authenticate, public_id, _str(body.get("node_key")), ip)
+        if identity is None:
+            failure_limit.allow(ip)
+            return None, body, JSONResponse(invalid("unknown_node"), status_code=401)
+        if not node_limit.allow(str(identity.id)):
+            return None, body, JSONResponse({"error": "too many requests from this device"}, status_code=429)
+        return identity, body, None
+
+    @app.post("/agent/{public_id}/v1/config")
+    async def config(public_id: str, request: Request):
+        identity, _body, refused = await _identify(public_id, request)
+        if refused:
+            return refused
+        return collection.agent_config(identity.status == NodeStatus.ACTIVE, settings.OSQUERY_SNAPSHOT_INTERVAL)
+
+    @app.post("/agent/{public_id}/v1/log")
+    async def log(public_id: str, request: Request):
+        identity, body, refused = await _identify(public_id, request)
+        if refused:
+            return refused
+        kind, data = body.get("log_type"), body.get("data")
+        if kind == "result" and identity.status == NodeStatus.ACTIVE:
+            # Reading a large batch is work too: off the event loop.
+            await run_in_threadpool(
+                lambda: gateway.store_results(identity, collection.latest_snapshots(data, gateway.now())))
+        elif kind == "status":
+            message = collection.last_error(data)
+            if message:
+                await run_in_threadpool(gateway.record_error, identity, message)
+        return {"node_invalid": False}
 
     return app
 

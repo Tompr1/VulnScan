@@ -530,6 +530,7 @@ export const osqueryApi = {
   enrollSecret: ()     => api("/osquery/settings/enroll-secret"),
   rotateSecret: (graceHours) => api("/osquery/settings/rotate-secret", { method: "POST", body: { grace_hours: graceHours } }),
   nodes:        ()     => api("/osquery/nodes"),
+  node:         (id)   => api(`/osquery/nodes/${id}`),
   events:       ()     => api("/osquery/events?limit=30"),
   approve:      (id)   => api(`/osquery/nodes/${id}/approve`, { method: "POST" }),
   block:        (id)   => api(`/osquery/nodes/${id}/block`, { method: "POST" }),

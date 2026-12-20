@@ -82,3 +82,53 @@ export function maskedSecret(secret) {
   if (!secret) return "••••••••••••••••";
   return secret.length <= 8 ? "•".repeat(secret.length) : `${secret.slice(0, 4)}${"•".repeat(12)}${secret.slice(-4)}`;
 }
+
+// ── Collected data (phase 1) ────────────────────────────────────────────────
+
+const CONNECTIVITY = {
+  online: { label: "online", pill: "done" },
+  silent: { label: "silent", pill: "failed" },
+  never:  { label: "never seen", pill: "queued" },
+};
+
+/** Online or silent, for an active device; the approval status says the rest. */
+export function connectivityPill(node) {
+  if (node?.status !== "active") return null;
+  return CONNECTIVITY[node.connectivity] || CONNECTIVITY.never;
+}
+
+const ENCRYPTION = {
+  encrypted:     { label: "Encrypted",     tone: "ok" },
+  not_encrypted: { label: "Not encrypted", tone: "bad" },
+  unknown:       { label: "Unknown",       tone: "muted" },
+};
+
+export function encryptionLabel(value) {
+  return ENCRYPTION[value] || { label: "—", tone: "muted" };
+}
+
+/** "Windows 11 Pro · build 26100.2605 (24H2)", "Ubuntu 24.04.1 LTS (noble)". */
+export function buildLabel(node) {
+  const parts = [];
+  if (node?.os_build) parts.push(`build ${node.os_build}`);
+  if (node?.os_release) parts.push(`(${node.os_release})`);
+  return parts.join(" ");
+}
+
+/** Software whose name, version or vendor contains every word typed. */
+export function filterItems(items, query) {
+  const words = (query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return items || [];
+  return (items || []).filter(item => {
+    const text = Object.values(item).join(" ").toLowerCase();
+    return words.every(w => text.includes(w));
+  });
+}
+
+/** "93 deb packages", "212 Windows programs · 4 macOS apps". */
+export function softwareSummary(items) {
+  const counts = new Map();
+  for (const item of items || []) counts.set(item.kind, (counts.get(item.kind) || 0) + 1);
+  if (!counts.size) return "nothing collected yet";
+  return [...counts].map(([kind, n]) => `${n} ${kind}${n > 1 ? "s" : ""}`).join(" · ");
+}

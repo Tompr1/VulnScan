@@ -1,6 +1,7 @@
 """
 What the agent gateway does with the database: resolve the client named in
-the URL, enroll a device, recognise a device by its node key.
+the URL, enroll a device, recognise a device by its node key, keep the
+snapshots an active device sends.
 
 The client always comes from the URL's public id, never from the body. Each
 operation is one transaction scoped to that client (row-level security on
@@ -9,6 +10,7 @@ identifier or a secret of one client means nothing on another's address.
 """
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,9 +21,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import models
-from app.osquery import keys
+from app.osquery import collection, keys
 from app.osquery.database import lock_client, scope_to_client
 from app.osquery.enrollment import EnrollmentPolicy, NodeStatus, Refusal, SecretState, admit, host_identifier
+from app.osquery.collection import Snapshot
 from app.osquery.protocol import HostFacts
 
 logger = logging.getLogger("v0cday.osquery.gateway")
@@ -31,11 +34,15 @@ SessionFactory = Callable[[], Session]
 ENROLLED, RE_ENROLLED, REFUSED = "enrolled", "re_enrolled", "refused"
 # A device seen again within this delay is not written again.
 _SEEN_WRITE_INTERVAL = timedelta(seconds=60)
+# osquery retries a refused enrollment forever (a blocked device, a wrong
+# secret): the same refusal is recorded once within this delay.
+_REFUSAL_REPEAT = timedelta(hours=1)
 _COUNTED = (NodeStatus.PENDING.value, NodeStatus.ACTIVE.value)
 
 _settings = models.OsquerySettings.__table__
 _nodes = models.OsqueryNode.__table__
 _events = models.OsqueryNodeEvent.__table__
+_results = models.OsqueryResult.__table__
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,9 @@ class OsqueryGateway:
         self._session_factory = session_factory
         self._clock = clock
         self._default_max_devices = default_max_devices
+
+    def now(self) -> datetime:
+        return self._clock()
 
     def enroll(self, public_id: str, secret: str | None, raw_host_identifier: object, facts: HostFacts, ip: str) -> Enrolled:
         with self._session_factory() as db:
@@ -111,7 +121,77 @@ class OsqueryGateway:
                 db.commit()
             return NodeIdentity(row.id, client.workspace_id, client.settings_id, row.host_identifier, NodeStatus(row.status))
 
+    def store_results(self, identity: NodeIdentity, snapshots: dict[str, Snapshot]) -> int:
+        """Keep the latest snapshot of each query of an active device, and
+        what its system snapshots say about it. Returns the snapshots kept:
+        none for a device waiting for approval or blocked meanwhile."""
+        if not snapshots:
+            return 0
+        with self._session_factory() as db:
+            scope_to_client(db, identity.workspace_id)
+            if self._status(db, identity) != NodeStatus.ACTIVE.value:
+                return 0
+            now = self._clock()
+            known = {
+                row.query_name: row for row in db.execute(
+                    select(_results.c.id, _results.c.query_name, _results.c.collected_at)
+                    .where(_results.c.node_id == identity.id, _results.c.workspace_id == identity.workspace_id)
+                )
+            }
+            kept = 0
+            for snapshot in snapshots.values():
+                values = {
+                    "rows_json": json.dumps(snapshot.rows, separators=(",", ":"), ensure_ascii=False),
+                    "row_count": len(snapshot.rows), "truncated": snapshot.truncated,
+                    "collected_at": snapshot.collected_at, "received_at": now,
+                }
+                row = known.get(snapshot.name)
+                if row is None:
+                    db.execute(insert(_results).values(workspace_id=identity.workspace_id, node_id=identity.id,
+                                                       query_name=snapshot.name, **values))
+                elif _utc(row.collected_at) <= snapshot.collected_at:  # an older one sent late is dropped
+                    db.execute(update(_results).where(_results.c.id == row.id).values(**values))
+                else:
+                    continue
+                kept += 1
+            columns = {"last_result_at": now}
+            if any(name in collection.SUMMARY_QUERIES for name in snapshots):
+                columns.update(collection.summarize(self._summary_snapshots(db, identity)).columns())
+            db.execute(update(_nodes).where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
+                       .values(**columns))
+            try:
+                db.commit()
+            except IntegrityError:  # two batches of one device at once: the next one brings it again
+                db.rollback()
+                logger.info("Concurrent results of device %d: dropped, osquery sends them again", identity.id)
+                return 0
+            return kept
+
+    def record_error(self, identity: NodeIdentity, message: str) -> None:
+        """The last error osquery reported on this device."""
+        with self._session_factory() as db:
+            scope_to_client(db, identity.workspace_id)
+            db.execute(update(_nodes).where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
+                       .values(last_error=message, last_error_at=self._clock()))
+            db.commit()
+
     # ── Internals ────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _status(db: Session, identity: NodeIdentity) -> str | None:
+        return db.execute(
+            select(_nodes.c.status).where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id,
+                                          _nodes.c.settings_id == identity.settings_id)
+        ).scalar()
+
+    @staticmethod
+    def _summary_snapshots(db: Session, identity: NodeIdentity) -> dict[str, list[dict[str, str]]]:
+        rows = db.execute(
+            select(_results.c.query_name, _results.c.rows_json)
+            .where(_results.c.node_id == identity.id, _results.c.workspace_id == identity.workspace_id,
+                   _results.c.query_name.in_(collection.SUMMARY_QUERIES))
+        )
+        return {row.query_name: json.loads(row.rows_json or "[]") for row in rows}
 
     def _client(self, db: Session, public_id: str) -> ClientScope | None:
         # Named columns only: the gateway's role may not read the encrypted secret.
@@ -169,7 +249,15 @@ class OsqueryGateway:
     @staticmethod
     def _refuse(db: Session, client: ClientScope, refusal: Refusal, identifier: str, ip: str, now: datetime,
                 node_id: int | None = None) -> Enrolled:
-        _record(db, client.workspace_id, node_id, REFUSED, identifier, refusal.value, ip, now)
+        already = db.execute(
+            select(_events.c.id).where(
+                _events.c.workspace_id == client.workspace_id, _events.c.kind == REFUSED,
+                _events.c.host_identifier == identifier[:255], _events.c.detail == refusal.value,
+                _events.c.ip == ip[:64], _events.c.at > now - _REFUSAL_REPEAT,
+            ).limit(1)
+        ).first()
+        if already is None:
+            _record(db, client.workspace_id, node_id, REFUSED, identifier, refusal.value, ip, now)
         db.commit()
         return Enrolled(None, refusal=refusal)
 

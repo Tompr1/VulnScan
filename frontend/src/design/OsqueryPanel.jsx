@@ -4,8 +4,8 @@ import { isAdmin, osqueryApi } from "../api.js";
 import { Modal, useSubmit } from "./Access.jsx";
 import { seenText } from "./probesModel.js";
 import {
-  GRACE_OPTIONS, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel,
-  sortedNodes,
+  GRACE_OPTIONS, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel, filterItems,
+  isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel, softwareSummary, sortedNodes,
 } from "./osqueryModel.js";
 
 // Settings > osquery: the client's PCs, Macs and Linux machines report to the
@@ -21,6 +21,7 @@ export function OsqueryPanel() {
   const [secret, setSecret] = useState(null);       // revealed by an administrator
   const [copied, setCopied] = useState("");
   const [modal, setModal] = useState(null);         // {kind: "rotate"} | {kind: "block"|"forget", node}
+  const [opened, setOpened] = useState(null);       // id of the device shown in the drawer
   const admin = isAdmin();
 
   const refresh = useCallback(async () => {
@@ -108,8 +109,10 @@ export function OsqueryPanel() {
               </div>
             )}
 
-            <div style={{display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12}}>
+            <div style={{display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 12}}>
               <Counter label="Active" value={counts.active}/>
+              <Counter label="Online" value={settings.devices?.online || 0}/>
+              <Counter label="Silent for 15 min" value={settings.devices?.silent || 0} warn={(settings.devices?.silent || 0) > 0}/>
               <Counter label="Waiting for approval" value={counts.pending} warn={counts.pending > 0}/>
               <Counter label="Blocked" value={counts.blocked}/>
             </div>
@@ -156,24 +159,33 @@ export function OsqueryPanel() {
                 ? <div style={{fontSize: 13, color: "var(--text-3)"}}>No device has enrolled yet.</div>
                 : (
                   <table className="tbl">
-                    <thead><tr><th>Device</th><th>System</th><th>osquery</th><th>Status</th><th>Last seen</th>{admin && <th style={{width: 150}}/>}</tr></thead>
+                    <thead><tr><th>Device</th><th>System</th><th>Disk</th><th>Status</th><th>Last seen</th>{admin && <th style={{width: 150}}/>}</tr></thead>
                     <tbody>
                       {sortedNodes(nodes).map(node => {
                         const status = nodeStatus(node.status);
+                        const link = connectivityPill(node);
+                        const disk = encryptionLabel(node.disk_encryption);
                         return (
-                          <tr key={node.id}>
+                          <tr key={node.id} onClick={() => setOpened(node.id)} style={{cursor: "pointer"}} title="Show what this device sent">
                             <td>
                               <div style={{color: "var(--text-0)", fontWeight: 500}}>{deviceName(node)}</div>
                               <div style={{fontSize: 11, color: "var(--text-3)", fontFamily: "var(--font-mono, monospace)"}}>
                                 {node.hardware_serial || node.host_identifier}
                               </div>
                             </td>
-                            <td style={{fontSize: 12.5}}>{osLabel(node)}</td>
-                            <td style={{fontSize: 12.5}}>{node.osquery_version || "—"}</td>
-                            <td><span className={`status ${status.pill}`}>{status.label}</span></td>
+                            <td style={{fontSize: 12.5}}>
+                              <div>{osLabel(node)}</div>
+                              {buildLabel(node) && <div style={{fontSize: 11, color: "var(--text-3)"}}>{buildLabel(node)}</div>}
+                            </td>
+                            <td style={{fontSize: 12.5}}><Tone tone={disk.tone}>{disk.label}</Tone></td>
+                            <td>
+                              {link ? <span className={`status ${link.pill}`}>{link.label}</span>
+                                    : <span className={`status ${status.pill}`}>{status.label}</span>}
+                              {node.last_error && <div title={node.last_error} style={{fontSize: 11, color: "var(--sev-high)", marginTop: 2}}><Icons.AlertTriangle size={10}/> osquery error</div>}
+                            </td>
                             <td style={{fontSize: 12.5}} title={node.last_seen_ip || ""}>{seenText(node.last_seen_at)}</td>
                             {admin && (
-                              <td style={{textAlign: "right", whiteSpace: "nowrap"}}>
+                              <td style={{textAlign: "right", whiteSpace: "nowrap"}} onClick={e => e.stopPropagation()}>
                                 {nodeActions(node.status).includes("approve") && (
                                   <button className="btn btn-sm btn-primary" onClick={() => approve(node)}><Icons.Check size={12}/> Approve</button>
                                 )}
@@ -211,6 +223,7 @@ export function OsqueryPanel() {
         )}
       </div>
 
+      {opened && <NodeDrawer id={opened} close={() => setOpened(null)}/>}
       {modal?.kind === "rotate" && (
         <RotateModal close={() => setModal(null)} onSaved={async () => { setModal(null); setSecret(null); await refresh(); }}/>
       )}
@@ -226,6 +239,135 @@ const codeStyle = {
   flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12.5,
   padding: "6px 10px", borderRadius: 6, background: "var(--surface-1)", color: "var(--text-1)",
 };
+
+const TONES = { ok: "var(--ok)", bad: "var(--sev-high)", muted: "var(--text-3)" };
+
+function Tone({ tone, children }) {
+  return <span style={{color: TONES[tone] || "inherit"}}>{children}</span>;
+}
+
+// What one device sent: system, disk, software and browser extensions.
+function NodeDrawer({ id, close }) {
+  const [node, setNode] = useState(null);
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState("system");
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    osqueryApi.node(id).then(n => { if (live) setNode(n); }).catch(e => { if (live) setError(e.message); });
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey);
+    return () => { live = false; document.removeEventListener("keydown", onKey); };
+  }, [id, close]);
+
+  const disk = encryptionLabel(node?.disk_encryption);
+  const software = filterItems(node?.software, query);
+  const extensions = filterItems(node?.extensions, query);
+  const tabs = [
+    ["system", "System"],
+    ["software", `Software${node ? ` (${node.software.length})` : ""}`],
+    ["extensions", `Browser extensions${node ? ` (${node.extensions.length})` : ""}`],
+  ];
+
+  return (
+    <>
+      <div className="drawer-backdrop" onClick={close}/>
+      <div className="drawer" role="dialog" aria-label="Device">
+        <div className="drawer-head">
+          <Icons.Monitor size={16}/>
+          <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>{node ? deviceName(node) : "Device"}</span>
+          <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: "auto"}} aria-label="Close"><Icons.X size={14}/></button>
+        </div>
+        <div className="drawer-body">
+          {error && <div style={{color: "var(--err)", fontSize: 13}}><Icons.AlertTriangle size={13}/> {error}</div>}
+          {!node && !error && <div style={{color: "var(--text-3)", fontSize: 13}}>Loading…</div>}
+          {node && (
+            <>
+              <div style={{display: "flex", gap: 6, marginBottom: 16}}>
+                {tabs.map(([key, label]) => (
+                  <button key={key} className={`btn btn-sm ${tab === key ? "btn-primary" : "btn-ghost"}`}
+                          onClick={() => { setTab(key); setQuery(""); }}>{label}</button>
+                ))}
+              </div>
+
+              {tab === "system" && (
+                <>
+                  <dl className="activity-dl">
+                    <dt>System</dt><dd>{osLabel(node)} {buildLabel(node)}</dd>
+                    <dt>Kernel</dt><dd className="mono">{node.kernel_version || "—"}</dd>
+                    <dt>Architecture</dt><dd>{node.arch || "—"}</dd>
+                    <dt>Model</dt><dd>{node.hardware_model || "—"}</dd>
+                    <dt>Serial number</dt><dd className="mono">{node.hardware_serial || "—"}</dd>
+                    <dt>Disk encryption</dt><dd><Tone tone={disk.tone}>{disk.label}</Tone></dd>
+                    <dt>osquery</dt><dd>{node.osquery_version || "—"}</dd>
+                    <dt>Last seen</dt><dd>{seenText(node.last_seen_at)}{node.last_seen_ip ? ` from ${node.last_seen_ip}` : ""}</dd>
+                    <dt>Last inventory</dt><dd>{node.last_result_at ? seenText(node.last_result_at) : "not received yet"}</dd>
+                    <dt>Host identifier</dt><dd className="mono" style={{fontSize: 11.5}}>{node.host_identifier}</dd>
+                  </dl>
+                  {node.last_error && (
+                    <div style={{marginTop: 14, fontSize: 12.5, color: "var(--sev-high)"}}>
+                      <Icons.AlertTriangle size={12}/> Last osquery error ({seenText(node.last_error_at)}): <span className="mono">{node.last_error}</span>
+                    </div>
+                  )}
+                  {node.encryption_rows.length > 0 && (
+                    <>
+                      <div className="card-title" style={{margin: "20px 0 8px"}}>Disks</div>
+                      <RowsTable rows={node.encryption_rows}/>
+                    </>
+                  )}
+                </>
+              )}
+
+              {tab !== "system" && (
+                <input className="form-input" placeholder="Search name, version, vendor…" value={query}
+                       onChange={e => setQuery(e.target.value)} style={{marginBottom: 12}}/>
+              )}
+              {tab === "software" && (
+                <>
+                  <div style={{fontSize: 12, color: "var(--text-3)", marginBottom: 8}}>{softwareSummary(node.software)}</div>
+                  <table className="tbl">
+                    <thead><tr><th>Name</th><th>Version</th><th>Vendor</th><th>Kind</th></tr></thead>
+                    <tbody>
+                      {software.slice(0, 500).map((s, i) => (
+                        <tr key={i}><td>{s.name}</td><td className="mono" style={{fontSize: 12}}>{s.version}</td>
+                          <td style={{fontSize: 12, color: "var(--text-2)"}}>{s.vendor}</td><td style={{fontSize: 12}}>{s.kind}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {software.length > 500 && <div style={{fontSize: 12, color: "var(--text-3)", marginTop: 8}}>First 500 of {software.length}: search to narrow.</div>}
+                </>
+              )}
+              {tab === "extensions" && (
+                extensions.length === 0
+                  ? <div style={{fontSize: 13, color: "var(--text-3)"}}>No browser extension.</div>
+                  : <table className="tbl">
+                      <thead><tr><th>Name</th><th>Version</th><th>Browser</th><th>User</th></tr></thead>
+                      <tbody>
+                        {extensions.map((e, i) => (
+                          <tr key={i}><td><div>{e.name}</div><div className="mono" style={{fontSize: 10.5, color: "var(--text-3)"}}>{e.identifier}</div></td>
+                            <td className="mono" style={{fontSize: 12}}>{e.version}</td><td>{e.browser}</td><td>{e.user}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function RowsTable({ rows }) {
+  const columns = Object.keys(rows[0] || {});
+  return (
+    <table className="tbl">
+      <thead><tr>{columns.map(c => <th key={c}>{c.replace(/_/g, " ")}</th>)}</tr></thead>
+      <tbody>{rows.map((r, i) => <tr key={i}>{columns.map(c => <td key={c} style={{fontSize: 12}}>{r[c]}</td>)}</tr>)}</tbody>
+    </table>
+  );
+}
 
 function Counter({ label, value, warn = false }) {
   return (

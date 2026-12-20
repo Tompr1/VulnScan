@@ -3,10 +3,12 @@
 
 The enrollment secret is only returned by its own route, to an
 administrator, and that reading is recorded in the activity log. Devices
-talk to the agent gateway (app.osquery.gateway_app), not to these routes.
+talk to the agent gateway (app.osquery.gateway_app), not to these routes;
+what they sent is read here (GET /osquery/nodes/{id}).
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -20,6 +22,7 @@ from app.api.deps import get_db, require_role
 from app.core.config import settings
 from app.core.crypto import decrypt_str, encrypt_str
 from app.db import models
+from app.osquery import collection
 from app.osquery.administration import DecisionNotAllowed, NodeNotFound, OsqueryAdministration, OsqueryNotEnabled
 from app.osquery.enrollment import NodeStatus
 
@@ -47,7 +50,7 @@ def _administration(db: Session) -> OsqueryAdministration:
 @router.get("/settings")
 def get_settings(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
     administration = _administration(db)
-    return _settings(administration.settings_of(user["ws"]), administration.counts(user["ws"]))
+    return _settings(administration.settings_of(user["ws"]), _counts(administration, user["ws"]))
 
 
 @router.put("/settings")
@@ -60,7 +63,7 @@ def put_settings(request: Request, body: SettingsBody, user=Depends(require_role
     except OsqueryNotEnabled as exc:
         raise HTTPException(409, str(exc)) from None
     describe(request, changes=changed(before, _said(row)))
-    return _settings(row, administration.counts(user["ws"]))
+    return _settings(row, _counts(administration, user["ws"]))
 
 
 @router.get("/settings/enroll-secret")
@@ -82,7 +85,7 @@ def rotate_secret(request: Request, body: RotateBody, user=Depends(require_role(
     except OsqueryNotEnabled as exc:
         raise HTTPException(404, str(exc)) from None
     describe(request, grace_hours=body.grace_hours, replaced=["enroll_secret"])
-    return _settings(row, administration.counts(user["ws"]))
+    return _settings(row, _counts(administration, user["ws"]))
 
 
 # ─── Devices ──────────────────────────────────────────────────────────────────
@@ -94,6 +97,31 @@ def list_nodes(
     db: Session = Depends(get_db),
 ):
     return [_node(n) for n in _administration(db).nodes(user["ws"], status)]
+
+
+@router.get("/nodes/{node_id}")
+def get_node(node_id: int, user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
+    """One device and what it sent: system, disk encryption, software and
+    browser extensions, from the latest snapshot of each query."""
+    administration = _administration(db)
+    try:
+        node = administration.node(user["ws"], node_id)
+        results = administration.results(user["ws"], node_id)
+    except NodeNotFound:
+        raise HTTPException(404, "device not found") from None
+    rows = {name: json.loads(r.rows_json or "[]") for name, r in results.items()}
+    encryption = next((name for name in rows if collection.query_kind(name) == collection.ENCRYPTION), None)
+    return {
+        **_node(node),
+        "encryption_rows": rows.get(encryption, []) if encryption else [],
+        "software": collection.software(rows),
+        "extensions": collection.extensions(rows),
+        "snapshots": sorted(
+            ({"name": name, "kind": collection.query_kind(name), "row_count": r.row_count, "truncated": r.truncated,
+              "collected_at": _iso(r.collected_at), "received_at": _iso(r.received_at)} for name, r in results.items()),
+            key=lambda item: item["name"],
+        ),
+    }
 
 
 @router.get("/events")
@@ -150,6 +178,10 @@ def agent_address(public_id: str) -> dict[str, str | None]:
     return {"url": f"{base}{AGENT_PATH}/{public_id}" if base else None, "tls_hostname": host, "path_prefix": prefix}
 
 
+def _counts(administration: OsqueryAdministration, workspace_id: int) -> dict[str, int]:
+    return {**administration.counts(workspace_id), **administration.connectivity_counts(workspace_id)}
+
+
 def _settings(row: models.OsquerySettings | None, counts: dict[str, int]) -> dict[str, Any]:
     if row is None:
         return {"configured": False, "enabled": False, "devices": counts}
@@ -192,6 +224,16 @@ def _node(row: models.OsqueryNode) -> dict[str, Any]:
         "decided_at": _iso(row.decided_at),
         "last_seen_at": _iso(row.last_seen_at),
         "last_seen_ip": row.last_seen_ip,
+        "connectivity": collection.connectivity(row.last_seen_at, datetime.now(timezone.utc)),
+        "hardware_model": row.hardware_model,
+        "os_build": row.os_build,
+        "os_release": row.os_release,
+        "kernel_version": row.kernel_version,
+        "arch": row.arch,
+        "disk_encryption": row.disk_encryption,
+        "last_result_at": _iso(row.last_result_at),
+        "last_error": row.last_error,
+        "last_error_at": _iso(row.last_error_at),
     }
 
 
