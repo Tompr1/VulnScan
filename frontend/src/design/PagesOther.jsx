@@ -1776,6 +1776,8 @@ const NOTIF_EVENTS = [
   { key: "probe_status",          label: "Scan probe offline / back online" },
   // Automatic osquery updates failed and were stopped
   { key: "agent_updates_stopped", label: "osquery updates stopped after failures" },
+  // Told once per version, even to a client kept on an older one
+  { key: "agent_version_available", label: "New osquery version available" },
 ];
 const NOTIF_CHANNELS = ["email", "slack", "webhook"];
 

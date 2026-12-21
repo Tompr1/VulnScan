@@ -45,6 +45,8 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, dict[str, bool]] = {
     "probe_status":          {"email": True,  "slack": True,  "webhook": True},
     # Automatic osquery updates failed and were stopped (app/osquery/rollout.py)
     "agent_updates_stopped": {"email": True,  "slack": True,  "webhook": True},
+    # A newer osquery exists, whatever version the client chose (app/osquery/announcements.py)
+    "agent_version_available": {"email": True, "slack": True, "webhook": True},
 }
 
 

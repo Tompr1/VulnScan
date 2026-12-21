@@ -952,6 +952,10 @@ class OsquerySettings(Base):
     rollout_open: Mapped[bool] = mapped_column(Boolean, default=False)
     rollout_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     rollout_stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The newest osquery version its integrations were told about (app.osquery.announcements):
+    # one it can choose, and one osquery released that the platform does not offer yet.
+    announced_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    announced_release: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -990,7 +994,12 @@ class OsqueryNode(Base):
     settings_id: Mapped[int] = mapped_column(ForeignKey("osquery_settings.id", ondelete="CASCADE"), index=True)
     host_identifier: Mapped[str] = mapped_column(String(255))
     node_key_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
-    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | active | blocked
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | active | blocked | uninstalled | trashed
+    # When its own programs told that osquery was removed from it.
+    uninstalled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # In the trash (app.osquery.trash) since then; the status it had before.
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trashed_from: Mapped[str | None] = mapped_column(String(16), nullable=True)
     hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
     hardware_uuid: Mapped[str | None] = mapped_column(String(64), nullable=True)
     hardware_serial: Mapped[str | None] = mapped_column(String(255), nullable=True)

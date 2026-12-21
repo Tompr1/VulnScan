@@ -68,26 +68,7 @@ newer() {
   }'
 }
 
-# fetch <path> <json body> <output file>
-# The body goes through a file: a command line can be read by every user.
-fetch() {
-  printf '%s' "$2" > "$WORK/request"
-  if command -v curl >/dev/null 2>&1; then
-    if [ -f "$CA" ]; then set -- "$1" "$2" "$3" --cacert "$CA"; fi
-    path=$1 output=$3
-    shift 3
-    curl --silent --show-error --fail --proto =https --tlsv1.2 --connect-timeout 20 --max-time 1800 "$@" \
-      -H "Content-Type: application/json" --data "@$WORK/request" --output "$output" "$URL$path"
-  elif command -v wget >/dev/null 2>&1; then
-    if [ -f "$CA" ]; then set -- "$1" "$2" "$3" --ca-certificate="$CA"; fi
-    path=$1 output=$3
-    shift 3
-    wget --quiet --tries=1 --timeout=60 --max-redirect=0 "$@" --header="Content-Type: application/json" --post-file="$WORK/request" \
-      --output-document="$output" "$URL$path"
-  else
-    return 1
-  fi
-}
+@@INCLUDE calls-unix.sh@@
 
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1
@@ -191,16 +172,20 @@ update_to() {  # <version> <sha256> <key> <installed>
 
 main() {
   prepare || exit 1
-  # osquery was removed from this device: never bring it back. Lost in an
-  # update that failed, the platform must know: this call tells it.
-  if [ ! -x "$OSQUERYD" ]; then
-    log "osquery is not installed"
-    [ -n "$(find "$STATUS" -name "update_install_*")" ] || exit 0
-  fi
   rm -rf "$WORK"
   mkdir -p "$WORK"
   trap 'rm -rf "$WORK"' EXIT
   key=$(find "$STATUS" -name "key_*" | sed -n 's/^.*key_\([0-9a-f]\{64\}\)$/\1/p' | head -n 1)
+  # osquery was removed from this device: never bring it back, only tell the
+  # platform. Lost in an update that failed, it is that failure the platform
+  # must know: the visit below tells it.
+  if [ ! -x "$OSQUERYD" ]; then
+    log "osquery is not installed"
+    if [ -z "$(find "$STATUS" -name "update_install_*")" ]; then
+      fetch /removed "{\"key\":\"$key\",\"by\":\"program\"}" "$WORK/answer" || log "the platform did not answer"
+      exit 0
+    fi
+  fi
   installed=$(installed_version)
   if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     report check no-downloader "$installed"

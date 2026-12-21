@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Icons, Sev, Status, Empty } from "./icons.jsx";
-import { inventoryApi, osqueryApi, canEdit, isAdmin } from "../api.js";
+import { inventoryApi, osqueryApi, canEdit, getUser, isAdmin } from "../api.js";
+import { routeHash } from "./routes.js";
 import { ContextSummary } from "./BusinessContext.jsx";
 import {
   PLATFORMS, SOURCES, ageText, appsNote, compareDevices, compareIssues, cveCheckLabel, describeChange, evidencePairs,
   filterApps, filterBySeverity, filterBySource, isCveChecked, platformLabel, ruleLabel, severityRank, sourceLabel, summarizeFleet,
 } from "./inventoryModel.js";
-import { NodeDrawer } from "./OsqueryPanel.jsx";
-import { sortedUnlisted, unlistedNeedsAction, unlistedNote, unlistedTitle } from "./osqueryModel.js";
+import { NodeDrawer, VersionNotice } from "./OsqueryPanel.jsx";
+import { sortedUnlisted, unlistedNeedsAction, unlistedNote, unlistedTitle, versionNotice } from "./osqueryModel.js";
 
 // Device inventory collected from Intune and from the client's osquery agents
 // (one entry per machine, whoever reports it), audited after each sync:
@@ -101,6 +102,7 @@ function DeviceList({ openDevice }) {
       <ErrorLine error={error}/>
 
       {connections.map(c => <ConnectionBanner key={c.id} connection={c}/>)}
+      <NewVersionBanner/>
       <UnlistedBanner devices={unlisted} open={setAgentId}/>
 
       {!loading && connections.length === 0 ? (
@@ -215,6 +217,31 @@ function ConnectionBanner({ connection: c }) {
 // A device enrolls at once, but joins the list with its software: without this
 // line it looks lost in between.
 const UNLISTED_SHOWN = 5;
+
+// A newer osquery exists, whatever version the client chose. Hidden in this
+// browser once read; Settings > osquery agents goes on showing it.
+const HIDDEN_VERSION = "vs-osquery-version-read";
+
+function NewVersionBanner() {
+  const [notice, setNotice] = useState(null);
+  const clientId = getUser()?.workspace_id;
+  useEffect(() => {
+    let live = true;
+    osqueryApi.settings().then(s => { if (live) setNotice(versionNotice(s)); }).catch(() => {});  // the list matters more
+    return () => { live = false; };
+  }, []);
+  const read = notice && `${clientId}:${notice.kind}:${notice.version}`;
+  if (!notice || localStorage.getItem(HIDDEN_VERSION) === read) return null;
+  return (
+    <div style={{marginBottom: 12}}>
+      <VersionNotice notice={notice}>
+        <a className="btn btn-sm" href={routeHash({ clientId, page: "settings" })}>Open Settings</a>
+        <button className="btn btn-ghost btn-icon btn-sm" title="Hide" aria-label="Hide"
+                onClick={() => { localStorage.setItem(HIDDEN_VERSION, read); setNotice(null); }}><Icons.X size={13}/></button>
+      </VersionNotice>
+    </div>
+  );
+}
 
 function UnlistedBanner({ devices, open }) {
   if (!devices.length) return null;

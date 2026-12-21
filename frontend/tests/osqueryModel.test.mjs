@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  GRACE_OPTIONS, agentLabel, agentsSummary, newerOffered, outdatedNodes, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel,
+  GRACE_OPTIONS, agentLabel, agentsSummary, newerOffered, outdatedNodes, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel, fileKind, setupSteps, trashNote, versionNotice,
   sortedNodes, canUpdateNow, rolloutFailures, rolloutStatus, sortedUnlisted, updaterLabel, updaterNotes, unlistedNeedsAction, unlistedNote, unlistedTitle,
 } from "../src/design/osqueryModel.js";
 
@@ -14,9 +14,11 @@ test("chaque statut d'appareil a son libellé et sa couleur", () => {
 });
 
 test("les actions proposées suivent le statut de l'appareil", () => {
-  assert.deepEqual(nodeActions("pending"), ["approve", "block"]);
-  assert.deepEqual(nodeActions("active"), ["block"]);
-  assert.deepEqual(nodeActions("blocked"), ["forget"]);
+  assert.deepEqual(nodeActions("pending"), ["approve", "block", "trash"]);
+  assert.deepEqual(nodeActions("active"), ["block", "trash"]);
+  assert.deepEqual(nodeActions("blocked"), ["trash"]);
+  assert.deepEqual(nodeActions("uninstalled"), ["trash"]);
+  assert.deepEqual(nodeActions("trashed"), ["restore", "forget"]);
   assert.deepEqual(nodeActions("inconnu"), []);
 });
 
@@ -47,13 +49,13 @@ test("l'historique se lit en clair, refus compris", () => {
   assert.equal(eventLabel({ kind: "re_enrolled", detail: "status=active" }), "Enrolled again");
   assert.equal(eventLabel({ kind: "refused", detail: "wrong_secret" }), "Refused: wrong enrollment secret");
   assert.equal(eventLabel({ kind: "refused", detail: "too_many_devices" }), "Refused: device limit reached");
-  assert.equal(eventLabel({ kind: "forgotten", detail: "" }), "Forgotten (may enroll again)");
+  assert.equal(eventLabel({ kind: "forgotten", detail: "" }), "Deleted for good (may enroll again)");
   assert.ok(isAlarmEvent({ kind: "refused" }) && !isAlarmEvent({ kind: "approved" }));
 });
 
 test("les compteurs valent zéro quand osquery n'est pas configuré", () => {
-  assert.deepEqual(deviceCounts(undefined), { active: 0, pending: 0, blocked: 0 });
-  assert.deepEqual(deviceCounts({ devices: { active: 3, pending: 1 } }), { active: 3, pending: 1, blocked: 0 });
+  assert.deepEqual(deviceCounts(undefined), { active: 0, pending: 0, blocked: 0, uninstalled: 0, trashed: 0 });
+  assert.deepEqual(deviceCounts({ devices: { active: 3, pending: 1, trashed: 2 } }), { active: 3, pending: 1, blocked: 0, uninstalled: 0, trashed: 2 });
 });
 
 test("le secret masqué n'en montre que les bords", () => {
@@ -266,4 +268,44 @@ test("l'historique raconte le déploiement", () => {
   assert.equal(eventLabel({ kind: "rollout_resumed", detail: "5.24.1 user=1" }), "Updates to osquery 5.24.1 resumed");
   assert.equal(eventLabel({ kind: "rollout_opened", detail: "5.24.1" }), "Updates to osquery 5.24.1 opened to every device");
   assert.ok(isAlarmEvent({ kind: "rollout_stopped" }) && !isAlarmEvent({ kind: "rollout_opened" }));
+});
+
+test("un client resté sur une autre version est prévenu de la nouvelle", () => {
+  const client = { configured: true, enabled: true, versions: ["5.25.0", "5.24.1"], osquery_version: "5.24.1" };
+  const publiee = { version: "5.26.0", url: "https://github.com/osquery/osquery/releases/tag/5.26.0" };
+
+  assert.deepEqual([versionNotice(client).kind, versionNotice(client).version], ["offered", "5.25.0"]);
+  assert.match(versionNotice(client).text, /set to osquery 5\.24\.1/);
+  assert.equal(versionNotice({ ...client, osquery_version: "5.25.0" }), null);
+  assert.equal(versionNotice({ ...client, osquery_version: "5.25.0", new_release: publiee }).kind, "released");
+  assert.equal(versionNotice({ ...client, enabled: false }), null);
+  assert.equal(versionNotice({ configured: false }), null);
+  assert.equal(versionNotice(null), null);
+});
+
+test("la corbeille dit ce qui va arriver à l'appareil", () => {
+  const dans = trash => trashNote({ trash });
+
+  assert.match(dans({ was: "active", still_installed: true, deleted_at: null }).text, /still installed/);
+  assert.equal(dans({ was: "active", still_installed: true }).tone, "bad");
+  assert.match(dans({ was: "active", deleted_at: "2027-01-20T10:00:00Z" }).text, /^Deleted for good on/);
+  assert.match(dans({ was: "blocked", deleted_at: null }).text, /until you delete it/);
+  assert.match(trashNote({ uninstalled_at: "2026-12-21T10:00:00Z", trash: { was: "active", deleted_at: null } }).text, /^osquery was uninstalled/);
+  assert.equal(trashNote({}).text, "");
+});
+
+test("un fichier unique s'ouvre sans commande, avec l'avertissement du système", () => {
+  assert.match(setupSteps([{ setup: "exe" }]).warning, /Run anyway/);
+  assert.match(setupSteps([{ setup: "pkg" }]).warning, /Open Anyway/);
+  assert.equal(setupSteps([{ setup: null }]), null);   // la plateforme ne sait pas le fabriquer : l'archive et sa commande
+  assert.equal(setupSteps([]), null);
+  assert.equal(fileKind({ setup: "deb", label: "Linux .deb (ARM64)" }, "archive"), "");
+  assert.deepEqual([fileKind({ setup: "deb" }, "archive"), fileKind({ setup: null }, "archive")], [".deb", "archive"]);
+});
+
+test("l'historique nomme les départs et les nouvelles versions", () => {
+  assert.equal(eventLabel({ kind: "uninstalled", detail: "script" }), "osquery uninstalled");
+  assert.equal(eventLabel({ kind: "trash_expired", detail: "PC-1" }), "PC-1 deleted for good after its time in the trash");
+  assert.equal(eventLabel({ kind: "version_offered", detail: "5.25.0 5.24.1" }), "osquery 5.25.0 can be installed");
+  assert.equal(eventLabel({ kind: "refused", detail: "in_trash" }), "Refused: device is in the trash");
 });

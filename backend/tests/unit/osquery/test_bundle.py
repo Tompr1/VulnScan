@@ -163,6 +163,7 @@ def test_l_archive_linux_contient_le_paquet_intact_et_la_configuration(tmp_path)
     fichiers = contenu_tar(archive(tmp_path, "linux-deb-x64"))
 
     assert set(fichiers) == {"osquery_5.24.1-1.linux_amd64.deb", "osquery.flags", "enroll_secret", "install.sh", "osquery-update.sh",
+                             "osquery-uninstall.sh",
                              "README.txt", "v0cday-ca.pem", "SHA256SUMS"}
     assert fichiers["osquery_5.24.1-1.linux_amd64.deb"][0] == PAQUET
     assert fichiers["enroll_secret"] == (b"secret-du-client", 0o600)
@@ -184,7 +185,8 @@ def test_l_archive_windows_est_un_zip_avec_un_script_powershell(tmp_path):
         noms = {n.split("/", 1)[1] for n in zip_.namelist()}
         paquet = zip_.read(next(n for n in zip_.namelist() if n.endswith(".msi")))
 
-    assert noms == {"osquery-5.24.1.msi", "osquery.flags", "enroll_secret", "install.ps1", "osquery-update.ps1", "README.txt",
+    assert noms == {"osquery-5.24.1.msi", "osquery.flags", "enroll_secret", "install.ps1", "osquery-update.ps1",
+                    "osquery-uninstall.ps1", "README.txt",
                     "v0cday-ca.pem", "SHA256SUMS"}
     assert paquet == PAQUET
 

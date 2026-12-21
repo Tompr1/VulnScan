@@ -1,8 +1,8 @@
 """
 When inventory connections are synced automatically (daily / weekly).
 
-osquery devices come one by one: a new one does not wait for the next day,
-and a client without any device is not audited (its first audit is the
+osquery devices come and go one by one: a new one does not wait for the next
+day, nor does one that was uninstalled or put in the trash, and a client without any device is not audited (its first audit is the
 baseline the alerts compare with).
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from enum import StrEnum
 from sqlalchemy.orm import Session
 
 from app.db import models
-from app.inventory.osquery.source import waiting_devices
+from app.inventory.osquery.source import departed_devices, waiting_devices
 from app.inventory.source import OSQUERY
 
 logger = logging.getLogger(__name__)
@@ -28,8 +28,8 @@ class SyncFrequency(StrEnum):
 
 
 _INTERVALS = {SyncFrequency.DAILY: timedelta(days=1), SyncFrequency.WEEKLY: timedelta(days=7)}
-# At most one early sync every ten minutes, however many devices enroll.
-_NEW_DEVICES_INTERVAL = timedelta(minutes=10)
+# At most one early sync every ten minutes, however many devices come and go.
+_CHANGED_DEVICES_INTERVAL = timedelta(minutes=10)
 
 
 def is_due(frequency: str, last_attempt_at: datetime | None, now: datetime) -> bool:
@@ -68,9 +68,9 @@ def _connection_due(db: Session, connection: models.InventoryConnection, last_at
     due = is_due(connection.sync_frequency, last_attempt, now)
     if connection.provider != OSQUERY or connection.sync_frequency == SyncFrequency.MANUAL:
         return due
-    if last_attempt is not None and (due or now - last_attempt < _NEW_DEVICES_INTERVAL):
+    if last_attempt is not None and (due or now - last_attempt < _CHANGED_DEVICES_INTERVAL):
         return due
-    return waiting_devices(db, connection, now)
+    return waiting_devices(db, connection, now) or departed_devices(db, connection)
 
 
 def _latest(*moments: datetime | None) -> datetime | None:

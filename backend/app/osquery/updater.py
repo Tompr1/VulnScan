@@ -25,6 +25,11 @@ its own authenticated channel (query v0_updater):
 The date of each file is the date of the event.
 
 Which devices update, and when, is decided by app.osquery.rollout.
+
+With the same key, a device tells that osquery is gone: the uninstall script
+once it has removed everything, or this program when it finds osquery removed
+by other means (Windows' own list of programs, a package manager). That only
+ever takes the device out of what the platform follows.
 """
 from __future__ import annotations
 
@@ -37,7 +42,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import Row, or_, select, update
+from sqlalchemy import Row, insert, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db import models
@@ -53,6 +58,9 @@ logger = logging.getLogger("v0cday.osquery.updater")
 # What an attempt or a visit can end with: anything else is ignored.
 CHECK_RESULTS = ("ok", "no-contact", "no-downloader", "bad-answer")
 UPDATE_RESULTS = (UPDATED, "download", "digest", "signature", "install", "start")
+UNINSTALLED = "uninstalled"  # in the device's history
+# Who found osquery gone: the uninstall script that removed it, or the update program.
+REMOVED_BY = ("script", "program")
 
 _KEY = re.compile(r"key_([0-9a-f]{64})")
 _CHECK = re.compile(rf"check_({'|'.join(CHECK_RESULTS)})_(\d+\.\d+\.\d+|unknown)_([a-z0-9-]+)")
@@ -60,6 +68,7 @@ _UPDATE = re.compile(rf"update_({'|'.join(UPDATE_RESULTS)})_(\d+\.\d+\.\d+)_([a-
 
 _settings = models.OsquerySettings.__table__
 _nodes = models.OsqueryNode.__table__
+_events = models.OsqueryNodeEvent.__table__
 
 
 # ── What osquery reports of the program ──────────────────────────────────────
@@ -188,21 +197,54 @@ class UpdateDelivery:
                        and self._clock() - device.sent_at < _DOWNLOAD_WITHIN)
         return Visit(True, offer if offered else None)
 
-    @staticmethod
-    def _device(db: Session, public_id: str, key: str | None) -> tuple[Row, Row] | None:
+    def removed(self, public_id: str, key: str | None, by: str | None) -> bool:
+        """osquery is gone from the device holding this key, whatever its
+        status and even if the client turned osquery off since: that is when
+        everything gets uninstalled. A blocked device stays blocked, one in
+        the trash stays there. False: no such device."""
+        with self._session_factory() as db:
+            found = self._holder(db, public_id, key)
+            if found is None:
+                return False
+            client, node = found
+            if node.uninstalled_at is None:
+                now = self._clock()
+                followed = node.status in (NodeStatus.ACTIVE.value, NodeStatus.PENDING.value)
+                self._note(db, client, node, {
+                    "uninstalled_at": now, **({"status": NodeStatus.UNINSTALLED.value, "node_key_hash": None} if followed else {}),
+                    "update_requested_version": None, "update_sent_version": None, "update_sent_at": None,
+                })
+                db.execute(insert(_events).values(
+                    workspace_id=client.workspace_id, node_id=node.id, kind=UNINSTALLED, host_identifier=node.host_identifier,
+                    detail=by if by in REMOVED_BY else "", at=now,
+                ))
+                db.commit()
+        return True
+
+    @classmethod
+    def _device(cls, db: Session, public_id: str, key: str | None) -> tuple[Row, Row] | None:
         """The active device holding this key at this client's address, and
-        the client; the rest of the transaction is kept to that client."""
+        the client, unless it turned osquery off."""
+        found = cls._holder(db, public_id, key)
+        if found is None or not found[0].enabled or found[1].status != NodeStatus.ACTIVE.value:
+            return None
+        return found
+
+    @staticmethod
+    def _holder(db: Session, public_id: str, key: str | None) -> tuple[Row, Row] | None:
+        """The device holding this key at this client's address, and the
+        client; the rest of the transaction is kept to that client."""
         if not key or not _KEY.fullmatch(f"key_{key}"):
             return None
         client = db.execute(select(*_CLIENT_COLUMNS).where(_settings.c.public_id == public_id)).first()
-        if client is None or not client.enabled:
+        if client is None:
             return None
         scope_to_client(db, client.workspace_id)
         node = db.execute(
-            select(_nodes).where(
-                _nodes.c.settings_id == client.id, _nodes.c.workspace_id == client.workspace_id,
-                _nodes.c.updater_key_hash == keys.digest(key), _nodes.c.status == NodeStatus.ACTIVE.value,
-            ).limit(1)
+            select(_nodes).where(_nodes.c.settings_id == client.id, _nodes.c.workspace_id == client.workspace_id,
+                                 _nodes.c.updater_key_hash == keys.digest(key))
+            # A machine that changed its hardware UUID has an older record too.
+            .order_by((_nodes.c.status == NodeStatus.ACTIVE.value).desc(), _nodes.c.last_seen_at.desc()).limit(1)
         ).first()
         return None if node is None else (client, node)
 

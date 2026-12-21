@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import Row, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -39,6 +39,8 @@ _SEEN_WRITE_INTERVAL = timedelta(seconds=60)
 # secret): the same refusal is recorded once within this delay.
 _REFUSAL_REPEAT = timedelta(hours=1)
 _COUNTED = (NodeStatus.PENDING.value, NodeStatus.ACTIVE.value)
+# Whose node key opens nothing.
+_SHUT_OUT = (NodeStatus.BLOCKED.value, NodeStatus.UNINSTALLED.value, NodeStatus.TRASHED.value)
 
 _settings = models.OsquerySettings.__table__
 _nodes = models.OsqueryNode.__table__
@@ -101,7 +103,8 @@ class OsqueryGateway:
 
     def authenticate(self, public_id: str, node_key: str | None, ip: str) -> NodeIdentity | None:
         """The device signing with this node key at this client's address;
-        None when unknown there or blocked (osquery then enrolls again)."""
+        None when unknown there, blocked or in the trash (osquery then
+        enrolls again)."""
         if not node_key:
             return None
         with self._session_factory() as db:
@@ -114,9 +117,14 @@ class OsqueryGateway:
                 .where(_nodes.c.settings_id == client.settings_id, _nodes.c.workspace_id == client.workspace_id,
                        _nodes.c.node_key_hash == keys.digest(node_key))
             ).first()
-            if row is None or row.status == NodeStatus.BLOCKED.value:
+            if row is None:
                 return None
             now = self._clock()
+            if row.status in _SHUT_OUT:
+                if row.status == NodeStatus.TRASHED.value:
+                    _still_there(db, row, ip, now)
+                    db.commit()
+                return None
             if _seen_long_ago(row.last_seen_at, now) or row.last_seen_ip != ip[:64]:
                 db.execute(update(_nodes).where(_nodes.c.id == row.id).values(last_seen_at=now, last_seen_ip=ip[:64]))
                 db.commit()
@@ -270,7 +278,8 @@ class OsqueryGateway:
 
     def _enroll(self, db: Session, client: ClientScope, identifier: str, facts: HostFacts, ip: str, now: datetime) -> Enrolled:
         known = db.execute(
-            select(_nodes.c.id, _nodes.c.status, _nodes.c.enroll_count)
+            select(_nodes.c.id, _nodes.c.status, _nodes.c.enroll_count, _nodes.c.last_seen_at, _nodes.c.uninstalled_at,
+                   _nodes.c.trashed_from)
             .where(_nodes.c.settings_id == client.settings_id, _nodes.c.workspace_id == client.workspace_id,
                    _nodes.c.host_identifier == identifier)
         ).first()
@@ -279,7 +288,13 @@ class OsqueryGateway:
             .where(_nodes.c.settings_id == client.settings_id, _nodes.c.workspace_id == client.workspace_id,
                    _nodes.c.status.in_(_COUNTED), _nodes.c.host_identifier != identifier)
         ).scalar_one()
-        admission = admit(NodeStatus(known.status) if known else None, client.policy, counted)
+        reinstalled = known is not None and known.uninstalled_at is not None and known.trashed_from != NodeStatus.BLOCKED.value
+        admission = admit(NodeStatus(known.status) if known else None, client.policy, counted, reinstalled)
+        if admission.refusal is Refusal.IN_TRASH:
+            # The trash says it, instead of a line of history an hour.
+            _still_there(db, known, ip, now)
+            db.commit()
+            return Enrolled(None, refusal=admission.refusal)
         if not admission.admitted:
             return self._refuse(db, client, admission.refusal, identifier, ip, now, known.id if known else None)
 
@@ -297,7 +312,8 @@ class OsqueryGateway:
         else:
             node_id = known.id
             db.execute(update(_nodes).where(_nodes.c.id == node_id).values(
-                enroll_count=(known.enroll_count or 0) + 1, decided_at=None, decided_by_user_id=None, **values,
+                enroll_count=(known.enroll_count or 0) + 1, decided_at=None, decided_by_user_id=None,
+                uninstalled_at=None, trashed_at=None, trashed_from=None, **values,
             ))
             kind = RE_ENROLLED
         _record(db, client.workspace_id, node_id, kind, identifier, f"status={admission.status.value}", ip, now)
@@ -318,6 +334,12 @@ class OsqueryGateway:
             _record(db, client.workspace_id, node_id, REFUSED, identifier, refusal.value, ip, now)
         db.commit()
         return Enrolled(None, refusal=refusal)
+
+
+def _still_there(db: Session, node: Row, ip: str, now: datetime) -> None:
+    """A device in the trash called: osquery is still installed on it."""
+    if _seen_long_ago(node.last_seen_at, now):
+        db.execute(update(_nodes).where(_nodes.c.id == node.id).values(last_seen_at=now, last_seen_ip=ip[:64]))
 
 
 def _record(db: Session, workspace_id: int, node_id: int | None, kind: str, identifier: str, detail: str, ip: str,

@@ -36,6 +36,7 @@ body=$(cat "${body#@}")
 [ -e "$R/hors-ligne" ] && exit 7
 case "$last" in
   */update) echo "$body" > "$R/demande"; cp "$R/reponse" "$out" ;;
+  */update/removed) echo "$body" > "$R/demande-retrait"; echo "known=yes" > "$out" ;;
   */update/package) echo "$body" > "$R/demande-paquet"; [ -e "$R/paquet" ] && cp "$R/paquet" "$out" ;;
 esac''',
     "installe": r'''
@@ -330,7 +331,17 @@ def test_osquery_desinstalle_n_est_jamais_remis(poste):
 
     fait = pc.lancer()
 
-    assert fait.returncode == 0 and pc.etat == set() and pc.appels == ""
+    assert fait.returncode == 0 and pc.etat == set() and not pc.installe
+
+
+def test_osquery_desinstalle_a_la_main_est_signale_a_la_plateforme(poste):
+    pc = poste()
+    (pc.racine / "outils/osqueryd").unlink()
+
+    pc.lancer()
+
+    demande = json.loads((pc.racine / "demande-retrait").read_text())
+    assert demande["by"] == "program" and re.fullmatch("[0-9a-f]{64}", demande["key"])
 
 
 def test_osquery_perdu_par_une_mise_a_jour_ratee_est_signale_a_la_plateforme(poste):

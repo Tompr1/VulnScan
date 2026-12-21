@@ -19,6 +19,9 @@ client, and the client is never read from the body.
     update, update/package
              asked by the device's update program, not by osquery: the version
              to install, and its official package (app.osquery.updater)
+    update/removed
+             told by the uninstall script, or by the update program that finds
+             osquery gone: the device is no longer followed
 
 A node key unknown at this address, or of a blocked device, is answered
 with node_invalid: osquery then enrolls again, and a blocked device is
@@ -63,6 +66,7 @@ _REFUSALS = {
     Refusal.WRONG_SECRET: 401,
     Refusal.NO_IDENTIFIER: 400,
     Refusal.BLOCKED: 403,
+    Refusal.IN_TRASH: 403,
     Refusal.TOO_MANY_DEVICES: 403,
     Refusal.RETRY: 503,
 }
@@ -223,6 +227,19 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
         if not download_limit.allow(str(body.get("key"))):
             return JSONResponse({"error": "too many downloads from this device"}, status_code=429)
         return FileResponse(offer.path, media_type="application/octet-stream")
+
+    @app.post("/agent/{public_id}/v1/update/removed")
+    async def removed(public_id: str, request: Request):
+        _require_secure(request)
+        _require_public_id(public_id)
+        ip = client_ip(request)
+        if failure_limit.exceeded(ip):
+            return JSONResponse({"error": "too many failed requests from this address"}, status_code=429)
+        body = await _json_body(request)
+        known = await run_in_threadpool(updates.removed, public_id, _str(body.get("key")), _str(body.get("by")))
+        if not known:
+            failure_limit.allow(ip)
+        return PlainTextResponse(f"known={'yes' if known else 'no'}\n")
 
     return app
 

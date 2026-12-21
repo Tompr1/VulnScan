@@ -323,3 +323,31 @@ def test_la_passerelle_garde_l_etat_du_programme_avec_son_seul_role(passerelle_d
     base.expire_all()
     assert base.get(models.OsqueryNode, 1).update_result == "updated"
     assert base.query(models.OsqueryNodeEvent).filter_by(kind="agent_updated", workspace_id=1).count() == 1
+
+
+@pytest.mark.parametrize("etat, attendu", [("active", "uninstalled"), ("trashed", "trashed"), ("blocked", "blocked")])
+def test_la_passerelle_note_une_desinstallation_avec_son_seul_role(passerelle_db, base, etat, attendu):
+    cle = "ab" * 32
+    base.query(models.OsqueryNode).filter_by(id=1).update({"updater_key_hash": keys.digest(cle), "status": etat, "node_key_hash": "h"})
+    base.commit()
+    mises_a_jour = UpdateDelivery(passerelle_db, "/nulle/part")
+
+    ailleurs, ici = mises_a_jour.removed("clientBbbbbbbbb02", cle, "script"), mises_a_jour.removed("clientAaaaaaaaa01", cle, "script")
+
+    base.expire_all()
+    noeud = base.get(models.OsqueryNode, 1)
+    assert (ailleurs, ici) == (False, True)
+    assert noeud.status == attendu and noeud.uninstalled_at is not None
+    assert base.query(models.OsqueryNodeEvent).filter_by(kind="uninstalled", node_id=1).count() == 1
+
+
+def test_un_appareil_de_la_corbeille_se_signale_avec_le_seul_role_de_la_passerelle(passerelle_db, base):
+    maintenant = datetime.now(timezone.utc)
+    base.query(models.OsqueryNode).filter_by(id=1).update(
+        {"node_key_hash": keys.digest("cle-de-pc-a"), "status": "trashed", "trashed_at": maintenant - timedelta(days=1)})
+    base.commit()
+
+    OsqueryGateway(passerelle_db, lambda: maintenant, default_max_devices=10).authenticate("clientAaaaaaaaa01", "cle-de-pc-a", "1.2.3.4")
+
+    base.expire_all()
+    assert base.get(models.OsqueryNode, 1).last_seen_at == maintenant and base.get(models.OsqueryNode, 1).status == "trashed"

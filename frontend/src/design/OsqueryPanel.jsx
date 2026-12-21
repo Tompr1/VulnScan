@@ -6,9 +6,9 @@ import { Modal, useSubmit } from "./Access.jsx";
 import { seenText } from "./probesModel.js";
 import {
   GRACE_OPTIONS, LINK_DURATIONS, agentLabel, agentsSummary, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel,
-  filterItems, formatSize, installCommand, isAlarmEvent, linkState, maskedSecret, newerOffered, nodeActions, nodeStatus, osLabel,
+  filterItems, formatSize, installCommand, isAlarmEvent, linkState, maskedSecret, nodeActions, nodeStatus, osLabel,
   outdatedNodes, platformGroups, shortPlatformLabel, softwareSummary, sortedNodes, updaterLabel, updaterNotes,
-  canUpdateNow, rolloutFailures, rolloutStatus,
+  canUpdateNow, fileKind, rolloutFailures, rolloutStatus, setupSteps, trashNote, versionNotice,
 } from "./osqueryModel.js";
 
 // Settings > osquery: the client's PCs, Macs and Linux machines report to the
@@ -18,12 +18,13 @@ import {
 export function OsqueryPanel() {
   const [settings, setSettings] = useState(null);
   const [nodes, setNodes] = useState([]);
+  const [trash, setTrash] = useState([]);
   const [events, setEvents] = useState([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [secret, setSecret] = useState(null);       // revealed by an administrator
   const [copied, setCopied] = useState("");
-  const [modal, setModal] = useState(null);         // {kind: "rotate"} | {kind: "block"|"forget", node}
+  const [modal, setModal] = useState(null);         // {kind: "rotate"} | {kind: "block"|"trash"|"forget", node}
   const [opened, setOpened] = useState(null);       // id of the device shown in the drawer
   const [behindOnly, setBehindOnly] = useState(false);
   const admin = isAdmin();
@@ -33,8 +34,8 @@ export function OsqueryPanel() {
       const s = await osqueryApi.settings();
       setSettings(s);
       if (s.configured) {
-        const [n, e] = await Promise.all([osqueryApi.nodes(), osqueryApi.events()]);
-        setNodes(n); setEvents(e);
+        const [n, t, e] = await Promise.all([osqueryApi.nodes(), osqueryApi.trash(), osqueryApi.events()]);
+        setNodes(n); setTrash(t); setEvents(e);
       }
       setError("");
     } catch (e) { setError(e.message); }
@@ -124,6 +125,8 @@ export function OsqueryPanel() {
               </div>
             )}
 
+            <VersionNotice notice={versionNotice(settings)} admin={admin} busy={busy} choose={v => save({ osquery_version: v })}/>
+
             <div style={{display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 12}}>
               <Counter label="Active" value={counts.active}/>
               <Counter label="Online" value={settings.devices?.online || 0}/>
@@ -170,6 +173,7 @@ export function OsqueryPanel() {
             </section>
 
             {admin && <InstallersSection settings={settings} busy={busy} save={save} setError={setError}/>}
+            {admin && <UninstallSection settings={settings} setError={setError}/>}
 
             <AgentVersions settings={settings} admin={admin} busy={busy} save={save} act={act} open={setOpened}/>
 
@@ -233,9 +237,9 @@ export function OsqueryPanel() {
                                   <button className="btn btn-ghost btn-icon btn-sm" title="Block" aria-label="Block"
                                           onClick={() => setModal({ kind: "block", node })}><Icons.Lock size={13}/></button>
                                 )}
-                                {nodeActions(node.status).includes("forget") && (
-                                  <button className="btn btn-ghost btn-icon btn-sm" title="Forget" aria-label="Forget"
-                                          onClick={() => setModal({ kind: "forget", node })}><Icons.Trash size={13}/></button>
+                                {nodeActions(node.status).includes("trash") && (
+                                  <button className="btn btn-ghost btn-icon btn-sm" title="Put in the trash" aria-label="Put in the trash"
+                                          onClick={() => setModal({ kind: "trash", node })}><Icons.Trash size={13}/></button>
                                 )}
                               </td>
                             )}
@@ -246,6 +250,11 @@ export function OsqueryPanel() {
                   </table>
                 )}
             </section>
+
+            {trash.length > 0 && (
+              <TrashSection nodes={trash} admin={admin} busy={busy} restore={node => act(() => osqueryApi.restore(node.id))}
+                            remove={node => setModal({ kind: "forget", node })}/>
+            )}
 
             {events.length > 0 && (
               <section style={{display: "flex", flexDirection: "column", gap: 6}}>
@@ -267,7 +276,7 @@ export function OsqueryPanel() {
       {modal?.kind === "rotate" && (
         <RotateModal close={() => setModal(null)} onSaved={async () => { setModal(null); setSecret(null); await refresh(); }}/>
       )}
-      {(modal?.kind === "block" || modal?.kind === "forget") && (
+      {DECISIONS[modal?.kind] && (
         <DecisionModal kind={modal.kind} node={modal.node} close={() => setModal(null)}
                        onSaved={async () => { setModal(null); await refresh(); }}/>
       )}
@@ -275,12 +284,70 @@ export function OsqueryPanel() {
   );
 }
 
+// A newer osquery exists. Shown whatever version the client chose; the client's
+// integrations are told too, once per version (app.osquery.announcements).
+export function VersionNotice({ notice, admin = false, busy = false, choose = null, children = null }) {
+  if (!notice) return null;
+  return (
+    <div role="status" style={{
+      display: "flex", gap: 10, alignItems: "center", padding: "10px 14px", borderRadius: 8, fontSize: 13,
+      border: "1px solid var(--brand)", background: "var(--brand-soft)",
+    }}>
+      <span style={{color: "var(--brand-text)"}}><Icons.Bell size={15}/></span>
+      <div style={{flex: 1, minWidth: 0}}>
+        <strong style={{color: "var(--text-0)"}}>{notice.title}</strong>
+        <div style={{fontSize: 12.5, color: "var(--text-2)"}}>
+          {notice.text}
+          {notice.url && <> <a href={notice.url} target="_blank" rel="noreferrer" style={{color: "var(--brand-text)"}}>Release notes</a></>}
+        </div>
+      </div>
+      {admin && choose && notice.kind === "offered" && (
+        <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => choose(notice.version)}>Use osquery {notice.version}</button>
+      )}
+      {children}
+    </div>
+  );
+}
+
+// Devices out of the list, kept a while in case someone wants them back.
+function TrashSection({ nodes, admin, busy, restore, remove }) {
+  return (
+    <section style={{display: "flex", flexDirection: "column", gap: 8}}>
+      <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-0)"}}><Icons.Trash size={13}/> Trash ({nodes.length})</div>
+      <table className="tbl">
+        <thead><tr><th>Device</th><th>System</th><th>In the trash since</th><th>What happens next</th>{admin && <th style={{width: 190}}/>}</tr></thead>
+        <tbody>
+          {nodes.map(node => {
+            const note = trashNote(node);
+            return (
+              <tr key={node.id}>
+                <td>
+                  <div style={{color: "var(--text-1)", fontWeight: 500}}>{deviceName(node)}</div>
+                  <div style={{fontSize: 11, color: "var(--text-3)", fontFamily: "var(--font-mono, monospace)"}}>{node.hardware_serial || node.host_identifier}</div>
+                </td>
+                <td style={{fontSize: 12.5}}>{osLabel(node)}</td>
+                <td style={{fontSize: 12.5}}>{seenText(node.trash?.since)}</td>
+                <td style={{fontSize: 12.5}}><Tone tone={note.tone === "bad" ? "bad" : null}>{note.text}</Tone></td>
+                {admin && (
+                  <td style={{textAlign: "right", whiteSpace: "nowrap"}}>
+                    <button className="btn btn-sm" disabled={busy} onClick={() => restore(node)}><Icons.Refresh size={12}/> Restore</button>{" "}
+                    <button className="btn btn-ghost btn-icon btn-sm" title="Delete for good" aria-label="Delete for good" disabled={busy}
+                            onClick={() => remove(node)}><Icons.X size={13}/></button>
+                  </td>
+                )}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
 // Which agents run the version chosen for the client. Those behind update
 // themselves when the client chose so, else the installer is run again on them.
 function AgentVersions({ settings, admin, busy, save, act, open }) {
   const { behind, text } = agentsSummary(settings);
-  const offered = newerOffered(settings);
-  const release = settings.new_release;
   const rollout = rolloutStatus(settings);
   return (
     <section style={{display: "flex", flexDirection: "column", gap: 6, fontSize: 13}}>
@@ -295,17 +362,6 @@ function AgentVersions({ settings, admin, busy, save, act, open }) {
         <div style={{fontSize: 12, color: "var(--text-3)"}}>
           {admin ? "Download the installer above and run it on them" : "An administrator can download the installer to run on them"}: they
           keep their identity and history, and show their new version within about an hour.
-        </div>
-      )}
-      {offered && (
-        <div style={{fontSize: 12.5, color: "var(--text-2)"}}>
-          osquery {offered} is available; this client is set to {settings.osquery_version}.{admin ? " Change it under Installers." : ""}
-        </div>
-      )}
-      {release && (
-        <div style={{fontSize: 12.5, color: "var(--text-2)"}}>
-          osquery {release.version} was released{release.published_at ? ` on ${new Date(release.published_at).toLocaleDateString()}` : ""} (<a href={release.url} target="_blank" rel="noreferrer" style={{color: "var(--brand-text)"}}>release notes</a>).
-          {" "}It will be offered here after a platform update that includes it.
         </div>
       )}
       <label style={{display: "flex", alignItems: "flex-start", gap: 8, color: "var(--text-1)", marginTop: 4}}>
@@ -367,7 +423,8 @@ function SilentDays({ value, disabled, save }) {
   );
 }
 
-// Installers: the client's version of osquery, one archive per platform, and
+// Installers: the client's version of osquery, one file per platform opened
+// with a double-click (or an archive with scripts, for mass deployment), and
 // temporary links for whoever deploys them without an account.
 function InstallersSection({ settings, busy, save, setError }) {
   const [downloading, setDownloading] = useState(null);
@@ -381,9 +438,11 @@ function InstallersSection({ settings, busy, save, setError }) {
   }, [setError]);
   useEffect(() => { refreshLinks(); }, [refreshLinks]);
 
+  const [scripts, setScripts] = useState(false);
+
   const download = async (platform) => {
     setDownloading(platform.id);
-    try { await osqueryApi.installer(platform.id); setError(""); }
+    try { await osqueryApi.installer(platform.id, platform.setup && !scripts ? "setup" : "archive"); setError(""); }
     catch (e) { setError(e.message); }
     finally { setDownloading(null); }
   };
@@ -417,18 +476,21 @@ function InstallersSection({ settings, busy, save, setError }) {
               <button key={p.id} className="btn btn-sm" style={{justifyContent: "flex-start"}} disabled={downloading !== null}
                       onClick={() => download(p)} title={`${p.package} — SHA-256 ${p.sha256}`}>
                 {downloading === p.id ? <Icons.Refresh size={12} className="spin"/> : <Icons.Download size={12}/>}
-                {" "}{shortPlatformLabel(p.label)}
+                {" "}{shortPlatformLabel(p.label)} <span className="mono" style={{fontSize: 11, color: "var(--text-3)"}}>{scripts ? "archive" : fileKind(p, "archive")}</span>
                 <span style={{marginLeft: "auto", color: "var(--text-3)", fontSize: 11}}>{formatSize(p.size)}</span>
               </button>
             ))}
-            <div className="mono" style={{fontSize: 10.5, color: "var(--text-3)"}}>{installCommand(group.id)}</div>
+            <HowToOpen files={scripts ? [] : group.platforms} command={installCommand(group.id)}/>
           </div>
         ))}
       </div>
+      <label style={{display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--text-2)"}}>
+        <input type="checkbox" checked={scripts} style={{accentColor: "var(--brand)"}} onChange={e => setScripts(e.target.checked)}/>
+        Archives with scripts instead, to deploy with a management tool
+      </label>
       <div style={{fontSize: 12, color: "var(--text-3)"}}>
-        Each archive holds the official package (unmodified, SHA-256 checked), this client's settings and secret, and a
-        silent install script. Downloads are recorded in the activity log. The first download of a version fetches the
-        package from GitHub and takes a little longer.
+        Each one holds the official osquery (SHA-256 checked) and this client's settings and secret: keep it private.
+        Downloads are recorded in the activity log. The first download of a version takes a little longer.
       </div>
 
       <div style={{display: "flex", alignItems: "center", gap: 8, marginTop: 4}}>
@@ -475,6 +537,49 @@ function InstallersSection({ settings, busy, save, setError }) {
         <LinkModal close={() => setLinkModal(false)}
                    onCreated={async (link) => { setLinkModal(false); setCopied(false); setCreated(link); await refreshLinks(); }}/>
       )}
+    </section>
+  );
+}
+
+// What to do once the file is downloaded: a double-click, else the command to run.
+export function HowToOpen({ files, command }) {
+  const steps = setupSteps(files);
+  if (!steps) return <div className="mono" style={{fontSize: 10.5, color: "var(--text-3)"}}>{command}</div>;
+  return <div style={{fontSize: 11.5, color: "var(--text-3)"}}>{steps.open} {steps.warning}</div>;
+}
+
+// Removing osquery from a machine: one file, whatever way it was installed.
+function UninstallSection({ settings, setError }) {
+  const [downloading, setDownloading] = useState(null);
+  const download = async (file, form) => {
+    setDownloading(file.id);
+    try { await osqueryApi.uninstaller(file.id, form); setError(""); }
+    catch (e) { setError(e.message); }
+    finally { setDownloading(null); }
+  };
+  return (
+    <section style={{display: "flex", flexDirection: "column", gap: 8}}>
+      <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-0)"}}>Uninstall</div>
+      <div style={{fontSize: 12.5, color: "var(--text-2)"}}>
+        Open this file on the machine: osquery, its settings, its data and its update program are removed, and the device
+        shows here as uninstalled. Put it in the trash afterwards. On Windows, osquery is also in the list of installed apps
+        when the .exe installed it.
+      </div>
+      <div style={{display: "flex", flexWrap: "wrap", gap: 8}}>
+        {(settings.uninstallers || []).map(u => (
+          <button key={u.id} className="btn btn-sm" disabled={downloading !== null} onClick={() => download(u, u.setup ? "setup" : "script")}>
+            {downloading === u.id ? <Icons.Refresh size={12} className="spin"/> : <Icons.Download size={12}/>} {u.label}
+            {" "}<span className="mono" style={{fontSize: 11, color: "var(--text-3)"}}>{fileKind(u, "script")}</span>
+          </button>
+        ))}
+      </div>
+      <div style={{fontSize: 12, color: "var(--text-3)"}}>
+        To deploy with a management tool:{" "}
+        {[["windows", "PowerShell script"], ["macos", "macOS script"], ["linux-deb", "Linux script"]].map(([id, label], i) => (
+          <span key={id}>{i > 0 && " · "}<button className="link-btn" style={{fontSize: 12}} disabled={downloading !== null}
+                                                 onClick={() => download({ id }, "script")}>{label}</button></span>
+        ))}
+      </div>
     </section>
   );
 }
@@ -710,19 +815,30 @@ function RotateModal({ close, onSaved }) {
   );
 }
 
+const DECISIONS = {
+  block: {
+    title: "Block", icon: Icons.Lock, submitting: "Blocking…", run: id => osqueryApi.block(id),
+    text: "Its key stops working at once, and it cannot enroll again until you put it in the trash and delete it for good.",
+  },
+  trash: {
+    title: "Put in the trash", icon: Icons.Trash, submitting: "Moving…", run: id => osqueryApi.toTrash(id),
+    text: "It leaves the devices and the inventory, and nothing it sends is kept. You can restore it from the trash, without "
+        + "installing anything again. This does not uninstall osquery from the machine: use the uninstaller for that.",
+  },
+  forget: {
+    title: "Delete for good", icon: Icons.Trash, submitting: "Deleting…", run: id => osqueryApi.forget(id),
+    text: "The device and everything it sent are deleted; this cannot be undone. If osquery is still installed on it, it may "
+        + "enroll again as a new device.",
+  },
+};
+
 function DecisionModal({ kind, node, close, onSaved }) {
-  const block = kind === "block";
-  const { submit, submitting, error } = useSubmit(
-    () => (block ? osqueryApi.block(node.id) : osqueryApi.forget(node.id)), onSaved);
+  const decision = DECISIONS[kind];
+  const { submit, submitting, error } = useSubmit(() => decision.run(node.id), onSaved);
   return (
-    <Modal title={block ? `Block ${deviceName(node)}` : `Forget ${deviceName(node)}`} icon={block ? Icons.Lock : Icons.Trash}
-           close={close} onSubmit={submit} submitting={submitting} error={error} danger
-           submitLabel={block ? "Block" : "Forget"} submittingLabel={block ? "Blocking…" : "Forgetting…"}>
-      <div style={{fontSize: 13, color: "var(--text-2)"}}>
-        {block
-          ? "Its key stops working at once, and it cannot enroll again until you forget it."
-          : "The device is removed. If osquery is still installed on it, it may enroll again as a new device."}
-      </div>
+    <Modal title={`${decision.title}: ${deviceName(node)}`} icon={decision.icon} close={close} onSubmit={submit} submitting={submitting}
+           error={error} danger submitLabel={decision.title} submittingLabel={decision.submitting}>
+      <div style={{fontSize: 13, color: "var(--text-2)"}}>{decision.text}</div>
     </Modal>
   );
 }

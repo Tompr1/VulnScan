@@ -1,5 +1,5 @@
 """
-Recent activity events — synthesized from scan jobs + findings.
+Recent activity events — synthesized from scan jobs + findings, and newer osquery versions.
 Used by the dashboard's Live activity feed.
 """
 from datetime import datetime, timezone
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_role
 from app.db import models
+from app.osquery import announcements
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -32,7 +33,7 @@ def recent_events(
     user=Depends(require_role("admin", "analyst", "viewer")),
     db: Session = Depends(get_db),
 ):
-    """Return recent events: new findings + completed/failed/cancelled jobs."""
+    """Return recent events: new findings, completed/failed/cancelled jobs, newer osquery versions."""
     ws = user["ws"]
 
     # Recent findings
@@ -85,6 +86,28 @@ def recent_events(
             "is_kev": False,
             "at": ref_dt.isoformat() if ref_dt else None,
             "ago": _ago(ref_dt),
+        })
+
+    # A newer osquery the client was told about
+    E = models.OsqueryNodeEvent
+    for e in (
+        db.query(E).filter(E.workspace_id == ws, E.kind.in_((announcements.OFFERED, announcements.RELEASED)))
+        .order_by(E.id.desc()).limit(limit).all()
+    ):
+        version, _, chosen = e.detail.partition(" ")
+        text = f"osquery {version} was released"
+        if e.kind == announcements.OFFERED:
+            text = f"osquery {version} can be installed" + (f" (this client is set to {chosen})" if chosen != version else "")
+        events.append({
+            "kind": "osquery_version",
+            "id": e.id,
+            "sev": "low",
+            "who": "osquery",
+            "text": text,
+            "target": "Settings > osquery agents",
+            "is_kev": False,
+            "at": e.at.isoformat() if e.at else None,
+            "ago": _ago(e.at),
         })
 
     # Sort by 'at' descending and trim

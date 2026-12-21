@@ -10,6 +10,9 @@
 # osquery-update.sh is installed next to it and run every hour: it only updates
 # osquery, and only if the client's administrators choose automatic updates.
 # To do without it: launchctl disable system/io.v0cday.osquery-update
+#
+# To remove everything:
+#   sudo sh "/Library/Application Support/v0cday/osquery-updater/osquery-uninstall.sh"
 set -eu
 
 PACKAGE="@@PACKAGE@@"
@@ -25,13 +28,16 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-actual=$(shasum -a 256 "$PACKAGE" | cut -d ' ' -f 1)
-if [ "$actual" != "$SHA256" ]; then
-  echo "$PACKAGE does not match the official SHA-256: nothing installed." >&2
-  exit 1
+# The single-file installer (.pkg) has just installed osquery itself, from the
+# same package, checked by the platform.
+if [ "${1:-}" != --osquery-installed ]; then
+  actual=$(shasum -a 256 "$PACKAGE" | cut -d ' ' -f 1)
+  if [ "$actual" != "$SHA256" ]; then
+    echo "$PACKAGE does not match the official SHA-256: nothing installed." >&2
+    exit 1
+  fi
+  installer -pkg "$PACKAGE" -target /
 fi
-
-installer -pkg "$PACKAGE" -target /
 
 install -d -m 0755 "$CONF_DIR"
 install -m 0644 osquery.flags "$CONF_DIR/osquery.flags"
@@ -43,6 +49,7 @@ fi
 # Before osquery starts: its first inventory already reports the updater.
 install -d -m 0755 -o root -g wheel "/Library/Application Support/v0cday" "$UPDATER_DIR"
 install -m 0755 -o root -g wheel osquery-update.sh "$UPDATER_DIR/osquery-update.sh"
+install -m 0755 -o root -g wheel osquery-uninstall.sh "$UPDATER_DIR/osquery-uninstall.sh"
 sh "$UPDATER_DIR/osquery-update.sh" --prepare
 
 # The package ships the daemon's definition; it runs osqueryd with

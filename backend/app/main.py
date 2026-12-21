@@ -502,6 +502,18 @@ def _run_migrations(db: Session) -> None:
             ADD COLUMN IF NOT EXISTS update_pilot BOOLEAN NOT NULL DEFAULT FALSE,
             ADD COLUMN IF NOT EXISTS update_requested_version VARCHAR(16);
         """,
+        # Uninstalled devices, the trash, announced versions (app.osquery.trash, .announcements).
+        """
+        ALTER TABLE osquery_nodes
+            ADD COLUMN IF NOT EXISTS uninstalled_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS trashed_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS trashed_from VARCHAR(16);
+        """,
+        """
+        ALTER TABLE osquery_settings
+            ADD COLUMN IF NOT EXISTS announced_version VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS announced_release VARCHAR(16);
+        """,
     ]
     for sql in migrations:
         try:
@@ -687,6 +699,15 @@ def _build_osquery_rollouts():
                         settings.public_url)
 
 
+def _build_osquery_announcements():
+    from app.osquery.announcements import VersionAnnouncements
+    from app.scan_jobs.notifications import ScanNotifier
+    from app.scan_jobs.repository import SqlIntegrationSource
+
+    return VersionAnnouncements(SessionLocal, ScanNotifier(SqlIntegrationSource(SessionLocal)), lambda: datetime.now(timezone.utc),
+                                settings.public_url)
+
+
 def _build_activity_watch():
     from app.activity.alerts import ChannelAlertSender
     from app.activity.watch import ActivityWatch
@@ -713,6 +734,7 @@ def _schedule_loop():
     from app.activity.retention import ActivityRetention
     from app.osquery.live.service import LiveQueryRetention
     from app.osquery.packages import PackageStore
+    from app.osquery.trash import TrashRetention
     from app.osquery.updater import PackageShare
     from app.osquery.updates import ReleaseWatch
 
@@ -725,6 +747,8 @@ def _schedule_loop():
                                     settings.OSQUERY_UPDATE_DIR, lambda: datetime.now(timezone.utc))
 
     osquery_rollouts = _build_osquery_rollouts()
+    osquery_announcements = _build_osquery_announcements()
+    osquery_trash = TrashRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.OSQUERY_TRASH_DAYS)
 
     # Counters for time-gated features
     _sla_check_counter = 0       # run every 60 ticks  (60 min)
@@ -763,6 +787,16 @@ def _schedule_loop():
                 osquery_releases.run_if_due()
             except Exception as e_release:
                 logger.warning("osquery release check failed: %s", e_release)
+            # ── Each client told once about a newer osquery ──────────────
+            try:
+                osquery_announcements.run()
+            except Exception as e_news:
+                logger.warning("osquery versions not announced: %s", e_news)
+            # ── osquery devices left in the trash long enough ────────────
+            try:
+                osquery_trash.run_if_due()
+            except Exception as e_trash:
+                logger.warning("osquery trash not emptied: %s", e_trash)
             # ── osquery updates: pilots first, stopped when they fail ────
             try:
                 osquery_rollouts.run()

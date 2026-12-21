@@ -316,3 +316,71 @@ def test_le_lien_d_un_client_donne_le_secret_de_ce_client_seulement(plateforme, 
     archive = plateforme.public.post("/osquery/shared/installer", json={"token": lien_voisin["token"], "platform": "macos"})
 
     assert membres(archive)["enroll_secret"].decode() == secret(voisin) != secret(admin)
+
+
+# ── Installateurs en un seul fichier, et désinstallateurs ────────────────────
+
+@pytest.fixture
+def pkg(depot, monkeypatch):
+    """Le dépôt rend un vrai paquet plat de macOS."""
+    from app.osquery.setup import xar
+
+    def chemin(version, plateforme):
+        fichier = depot.dossier / asset(version, plateforme).name
+        xar.write(fichier, {"Bom": b"b", "Payload": b"p", "PackageInfo": b"<pkg-info/>"})
+        return fichier
+
+    monkeypatch.setattr(depot, "path", chemin)
+
+
+def test_l_installateur_unique_se_telecharge_et_se_note_au_journal(admin, pkg, db, tmp_path):
+    reponse = admin.get("/osquery/installers/macos?form=setup")
+
+    assert reponse.status_code == 200 and reponse.content.startswith(b"xar!")
+    assert 'filename="v0cday-osquery-cabinet-dupont-macos-5.24.1.pkg"' in reponse.headers["content-disposition"]
+    assert [e.resource for e in journal(db, "osquery.installer_downloaded")] == ["v0cday-osquery-cabinet-dupont-macos-5.24.1.pkg"]
+    assert list((tmp_path / "paquets/tmp").iterdir()) == []  # rien ne reste, pas même le secret
+
+
+def test_sans_outil_la_plateforme_le_dit_et_l_archive_reste(admin, monkeypatch):
+    from app.osquery import setup
+    monkeypatch.setattr(setup.shutil, "which", lambda _: None)
+
+    reglages = admin.get("/osquery/settings").json()
+    refus = admin.get("/osquery/installers/windows-x64?form=setup")
+
+    assert {p["id"]: p["setup"] for p in reglages["platforms"]}["windows-x64"] is None
+    assert refus.status_code == 503 and "use the archive" in refus.json()["detail"]
+    assert admin.get("/osquery/installers/windows-x64").status_code == 200
+
+
+@pytest.mark.parametrize("ident, form, debut", [("macos", "setup", b"xar!"), ("linux-deb", "setup", b"!<arch>\n"),
+                                                ("linux-rpm", "script", b"#!/bin/sh"), ("windows", "script", b"# Removes osquery")])
+def test_le_desinstallateur_se_telecharge_meme_osquery_eteint(admin, db, ident, form, debut):
+    valeur = secret(admin)
+    admin.put("/osquery/settings", json={"enabled": False})
+
+    reponse = admin.get(f"/osquery/uninstallers/{ident}?form={form}")
+
+    assert reponse.status_code == 200 and reponse.content.startswith(debut) and valeur.encode() not in reponse.content
+    assert len(journal(db, "osquery.uninstaller_downloaded")) == 1
+
+
+def test_le_desinstallateur_est_a_l_administrateur_d_un_client_equipe(plateforme, admin):
+    assert plateforme.api("viewer").get("/osquery/uninstallers/macos").status_code == 403
+    assert plateforme.api("admin", 2).get("/osquery/uninstallers/macos").status_code == 409
+    assert admin.get("/osquery/uninstallers/amiga").status_code == 404
+    assert admin.get("/osquery/uninstallers/macos?form=exe").status_code == 422
+
+
+def test_le_lien_donne_aussi_l_installateur_unique_et_le_desinstallateur(plateforme, admin, pkg, db):
+    jeton = admin.post("/osquery/links", json={"label": "Prestataire", "hours": 24}).json()["url"].rsplit("/", 1)[1]
+
+    infos = plateforme.public.post("/osquery/shared/info", json={"token": jeton}).json()
+    pose = plateforme.public.post("/osquery/shared/installer", json={"token": jeton, "platform": "macos", "form": "setup"})
+    retrait = plateforme.public.post("/osquery/shared/uninstaller", json={"token": jeton, "platform": "macos"})
+    faux = plateforme.public.post("/osquery/shared/uninstaller", json={"token": "x" * 43, "platform": "macos"})
+
+    assert [u["id"] for u in infos["uninstallers"]] == ["windows", "macos", "linux-deb", "linux-rpm"]
+    assert pose.content.startswith(b"xar!") and retrait.content.startswith(b"xar!") and faux.status_code == 404
+    assert len(journal(db, "osquery.uninstaller_downloaded_by_link")) == 2  # le refus aussi se voit

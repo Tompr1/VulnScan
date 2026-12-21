@@ -222,6 +222,11 @@ class SpyChannel:
             raise self._error
         self.alerts.append((config, alert))
 
+    def agent_version_available(self, config: dict, alert: Any) -> None:
+        if self._error:
+            raise self._error
+        self.alerts.append((config, alert))
+
 
 class SpyNotifier:
     """Stands in for ScanNotifier in runner tests."""
@@ -244,6 +249,9 @@ class SpyNotifier:
         self.alerts.append((workspace_id, alert))
 
     def agent_updates_stopped(self, workspace_id: int, alert: Any) -> None:
+        self.alerts.append((workspace_id, alert))
+
+    def agent_version_available(self, workspace_id: int, alert: Any) -> None:
         self.alerts.append((workspace_id, alert))
 
 
