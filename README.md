@@ -204,7 +204,7 @@ client and no Root goes straight in). URLs carry the context:
 |---------|------|---------|
 | **Overview** | Dashboard | Posture overview, recent activity, Threat Intel band |
 | **Scanning** | Assets | Folders, sub-folders and hosts (named targets), scan history rollups, *Scan* on a target |
-|  | Devices | Intune device inventory: fleet most exposed first, Intune connections, device pages |
+|  | Devices | Device inventory (Intune, osquery agents): fleet most exposed first, sources, device pages |
 |  | Scan Jobs | Live + historical jobs with progress tracking — shows which probe ran a job |
 |  | Profiles | Reusable scanner configurations (plugins + SSH credentials) |
 |  | Reports | Generated reports + report templates |
@@ -235,7 +235,7 @@ tenant; the CVE reference data is the only thing they share.
 | Isolated per client | Shared by every client |
 |---|---|
 | Assets, targets, scan jobs, findings, reports, attack graph | NVD (full history), CVE.org, CISA KEV, EPSS, CMS-CVE, Compliance datasets |
-| Devices and Intune connections | Threat Intel cache |
+| Devices and inventory sources | Threat Intel cache |
 | Credentials, profiles, schedules | Platform settings (dataset refresh schedule, updates) |
 | Settings: scan allowlist, SLA, notifications, integrations, automation | Scan probes registry (managed in Root, each probe bound to one client) |
 
@@ -846,11 +846,30 @@ API: `POST /analytics/discover`, `GET /analytics/discover/jobs[/{id}]`,
 
 ---
 
-## Device inventory (Microsoft Intune via Entra ID)
+## Device inventory (Microsoft Intune, osquery agents)
 
-`/inventory` collects managed devices (Windows, macOS, iOS/iPadOS, Android,
-Linux) and their installed applications from Intune through Microsoft Graph,
-read-only. Each client has its own Intune connections.
+`/inventory` collects devices (Windows, macOS, iOS/iPadOS, Android, Linux) and
+their installed applications from two sources, per client:
+
+- **Microsoft Intune**, read-only through Microsoft Graph (below);
+- the client's **osquery agents** (*Settings › osquery agents*, see
+  `deploy/master/README.md`), for PCs, Macs and Linux machines. This source
+  appears when osquery is turned on; its data is what the agents already sent,
+  so a machine that is switched off keeps its last known state. It leaves the
+  inventory after 30 days without news (1 to 365, per client). A newly enrolled
+  machine joins within the hour.
+
+A machine reported by both is shown and audited once, matched by serial number
+within the client: osquery wins on computers (exact Windows build and edition,
+every program), Intune on phones. The user, ownership and compliance only
+Intune knows are added to it, and its business context, accepted risks and
+known issues follow it. If the agent goes silent for too long, the Intune
+record takes its place again. Placeholder serial numbers ("To Be Filled By
+O.E.M.") match nothing.
+
+Packages of Linux distributions are listed but not compared with CVEs or newer
+versions: distributions fix their packages without changing the upstream
+version, so the comparison would be wrong. The system's own release is checked.
 
 ### Entra ID connection
 
@@ -923,7 +942,8 @@ do not send the generic "scan completed" message.
 
 **Web UI**: *Devices* in the navigation lists the fleet, most exposed first
 (issue count and worst severity, platform and severity filters, search), and
-manages the Intune connections (add, test, sync now, frequency, delete). A device
+manages the sources (Intune connections: add, test, sync now, frequency, delete;
+osquery agents: sync now, frequency). A device
 page shows the issues of the latest audit (CVEs, KEV, remediation, evidence), the
 installed applications, the device properties and the change history. Alert links
 and the "Open device page" button of a finding open it directly

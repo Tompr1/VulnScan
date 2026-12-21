@@ -27,6 +27,9 @@ INCOMPLETE_AUDIT_RULE = "audit_incomplete"
 class AuditedDevice:
     id: int  # stored device id, target of the device page
     device: Device
+    # What its findings are fingerprinted with when it is not its external id:
+    # a machine keeps it from one source to another (app.inventory.merging).
+    identity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,7 @@ def device_finding(issue: AuditIssue, audited: AuditedDevice) -> Finding:
         evidence=_evidence(device, issue.evidence),
         # Stable across audits (no version in it): the alert policy and the
         # suppression list recognise the same issue from one day to the next.
-        fingerprint=stable_fingerprint("inventory", issue.rule, device.external_id, issue.subject),
+        fingerprint=stable_fingerprint("inventory", issue.rule, audited.identity or device.external_id, issue.subject),
         references=list(issue.references),
         cvss=issue.cvss,
         cve=issue.cve,

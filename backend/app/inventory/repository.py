@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Callable, Collection, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, or_
@@ -42,18 +42,23 @@ class SqlInventoryRepository:
         self._session_factory = session_factory
 
     def active_devices(self, connection_id: int) -> dict[str, Device]:
-        return {entry.device.external_id: entry.device for entry in self.devices_to_audit(connection_id)}
+        stored = self._devices(connection_id, models.InventoryDevice.removed_at.is_(None))
+        return {entry.device.external_id: entry.device for entry in stored}
 
     def devices_to_audit(self, connection_id: int) -> list[AuditedDevice]:
+        """Not those shown through another source: it audits them."""
+        return self._devices(connection_id, models.InventoryDevice.listed())
+
+    def _devices(self, connection_id: int, condition: Any) -> list[AuditedDevice]:
         with self._session_factory() as db:
             rows = (
                 db.query(models.InventoryDevice)
-                .filter(models.InventoryDevice.connection_id == connection_id, models.InventoryDevice.removed_at.is_(None))
+                .filter(models.InventoryDevice.connection_id == connection_id, condition)
                 .order_by(models.InventoryDevice.id)
                 .all()
             )
             apps = _apps_by_device(db, [row.id for row in rows])
-            return [AuditedDevice(row.id, _device_of(row, apps.get(row.id, ()))) for row in rows]
+            return [AuditedDevice(row.id, _device_of(row, apps.get(row.id, ())), row.identity) for row in rows]
 
     def record_audit(self, run: AuditRun) -> None:
         with self._session_factory() as db:
@@ -123,7 +128,7 @@ class SqlInventoryReadModel:
             query = (
                 db.query(models.InventoryDevice, app_count.c.n)
                 .outerjoin(app_count, app_count.c.device_id == models.InventoryDevice.id)
-                .filter(models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.removed_at.is_(None))
+                .filter(models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.listed())
             )
             if platform:
                 query = query.filter(models.InventoryDevice.platform == platform)
@@ -136,8 +141,10 @@ class SqlInventoryReadModel:
                 ))
             rows = query.order_by(models.InventoryDevice.name).all()
             issues = issue_summaries(db, latest_audit_jobs(db, {row.connection_id for row, _ in rows}).values())
+            providers, twins = _providers(db, workspace_id), _twins(db, workspace_id)
             return [
-                {**_device_summary(row), "app_count": count or 0, **issues.get(row.id, _NO_ISSUES)}
+                {**_device_summary(row), "app_count": count or 0, **issues.get(row.id, _NO_ISSUES),
+                 "sources": _sources(row, providers, twins)}
                 for row, count in rows
             ]
 
@@ -162,8 +169,16 @@ class SqlInventoryReadModel:
                 .limit(_MAX_CHANGES_ON_DETAIL)
             )
             audit = latest_audit(db, row.connection_id)
+            providers, twins = _providers(db, workspace_id), _twins(db, workspace_id)
             return {
                 **_device_summary(row),
+                "sources": _sources(row, providers, twins),
+                # The same machine in the client's other sources.
+                "merged_into_id": row.merged_into_id,
+                "other_records": [
+                    {"id": t.id, "source": providers.get(t.connection_id), "name": t.name, "last_check_in_at": _iso(t.last_check_in_at)}
+                    for t in twins.get(row.id, ())
+                ],
                 "first_seen_at": _iso(row.first_seen_at),
                 "removed_at": _iso(row.removed_at),
                 "last_audit": _audit_summary(audit),
@@ -187,15 +202,11 @@ class SqlAlertHistory:
             run = db.query(models.InventoryAuditRun).filter(models.InventoryAuditRun.job_id == job_id).first()
             if run is None:
                 return None
-            previous = (
-                _completed_audits(db)
-                .filter(models.InventoryAuditRun.connection_id == run.connection_id, models.InventoryAuditRun.id < run.id)
-                .order_by(models.InventoryAuditRun.id.desc())
-                .first()
-            )
+            previous = latest_audit(db, run.connection_id, before=run)
             if previous is None:
                 return None
-            return [KnownIssue.of(row) for row in db.query(models.Finding).filter(models.Finding.job_id == previous.job_id)]
+            known = db.query(models.Finding).filter(models.Finding.job_id == previous.job_id).all()
+            return [KnownIssue.of(row) for row in known + _issues_of_other_sources(db, run)]
 
     def device_names(self, device_ids: Collection[int]) -> dict[int, str]:
         if not device_ids:
@@ -221,6 +232,43 @@ class SqlAlertHistory:
 
 
 _NO_ISSUES = {"issue_count": 0, "highest_severity": None}
+# An audit older than a weekly sync says nothing of a device's current state.
+_OTHER_AUDIT_AGE = timedelta(days=8)
+
+
+def _issues_of_other_sources(db: Session, run: models.InventoryAuditRun) -> list[models.Finding]:
+    """Device issues in the last audit of the client's other connections: a
+    machine that changes source (app.inventory.merging) keeps its issues,
+    they are not new. The audits' own notes and accounts are left out."""
+    workspace_id = db.query(models.InventoryConnection.workspace_id).filter(models.InventoryConnection.id == run.connection_id).scalar()
+    others = [c for (c,) in db.query(models.InventoryConnection.id).filter(
+        models.InventoryConnection.workspace_id == workspace_id, models.InventoryConnection.id != run.connection_id)]
+    audits = [latest_audit(db, connection_id, before=run) for connection_id in others]
+    jobs = [a.job_id for a in audits if a is not None and _utc(run.audited_at) - _utc(a.audited_at) <= _OTHER_AUDIT_AGE]
+    if not jobs:
+        return []
+    F = models.Finding
+    return db.query(F).filter(F.job_id.in_(jobs), F.device_id.isnot(None), F.directory_account_id.is_(None)).all()
+
+
+def _providers(db: Session, workspace_id: int) -> dict[int, str]:
+    """{connection id: its source}."""
+    C = models.InventoryConnection
+    return dict(db.query(C.id, C.provider).filter(C.workspace_id == workspace_id).all())
+
+
+def _twins(db: Session, workspace_id: int) -> dict[int, list[models.InventoryDevice]]:
+    """{shown device id: the same machine's rows in other sources}."""
+    D = models.InventoryDevice
+    twins: dict[int, list[models.InventoryDevice]] = defaultdict(list)
+    for row in db.query(D).filter(D.workspace_id == workspace_id, D.merged_into_id.isnot(None)).order_by(D.id):
+        twins[row.merged_into_id].append(row)
+    return twins
+
+
+def _sources(row: models.InventoryDevice, providers: dict[int, str], twins: dict[int, list[models.InventoryDevice]]) -> list[str]:
+    """Who reports the machine; the first one is whose data is shown."""
+    return list(dict.fromkeys(providers.get(r.connection_id, "") for r in (row, *twins.get(row.id, ()))))
 
 
 def _completed_audits(db: Session):
@@ -231,13 +279,13 @@ def _completed_audits(db: Session):
     )
 
 
-def latest_audit(db: Session, connection_id: int) -> models.InventoryAuditRun | None:
-    return (
-        _completed_audits(db)
-        .filter(models.InventoryAuditRun.connection_id == connection_id)
-        .order_by(models.InventoryAuditRun.id.desc())
-        .first()
-    )
+def latest_audit(
+    db: Session, connection_id: int, before: models.InventoryAuditRun | None = None
+) -> models.InventoryAuditRun | None:
+    audits = _completed_audits(db).filter(models.InventoryAuditRun.connection_id == connection_id)
+    if before is not None:
+        audits = audits.filter(models.InventoryAuditRun.id < before.id)
+    return audits.order_by(models.InventoryAuditRun.id.desc()).first()
 
 
 def latest_audit_jobs(db: Session, connection_ids: Collection[int]) -> dict[int, int]:

@@ -49,6 +49,8 @@ class SettingsBody(BaseModel):
     enabled: bool | None = None
     require_approval: bool | None = None
     osquery_version: str | None = Field(default=None, max_length=16)
+    # Days without news after which a device leaves the inventory.
+    silent_days: int | None = Field(default=None, ge=1, le=365)
 
 
 class LinkBody(BaseModel):
@@ -98,7 +100,7 @@ def put_settings(request: Request, body: SettingsBody, user=Depends(require_role
     before = _said(current)
     try:
         row = administration.configure(user["ws"], enabled=body.enabled, require_approval=body.require_approval,
-                                       osquery_version=body.osquery_version)
+                                       osquery_version=body.osquery_version, silent_days=body.silent_days)
     except OsqueryNotEnabled as exc:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
@@ -354,6 +356,7 @@ def _settings(row: models.OsquerySettings | None, counts: dict[str, int]) -> dic
         "previous_secret_valid_until": previous_valid,
         "created_at": _iso(row.created_at),
         "devices": counts,
+        "silent_days": row.inventory_silent_days,
         "osquery_version": OsqueryAdministration.version_of(row),
         "versions": list(VERSIONS),
         "platforms": _platforms(OsqueryAdministration.version_of(row)),
@@ -366,7 +369,7 @@ def _said(row: models.OsquerySettings | None) -> dict[str, Any]:
     if row is None:
         return {"enabled": False}
     return {"enabled": row.enabled, "require_approval": row.require_approval,
-            "osquery_version": OsqueryAdministration.version_of(row)}
+            "osquery_version": OsqueryAdministration.version_of(row), "silent_days": row.inventory_silent_days}
 
 
 def _node(row: models.OsqueryNode) -> dict[str, Any]:

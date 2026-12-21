@@ -3,16 +3,17 @@ import { Icons, Sev, Status, Empty } from "./icons.jsx";
 import { inventoryApi, canEdit, isAdmin } from "../api.js";
 import { ContextSummary } from "./BusinessContext.jsx";
 import {
-  PLATFORMS, ageText, compareDevices, compareIssues, describeChange, evidencePairs,
-  filterBySeverity, platformLabel, ruleLabel, severityRank, summarizeFleet,
+  PLATFORMS, SOURCES, ageText, appsNote, compareDevices, compareIssues, describeChange, evidencePairs,
+  filterBySeverity, filterBySource, platformLabel, ruleLabel, severityRank, sourceLabel, summarizeFleet,
 } from "./inventoryModel.js";
 
-// Device inventory collected from Intune and audited after each sync:
+// Device inventory collected from Intune and from the client's osquery agents
+// (one entry per machine, whoever reports it), audited after each sync:
 // OS support, OS and software versions, known CVEs (CISA KEV).
 // The device page is the target of the alert links (#/inventory/devices/<id>).
 export function Inventory({ deviceId, openDevice, closeDevice }) {
   return deviceId != null
-    ? <DeviceDetail id={deviceId} back={closeDevice}/>
+    ? <DeviceDetail id={deviceId} back={closeDevice} openDevice={openDevice}/>
     : <DeviceList openDevice={openDevice}/>;
 }
 
@@ -40,6 +41,7 @@ function DeviceList({ openDevice }) {
   const [connections, setConnections] = useState([]);
   const [platform, setPlatform] = useState("");
   const [severity, setSeverity] = useState("");
+  const [source, setSource] = useState("");
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -70,7 +72,7 @@ function DeviceList({ openDevice }) {
     return () => clearInterval(t);
   }, [connections, refresh]);
 
-  const shown = useMemo(() => filterBySeverity(devices, severity).slice().sort(compareDevices), [devices, severity]);
+  const shown = useMemo(() => filterBySource(filterBySeverity(devices, severity), source).slice().sort(compareDevices), [devices, severity, source]);
   const summary = summarizeFleet(devices);
 
   return (
@@ -78,11 +80,11 @@ function DeviceList({ openDevice }) {
       <div className="ph">
         <div>
           <h1>Devices</h1>
-          <div className="sub">Managed devices collected from Microsoft Intune, audited after each sync: OS support, OS and software versions, known CVEs.</div>
+          <div className="sub">Devices reported by Microsoft Intune and by the osquery agents, audited after each sync: OS support, OS and software versions, known CVEs.</div>
         </div>
         <div className="actions">
           <button className="btn" onClick={refresh}><Icons.Refresh size={14}/> Refresh</button>
-          {canEdit() && <button className="btn btn-primary" onClick={() => setShowConnections(true)}><Icons.Layers size={14}/> Intune connections</button>}
+          {canEdit() && <button className="btn btn-primary" onClick={() => setShowConnections(true)}><Icons.Layers size={14}/> Sources</button>}
         </div>
       </div>
 
@@ -93,13 +95,13 @@ function DeviceList({ openDevice }) {
       {!loading && connections.length === 0 ? (
         <div className="card">
           <Empty icon={Icons.Monitor} title="No device inventory yet"
-                 body="Connect a Microsoft Intune tenant to collect managed devices, their OS and installed applications."
+                 body="Connect a Microsoft Intune tenant, or turn on osquery in Settings > osquery agents and install it on the client's computers."
                  action={canEdit() && <button className="btn btn-primary" onClick={() => setShowConnections(true)}><Icons.Plus size={14}/> Connect Intune</button>}/>
         </div>
       ) : (
         <>
           <div className="grid-stat" style={{gridTemplateColumns: "repeat(4, 1fr)", marginTop: 4}}>
-            <div className="stat brand"><div className="accent-bar"/><div className="label"><Icons.Monitor size={12}/> Devices</div><div className="value">{summary.total}</div><div className="delta flat">{connections.length} connection{connections.length === 1 ? "" : "s"}</div></div>
+            <div className="stat brand"><div className="accent-bar"/><div className="label"><Icons.Monitor size={12}/> Devices</div><div className="value">{summary.total}</div><div className="delta flat">{connections.length} source{connections.length === 1 ? "" : "s"}</div></div>
             <div className="stat neutral"><div className="accent-bar"/><div className="label"><Icons.AlertTriangle size={12}/> With issues</div><div className="value">{summary.withIssues}</div><div className="delta flat">{summary.issues} open issues</div></div>
             <div className="stat critical"><div className="accent-bar"/><div className="label">Critical</div><div className="value">{summary.critical}</div><div className="delta flat">devices</div></div>
             <div className="stat high"><div className="accent-bar"/><div className="label">High</div><div className="value">{summary.high}</div><div className="delta flat">devices</div></div>
@@ -121,6 +123,10 @@ function DeviceList({ openDevice }) {
               <option value="medium">Medium or worse</option>
               <option value="none">No issue</option>
             </select>
+            <select className="form-input" style={{width: 150}} value={source} onChange={e => setSource(e.target.value)} aria-label="Source">
+              <option value="">All sources</option>
+              {SOURCES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </select>
             <span style={{marginLeft: "auto", fontSize: 12, color: "var(--text-3)"}}>{shown.length} of {devices.length}</span>
           </div>
 
@@ -134,7 +140,7 @@ function DeviceList({ openDevice }) {
                 <table className="tbl">
                   <thead><tr>
                     <th>Device</th><th>User</th><th>OS</th><th style={{width: 170}}>Issues</th>
-                    <th style={{width: 110}}>Compliance</th><th style={{width: 120}}>Last check-in</th>
+                    <th style={{width: 140}}>Source</th><th style={{width: 110}}>Compliance</th><th style={{width: 120}}>Last check-in</th>
                   </tr></thead>
                   <tbody>
                     {shown.map(d => (
@@ -153,6 +159,7 @@ function DeviceList({ openDevice }) {
                             ? <span style={{display: "inline-flex", gap: 8, alignItems: "center"}}><Sev s={d.highest_severity}/><span className="mono" style={{fontSize: 12}}>{d.issue_count}</span></span>
                             : <span style={{color: "var(--ok)", fontSize: 12}}><Icons.Check size={12}/> None</span>}
                         </td>
+                        <td><SourceTags sources={d.sources}/></td>
                         <td style={{fontSize: 12, color: d.compliance_state === "noncompliant" ? "var(--err)" : "var(--text-2)"}}>{d.compliance_state || "—"}</td>
                         <td className="muted" style={{fontSize: 12}}>{ageText(d.last_check_in_at)}</td>
                       </tr>
@@ -168,6 +175,10 @@ function DeviceList({ openDevice }) {
       {showConnections && <ConnectionsModal close={() => { setShowConnections(false); refresh(); }}/>}
     </>
   );
+}
+
+function SourceTags({ sources }) {
+  return <span style={{display: "inline-flex", gap: 4}}>{(sources || []).map(s => <span key={s} className="tag">{sourceLabel(s)}</span>)}</span>;
 }
 
 function ConnectionBanner({ connection: c }) {
@@ -189,7 +200,7 @@ function ConnectionBanner({ connection: c }) {
 
 // ── Device page ──────────────────────────────────────────────────────────
 
-function DeviceDetail({ id, back }) {
+function DeviceDetail({ id, back, openDevice }) {
   const [device, setDevice] = useState(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("issues");
@@ -232,6 +243,7 @@ function DeviceDetail({ id, back }) {
             {device.name}
             {worst && <Sev s={worst}/>}
             {exploited > 0 && <span className="kev">KEV × {exploited}</span>}
+            <SourceTags sources={device.sources}/>
             {device.removed_at && <span className="tag">removed</span>}
           </h1>
           <div className="sub">
@@ -243,6 +255,12 @@ function DeviceDetail({ id, back }) {
         <div className="actions"><ContextSummary kind="device" id={device.id} title={device.name}/></div>
       </div>
 
+      {device.merged_into_id != null && (
+        <div style={{padding: "10px 14px", marginBottom: 12, borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface-1)", fontSize: 13}}>
+          <Icons.Info size={13}/> Another source reports this same machine (same serial number) and is shown instead: this page keeps what {sourceLabel(device.sources[0])} said of it.{" "}
+          <button className="btn btn-sm" onClick={() => openDevice(device.merged_into_id)}>Open the current page</button>
+        </div>
+      )}
       <AuditInfo audit={device.last_audit}/>
 
       <div style={{display: "flex", gap: 0, margin: "8px 0 16px", borderBottom: "1px solid var(--line)"}}>
@@ -256,8 +274,8 @@ function DeviceDetail({ id, back }) {
       </div>
 
       {tab === "issues" && <IssueList issues={issues} audited={!!device.last_audit}/>}
-      {tab === "apps" && <AppList apps={device.apps}/>}
-      {tab === "details" && <DeviceProperties device={device}/>}
+      {tab === "apps" && <AppList apps={device.apps} note={appsNote(device)}/>}
+      {tab === "details" && <DeviceProperties device={device} openDevice={openDevice}/>}
       {tab === "history" && <ChangeList changes={device.changes}/>}
     </>
   );
@@ -350,7 +368,7 @@ function IssueBody({ issue }) {
   );
 }
 
-function AppList({ apps }) {
+function AppList({ apps, note }) {
   const [q, setQ] = useState("");
   const shown = apps.filter(a => !q || `${a.name} ${a.publisher || ""}`.toLowerCase().includes(q.toLowerCase()));
   return (
@@ -362,9 +380,10 @@ function AppList({ apps }) {
         </div>
         <span style={{fontSize: 12, color: "var(--text-3)"}}>{shown.length} of {apps.length}</span>
       </div>
+      {apps.length > 0 && note && <div style={{padding: "10px 16px", fontSize: 12.5, color: "var(--text-2)"}}><Icons.Info size={12}/> {note}</div>}
       <div className="card-body flush">
         {apps.length === 0 ? (
-          <Empty icon={Icons.Layers} title="No application reported" body="Intune reports installed applications for Windows, macOS and corporate mobile devices only."/>
+          <Empty icon={Icons.Layers} title="No application reported" body={note}/>
         ) : (
           <table className="tbl">
             <thead><tr><th>Application</th><th style={{width: 200}}>Version</th><th>Publisher</th></tr></thead>
@@ -384,7 +403,7 @@ function AppList({ apps }) {
   );
 }
 
-function DeviceProperties({ device: d }) {
+function DeviceProperties({ device: d, openDevice }) {
   const yesNo = v => (v == null ? "—" : v ? "Yes" : "No");
   const rows = [
     ["Platform", platformLabel(d.platform)],
@@ -398,7 +417,9 @@ function DeviceProperties({ device: d }) {
     ["Security patch level", d.security_patch_level || "—"],
     ["Last check-in", d.last_check_in_at ? new Date(d.last_check_in_at).toLocaleString() : "—"],
     ["First seen", d.first_seen_at ? new Date(d.first_seen_at).toLocaleString() : "—"],
-    ["Fleet manager id", d.external_id],
+    [`Id in ${sourceLabel((d.sources || [])[0])}`, d.external_id],
+    ...(d.other_records || []).map(r => [`Also in ${sourceLabel(r.source)}`,
+      <button key={r.id} className="btn btn-sm" onClick={() => openDevice(r.id)}>{r.name} · last check-in {ageText(r.last_check_in_at)}</button>]),
   ];
   return (
     <div className="card"><div className="card-body">
@@ -430,7 +451,7 @@ export function ChangeList({ changes, describe = describeChange }) {
   );
 }
 
-// ── Intune connections ───────────────────────────────────────────────────
+// ── Sources: Intune connections, osquery agents ─────────────────────────
 
 const EMPTY_CONNECTION = { name: "", tenant_id: "", client_id: "", client_secret: "", sync_frequency: "daily", collect_identities: false, check_leaks: false };
 // Outcome of the directory accounts collection (Entra ID users) and of the
@@ -553,7 +574,7 @@ function ConnectionsModal({ close }) {
       <div className="modal" style={{maxWidth: 720}}>
         <div className="drawer-head">
           <Icons.Layers size={16} color="var(--brand)"/>
-          <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>Microsoft Intune connections</span>
+          <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>Inventory sources</span>
           <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: "auto"}}><Icons.X size={14}/></button>
         </div>
         <div style={{padding: "16px 24px 24px", display: "flex", flexDirection: "column", gap: 16, maxHeight: "75vh", overflowY: "auto"}}>
@@ -562,16 +583,22 @@ function ConnectionsModal({ close }) {
 
           {connections.length > 0 && (
             <table className="tbl">
-              <thead><tr><th>Connection</th><th style={{width: 130}}>Sync</th><th style={{width: 150}}>Last sync</th><th style={{width: 210}}/></tr></thead>
+              <thead><tr><th>Source</th><th style={{width: 130}}>Sync</th><th style={{width: 150}}>Last sync</th><th style={{width: 210}}/></tr></thead>
               <tbody>
                 {connections.map(c => (
                   <tr key={c.id}>
                     <td>
                       <div style={{color: "var(--text-0)", fontWeight: 500}}>{c.name}</div>
-                      <div className="muted mono" style={{fontSize: 11}}>tenant {c.tenant_id}</div>
-                      <IdentityToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleIdentities(c, on)}/>
-                      <ProtectionStatus connection={c}/>
-                      <LeakToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleLeaks(c, on)}/>
+                      {c.provider === "osquery" ? (
+                        <div className="muted" style={{fontSize: 11}}>PCs, Macs and Linux machines; managed in Settings &gt; osquery agents. A new device joins within the hour.</div>
+                      ) : (
+                        <>
+                          <div className="muted mono" style={{fontSize: 11}}>Intune tenant {c.tenant_id}</div>
+                          <IdentityToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleIdentities(c, on)}/>
+                          <ProtectionStatus connection={c}/>
+                          <LeakToggle connection={c} editable={admin} disabled={busy != null} onChange={on => toggleLeaks(c, on)}/>
+                        </>
+                      )}
                     </td>
                     <td>
                       {admin ? (
@@ -586,7 +613,7 @@ function ConnectionsModal({ close }) {
                       <div className="muted" style={{fontSize: 11, marginTop: 2}} title={c.last_sync_message || ""}>{c.last_sync_at ? ageText(c.last_sync_at) : ""}</div>
                     </td>
                     <td style={{textAlign: "right", whiteSpace: "nowrap"}}>
-                      {admin && <button className="btn btn-sm" disabled={busy != null}
+                      {admin && c.provider !== "osquery" && <button className="btn btn-sm" disabled={busy != null}
                                         onClick={() => test(c)}>
                         {busy === `test-${c.id}` ? <Icons.Refresh size={12} className="spin"/> : <Icons.Check size={12}/>} Test
                       </button>}{" "}
@@ -594,7 +621,7 @@ function ConnectionsModal({ close }) {
                                             onClick={() => run(`sync-${c.id}`, () => inventoryApi.syncConnection(c.id), r => `Sync queued (job #${r.job_id}).`)}>
                         <Icons.Refresh size={12}/> Sync now
                       </button>}{" "}
-                      {admin && <button className="btn btn-sm btn-ghost" disabled={busy != null} title="Delete"
+                      {admin && c.provider !== "osquery" && <button className="btn btn-sm btn-ghost" disabled={busy != null} title="Delete"
                                         onClick={() => window.confirm(`Delete "${c.name}", its device inventory and its directory accounts? Past findings are kept.`) &&
                                           run(`delete-${c.id}`, () => inventoryApi.deleteConnection(c.id), r => `Connection deleted (${r.deleted_devices} devices, ${r.deleted_accounts} accounts).`)}>
                         <Icons.Trash size={12}/>
@@ -609,7 +636,7 @@ function ConnectionsModal({ close }) {
 
           {admin ? (
             <form onSubmit={create} style={{display: "flex", flexDirection: "column", gap: 12, borderTop: connections.length ? "1px solid var(--line)" : "none", paddingTop: connections.length ? 16 : 0}}>
-              <div className="eyebrow" style={{margin: 0}}>New connection</div>
+              <div className="eyebrow" style={{margin: 0}}>New Microsoft Intune connection</div>
               <div style={{fontSize: 12.5, color: "var(--text-3)", lineHeight: 1.6}}>
                 Register an application in Microsoft Entra ID, grant it the <strong>application</strong> permission
                 <span className="mono"> DeviceManagementManagedDevices.Read.All</span> with admin consent (read-only),

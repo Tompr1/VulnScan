@@ -351,6 +351,15 @@ def _run_migrations(db: Session) -> None:
             ADD COLUMN IF NOT EXISTS update_requested_at TIMESTAMPTZ,
             ADD COLUMN IF NOT EXISTS update_finished_at TIMESTAMPTZ;
         """,
+        # The same machine seen by two sources (app.inventory.merging).
+        """
+        ALTER TABLE inventory_devices
+            ADD COLUMN IF NOT EXISTS merged_into_id INTEGER REFERENCES inventory_devices(id) ON DELETE SET NULL,
+            ADD COLUMN IF NOT EXISTS identity VARCHAR(128);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_inventory_devices_merged_into_id ON inventory_devices (merged_into_id);
+        """,
         # Directory accounts of an Entra tenant (app.identity; the account
         # tables themselves come from create_all).
         """

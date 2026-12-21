@@ -505,7 +505,7 @@ export const analyticsApi = {
 };
 
 // ── Scan ─────────────────────────────────────────────────────────────
-// ── Device inventory (Intune) ────────────────────────────────────────
+// ── Device inventory (Intune, osquery) ───────────────────────────────
 export const inventoryApi = {
   listConnections:  ()         => api("/inventory/connections"),
   createConnection: (body)     => api("/inventory/connections", { method: "POST", body }),

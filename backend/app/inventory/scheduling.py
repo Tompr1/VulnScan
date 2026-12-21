@@ -1,5 +1,9 @@
 """
 When inventory connections are synced automatically (daily / weekly).
+
+osquery devices come one by one: a new one does not wait for the next day,
+and a client without any device is not audited (its first audit is the
+baseline the alerts compare with).
 """
 from __future__ import annotations
 
@@ -11,6 +15,8 @@ from enum import StrEnum
 from sqlalchemy.orm import Session
 
 from app.db import models
+from app.inventory.osquery.source import waiting_devices
+from app.inventory.source import OSQUERY
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +28,8 @@ class SyncFrequency(StrEnum):
 
 
 _INTERVALS = {SyncFrequency.DAILY: timedelta(days=1), SyncFrequency.WEEKLY: timedelta(days=7)}
+# At most one early sync an hour, however many devices enroll.
+_NEW_DEVICES_INTERVAL = timedelta(hours=1)
 
 
 def is_due(frequency: str, last_attempt_at: datetime | None, now: datetime) -> bool:
@@ -46,14 +54,23 @@ def queue_due_syncs(
     with session_factory() as db:
         for connection in db.query(models.InventoryConnection).filter(models.InventoryConnection.enabled.is_(True)):
             last_attempt = _latest(connection.last_sync_requested_at, connection.last_sync_at)
-            if not is_due(connection.sync_frequency, last_attempt, now):
-                continue
             try:
+                if not _connection_due(db, connection, last_attempt, now):
+                    continue
                 queue_sync(db, connection)
                 queued += 1
             except Exception as exc:  # one failing connection must not block the others
                 logger.warning("Could not queue inventory sync for connection #%d: %s", connection.id, exc)
     return queued
+
+
+def _connection_due(db: Session, connection: models.InventoryConnection, last_attempt: datetime | None, now: datetime) -> bool:
+    due = is_due(connection.sync_frequency, last_attempt, now)
+    if connection.provider != OSQUERY or connection.sync_frequency == SyncFrequency.MANUAL:
+        return due
+    if last_attempt is not None and (due or now - last_attempt < _NEW_DEVICES_INTERVAL):
+        return due
+    return waiting_devices(db, connection, now)
 
 
 def _latest(*moments: datetime | None) -> datetime | None:

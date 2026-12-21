@@ -37,6 +37,12 @@ export function filterBySeverity(devices, minSeverity) {
   return devices.filter(d => d.issue_count > 0 && severityRank(d.highest_severity) <= limit);
 }
 
+/** Devices a source reports ("" = all): a machine known to both Intune and
+ * osquery is in both. */
+export function filterBySource(devices, source) {
+  return source ? devices.filter(d => (d.sources || []).includes(source)) : devices;
+}
+
 export function summarizeFleet(devices) {
   const summary = { total: devices.length, withIssues: 0, critical: 0, high: 0, issues: 0 };
   for (const device of devices) {
@@ -57,6 +63,26 @@ export const PLATFORMS = [
   { id: "linux", label: "Linux" },
   { id: "other", label: "Other" },
 ];
+
+export const SOURCES = [
+  { id: "osquery", label: "osquery" },
+  { id: "intune", label: "Intune" },
+];
+
+export function sourceLabel(source) {
+  return (SOURCES.find(s => s.id === source) || { label: source || "—" }).label;
+}
+
+/** Why a device shows no application, or what its list does not say. */
+export function appsNote(device) {
+  if (device.platform === "linux" && device.apps.length) {
+    return "Linux packages are listed but not checked for updates or CVEs yet: only the system's release is.";
+  }
+  if (device.apps.length) return "";
+  return (device.sources || [])[0] === "osquery"
+    ? "osquery has not sent this device's software yet."
+    : "Intune reports installed applications for Windows, macOS and corporate mobile devices only.";
+}
 
 export function platformLabel(platform) {
   return (PLATFORMS.find(p => p.id === platform) || { label: platform || "—" }).label;
@@ -82,7 +108,7 @@ export function describeChange(change) {
   const { kind, subject, before, after } = change;
   switch (kind) {
     case "device_enrolled": return "Device enrolled";
-    case "device_removed": return "Device removed from the fleet manager";
+    case "device_removed": return "Device no longer reported by its source";
     case "os_updated": return `${subject} updated: ${before || "?"} → ${after || "?"}`;
     case "app_installed": return `${subject} ${after || ""} installed`.replace(/\s+/g, " ").trim();
     case "app_removed": return `${subject} ${before || ""} removed`.replace(/\s+/g, " ").trim();

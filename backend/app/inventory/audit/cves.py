@@ -7,7 +7,7 @@ Identification is a curated table, checked against NVD (CPE dictionary and
 the version ranges used by recent CVEs): a wrong CPE silently finds
 nothing, a loose one floods false positives. Left out on purpose:
 - Microsoft 365 Apps / Office, Java, Citrix Workspace: NVD gives no build
-  range comparable with what Intune reports (versionless, "2016",
+  range comparable with what devices report (versionless, "2016",
   "1.8.0 update_x", "2402" vs "24.2.0");
 - Android: its CVEs are fixed by security patch level, not by version
   (AndroidPatchLevelRule covers it).
@@ -102,6 +102,13 @@ WINDOWS_BUILDS: dict[str, tuple[str, str]] = {
     "10.0.26100": ("Windows 11 24H2", "windows_11_24h2"),
     "10.0.26200": ("Windows 11 25H2", "windows_11_25h2"),
 }
+WINDOWS_SERVER_BUILDS: dict[str, tuple[str, str]] = {
+    "10.0.14393": ("Windows Server 2016", "windows_server_2016"),
+    "10.0.17763": ("Windows Server 2019", "windows_server_2019"),
+    "10.0.20348": ("Windows Server 2022", "windows_server_2022"),
+    "10.0.25398": ("Windows Server 23H2", "windows_server_2022_23h2"),
+    "10.0.26100": ("Windows Server 2025", "windows_server_2025"),
+}
 MACOS = SoftwareIdentity("macOS", (("o", "apple", "macos"), ("o", "apple", "mac_os_x")))
 IOS = SoftwareIdentity("iOS", (("o", "apple", "iphone_os"),))
 IPADOS = SoftwareIdentity("iPadOS", (("o", "apple", "ipados"),))
@@ -123,7 +130,7 @@ def installed_software(device: Device) -> list[InstalledSoftware]:
     system = _operating_system(device)
     if system is not None:
         found.append(system)
-    for app in device.apps:
+    for app in device.auditable_apps:
         identity = identify_software(app.name)
         if identity is not None and app.version:
             found.append(InstalledSoftware(identity, app.version, app.name))
@@ -140,8 +147,12 @@ def _operating_system(device: Device) -> InstalledSoftware | None:
     if not version:
         return None
     if device.platform is Platform.WINDOWS:
-        release = WINDOWS_BUILDS.get(".".join(version.split(".")[:3]))
-        if release is None:
+        builds = WINDOWS_SERVER_BUILDS if device.is_windows_server else WINDOWS_BUILDS
+        parts = version.split(".")
+        release = builds.get(".".join(parts[:3]))
+        # Without its last part, the monthly update, a version is older than
+        # every fix: it would have all the CVEs of its release.
+        if release is None or len(parts) < 4:
             return None
         title, product = release
         return InstalledSoftware(SoftwareIdentity(title, (("o", "microsoft", product),)), version, device.os_name, is_os=True)

@@ -75,3 +75,20 @@ test("l'ancienneté d'une date est donnée en jours", () => {
   assert.equal(ageText("2026-11-01T12:00:00Z", now), "20 days ago");
   assert.equal(ageText(null, now), "never");
 });
+
+import { appsNote, filterBySource, sourceLabel } from "../src/design/inventoryModel.js";
+
+test("le filtre par source garde une machine connue des deux sources dans chacune", () => {
+  const parc = [{ id: 1, sources: ["osquery", "intune"] }, { id: 2, sources: ["intune"] }, { id: 3, sources: ["osquery"] }, { id: 4 }];
+  assert.deepEqual(filterBySource(parc, "intune").map(d => d.id), [1, 2]);
+  assert.deepEqual(filterBySource(parc, "osquery").map(d => d.id), [1, 3]);
+  assert.equal(filterBySource(parc, "").length, 4);
+  assert.equal(sourceLabel("intune"), "Intune");
+});
+
+test("la liste des applications dit ce qui n'est pas vérifié ou pourquoi elle est vide", () => {
+  assert.match(appsNote({ platform: "linux", sources: ["osquery"], apps: [{}] }), /not checked/);
+  assert.equal(appsNote({ platform: "windows", sources: ["osquery"], apps: [{}] }), "");
+  assert.match(appsNote({ platform: "windows", sources: ["osquery"], apps: [] }), /osquery has not sent/);
+  assert.match(appsNote({ platform: "ios", sources: ["intune"], apps: [] }), /Intune reports/);
+});

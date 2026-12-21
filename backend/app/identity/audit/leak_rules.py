@@ -87,8 +87,8 @@ def _listed(items: Sequence[str]) -> str:
 
 def _device_lines(devices: Sequence[UserDevice]) -> tuple[str, str]:
     if not devices:
-        return "Intune devices of the user", "none known (the infected computer may be a personal one)"
-    return "Intune devices of the user", ", ".join(device.name for device in devices)
+        return "Devices of the user", "none known (the infected computer may be a personal one)"
+    return "Devices of the user", ", ".join(device.name for device in devices)
 
 
 class InfostealerRule:

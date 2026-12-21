@@ -135,8 +135,8 @@ def test_un_infostealer_est_rattache_a_l_unique_appareil_de_l_utilisateur():
     [none] = issues(InfostealerRule(), account(), stolen())
 
     assert (single.device_id, several.device_id, none.device_id) == (7, None, None)
-    assert dict(several.evidence)["Intune devices of the user"] == "PC-COMPTA-04, MAC-JM"
-    assert "personal" in dict(none.evidence)["Intune devices of the user"]
+    assert dict(several.evidence)["Devices of the user"] == "PC-COMPTA-04, MAC-JM"
+    assert "personal" in dict(none.evidence)["Devices of the user"]
 
 
 def test_une_longue_liste_de_sites_est_tronquee():

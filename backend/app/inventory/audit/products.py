@@ -33,18 +33,35 @@ class VersionPrefixCycle:
 
 class WindowsBuildCycle:
     """Windows cycles share their build ("10.0.22631" for 11 23H2) across
-    editions. Intune does not report the edition, so the Home/Pro line is
-    preferred: its support ends first, Enterprise/Education get longer."""
+    editions. osquery reports the edition ("Windows 11 Enterprise"), Intune
+    does not: the Home/Pro line is then preferred, its support ends first,
+    Enterprise/Education get longer."""
 
-    _EDITION_ORDER = ("w", "", "e")  # "-w" Home/Pro, no suffix, "-e" Enterprise
+    # "-w" Home/Pro, no suffix: every edition, "-e" Enterprise.
+    _EDITION_ORDER = {None: ("w", "", "e"), "w": ("w", ""), "e": ("e", "")}
 
     def select(self, cycles: Sequence[SupportCycle], release: InstalledRelease) -> SupportCycle | None:
         build = ".".join(release.version.split(".")[:3])
-        candidates = {_windows_edition(c.name): c for c in cycles if c.latest == build and _is_general_availability(c.name)}
-        for edition in self._EDITION_ORDER:
+        same_build = [c for c in cycles if c.latest == build]
+        name = release.name.lower()
+        if "ltsc" in name:
+            line = "-iot-lts" if "iot" in name else "-e-lts"
+            return next((c for c in same_build if c.name.endswith(line)), None)
+        candidates = {_windows_edition(c.name): c for c in same_build if _is_general_availability(c.name)}
+        for edition in self._EDITION_ORDER[windows_edition(name)]:
             if edition in candidates:
                 return candidates[edition]
         return None
+
+
+class WindowsServerCycle:
+    """"2019" and "1809-sac" share build 17763: the long-term release, unless
+    only the annual channel has this build ("23h2-ac")."""
+
+    def select(self, cycles: Sequence[SupportCycle], release: InstalledRelease) -> SupportCycle | None:
+        build = ".".join(release.version.split(".")[:3])
+        same_build = [c for c in cycles if c.latest == build]
+        return min(same_build, key=lambda c: c.name.endswith(("-sac", "-ac")), default=None)
 
 
 class NameYearCycle:
@@ -83,12 +100,19 @@ class InstalledRelease:
     def cycle_in(self, cycles: Sequence[SupportCycle]) -> SupportCycle | None:
         return self.product.selector.select(cycles, self)
 
+    @property
+    def note(self) -> str:
+        """What the reader must know of the dates: only when the edition,
+        which decides them, is not known."""
+        return self.product.note if windows_edition(self.name) is None else ""
+
 
 WINDOWS = Product(
     "windows", "Windows", WindowsBuildCycle(),
-    note="Intune does not report the Windows edition: dates are those of Home/Pro. "
+    note="The Windows edition was not reported: dates are those of Home/Pro. "
          "Enterprise and Education editions are supported longer.",
 )
+WINDOWS_SERVER = Product("windows-server", "Windows Server", WindowsServerCycle())
 MACOS = Product("macos", "macOS")
 IOS = Product("ios", "iOS")
 IPADOS = Product("ipados", "iPadOS")
@@ -98,6 +122,14 @@ _LINUX_DISTROS = (
     (("red hat", "rhel"), Product("rhel", "Red Hat Enterprise Linux")),
     (("debian",), Product("debian", "Debian")),
     (("fedora",), Product("fedora", "Fedora")),
+    (("rocky",), Product("rocky-linux", "Rocky Linux")),
+    (("almalinux",), Product("almalinux", "AlmaLinux")),
+    (("centos stream",), Product("centos-stream", "CentOS Stream")),
+    (("centos",), Product("centos", "CentOS")),
+    (("oracle linux",), Product("oracle-linux", "Oracle Linux")),
+    (("amazon linux",), Product("amazon-linux", "Amazon Linux")),
+    (("opensuse leap",), Product("opensuse", "openSUSE Leap")),
+    (("linux mint",), Product("linuxmint", "Linux Mint")),
 )
 
 # Matched against the lower-cased display name reported by the fleet manager.
@@ -137,7 +169,7 @@ def identify_app(app: InstalledApp) -> InstalledRelease | None:
 
 def _os_product(device: Device) -> Product | None:
     if device.platform is Platform.WINDOWS:
-        return WINDOWS
+        return WINDOWS_SERVER if device.is_windows_server else WINDOWS
     if device.platform is Platform.MACOS:
         return MACOS
     if device.platform is Platform.IOS:
@@ -153,6 +185,15 @@ def _os_product(device: Device) -> Product | None:
 
 def _is_prefix(prefix: list[str], parts: list[str]) -> bool:
     return len(prefix) <= len(parts) and parts[: len(prefix)] == prefix
+
+
+def windows_edition(os_name: str) -> str | None:
+    """"w" (Home, Pro), "e" (Enterprise, Education) or None when the name does
+    not say. "Pro Education" and "Pro for Workstations" follow Pro."""
+    words = os_name.lower().split()
+    if "home" in words or "pro" in words:
+        return "w"
+    return "e" if "enterprise" in words or "education" in words else None
 
 
 def _windows_edition(cycle_name: str) -> str:

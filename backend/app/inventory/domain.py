@@ -1,8 +1,7 @@
 """
 Inventory domain — what a fleet manager tells us about a device.
 
-Source-independent: Intune today, GLPI or Fleet tomorrow all produce these
-objects, so the sync, the audit rules and the API never depend on a vendor's
+Source-independent: Intune and osquery produce these same objects, so the sync, the audit rules and the API never depend on a vendor's
 data model. Objects validate themselves: an invalid one cannot be built.
 """
 from __future__ import annotations
@@ -87,6 +86,19 @@ class Device:
             raise ValueError(f"device {self.external_id} has no name")
         if self.last_check_in_at is not None and self.last_check_in_at.tzinfo is None:
             raise ValueError("last_check_in_at must be timezone-aware")
+
+    @property
+    def is_windows_server(self) -> bool:
+        """Servers share build numbers with Windows 10 and 11 (17763 is both
+        Server 2019 and Windows 10 1809) but not their support dates."""
+        return self.platform is Platform.WINDOWS and "server" in self.os_name.lower()
+
+    @property
+    def auditable_apps(self) -> tuple[InstalledApp, ...]:
+        """Applications whose version says whether they are up to date. Not a
+        Linux distribution's packages: it backports fixes without changing
+        the upstream version, so comparing them would report false CVEs."""
+        return () if self.platform is Platform.LINUX else self.apps
 
 
 @dataclass(frozen=True)

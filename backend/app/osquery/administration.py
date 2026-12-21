@@ -17,6 +17,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db import models
+from app.inventory.source import OSQUERY
 from app.osquery import keys
 from app.osquery.collection import ONLINE_WINDOW
 from app.osquery.packages import DEFAULT_VERSION, VERSIONS
@@ -58,9 +59,9 @@ class OsqueryAdministration:
         return self._db.query(models.OsquerySettings).filter(models.OsquerySettings.workspace_id == workspace_id).first()
 
     def configure(self, workspace_id: int, *, enabled: bool | None = None, require_approval: bool | None = None,
-                  osquery_version: str | None = None) -> models.OsquerySettings:
+                  osquery_version: str | None = None, silent_days: int | None = None) -> models.OsquerySettings:
         """Change the settings; turning osquery on the first time gives the
-        client its address and secret."""
+        client its address and secret, and its inventory a source."""
         if osquery_version is not None and osquery_version not in VERSIONS:
             raise ValueError(f"osquery {osquery_version} is not offered (choose one of {', '.join(VERSIONS)})")
         row = self.settings_of(workspace_id)
@@ -81,9 +82,18 @@ class OsqueryAdministration:
                 row.require_approval = require_approval
         if osquery_version is not None:
             row.osquery_version = osquery_version
+        if silent_days is not None:
+            row.inventory_silent_days = silent_days
+        self._add_inventory_source(workspace_id)
         self._db.commit()
         self._db.refresh(row)
         return row
+
+    def _add_inventory_source(self, workspace_id: int) -> None:
+        C = models.InventoryConnection
+        if self._db.query(C.id).filter(C.workspace_id == workspace_id, C.provider == OSQUERY).first() is None:
+            self._db.add(C(workspace_id=workspace_id, provider=OSQUERY, name="osquery agents", tenant_id="", client_id="",
+                           client_secret_enc="", sync_frequency="daily", created_at=self._clock()))
 
     def enroll_secret(self, workspace_id: int) -> str:
         return self._decrypt(self._required(workspace_id).enroll_secret_enc)

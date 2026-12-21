@@ -95,7 +95,7 @@ def rows(db: Session, workspace_id: int, findings: list[OpenFinding]) -> list[li
             system="", context=context, findings=by_target.get(key, []),
         ))
     for device in db.scalars(select(models.InventoryDevice).where(
-        models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.removed_at.is_(None),
+        models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.listed(),
     ).order_by(models.InventoryDevice.name, models.InventoryDevice.id)):
         hosts.append(_Host(
             kind="Managed device", name=device.name or "", address="", serial=device.serial_number or "",

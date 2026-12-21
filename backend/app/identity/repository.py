@@ -135,7 +135,7 @@ class SqlIdentityAuditStore:
                 models.InventoryDevice.id, models.InventoryDevice.name, models.InventoryDevice.user_principal_name
             ).filter(
                 models.InventoryDevice.workspace_id == workspace_id,
-                models.InventoryDevice.removed_at.is_(None),
+                models.InventoryDevice.listed(),
                 models.InventoryDevice.user_principal_name.isnot(None),
             ).order_by(models.InventoryDevice.name)
             devices: dict[str, list[UserDevice]] = {}
@@ -222,7 +222,7 @@ class SqlDirectoryReadModel:
                 db.query(models.InventoryDevice)
                 .filter(
                     models.InventoryDevice.workspace_id == workspace_id,
-                    models.InventoryDevice.removed_at.is_(None),
+                    models.InventoryDevice.listed(),
                     func.lower(models.InventoryDevice.user_principal_name) == row.user_principal_name.lower(),
                 )
                 .order_by(models.InventoryDevice.name)

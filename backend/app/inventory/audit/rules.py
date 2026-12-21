@@ -69,6 +69,8 @@ class OsUpdateRule:
         release = identify_os(device)
         if release is None:
             return []
+        if device.platform is Platform.LINUX and "." not in release.version:
+            return []  # "Debian 12": the device does not say which update of 12
         cycle = context.lifecycle.cycle_of(release)
         if cycle is not None and cycle.is_unsupported(context.today):
             return []  # updating within a dead release does not help: OsSupportRule reports it
@@ -84,7 +86,7 @@ class OsUpdateRule:
             severity="medium",
             description=f"The device runs {title} {release.version}; {latest} is {source}. "
                         "OS updates are where most security fixes ship.",
-            remediation=f"Install the pending {title} updates, then check that the device syncs with Intune.",
+            remediation=f"Install the pending {title} updates, then check that the device still reports to the inventory.",
             evidence=(("OS", f"{title} {release.version}"), ("Reference", f"{latest} ({source})")),
             confidence=confidence,
             references=(release.product.reference_url,),
@@ -123,7 +125,7 @@ class AppSupportRule:
 
     def evaluate(self, device: Device, context: AuditContext) -> list[AuditIssue]:
         issues = []
-        for app in newest_apps(device.apps):
+        for app in newest_apps(device.auditable_apps):
             release = identify_app(app)
             cycle = context.lifecycle.cycle_of(release) if release else None
             if release is None or cycle is None or not cycle.is_unsupported(context.today, context.policy.app_support_grace_days):
@@ -149,7 +151,7 @@ class AppUpdateRule:
 
     def evaluate(self, device: Device, context: AuditContext) -> list[AuditIssue]:
         issues = []
-        for app in newest_apps(device.apps):
+        for app in newest_apps(device.auditable_apps):
             release = identify_app(app)
             cycle = context.lifecycle.cycle_of(release) if release else None
             if cycle is not None and cycle.is_unsupported(context.today, context.policy.app_support_grace_days):
@@ -238,7 +240,7 @@ def _outdated_app(app: InstalledApp, latest: str, source: str, confidence: float
         title=f"{app.name} is not up to date ({app.version}, {latest} available)",
         severity="low",
         description=f"The device runs {app.name} {app.version}; {latest} is {source}.",
-        remediation=f"Update {app.name}, ideally through an Intune app deployment so that every device follows.",
+        remediation=f"Update {app.name}, ideally through your deployment tool (Intune…) so that every device follows.",
         evidence=(("Application", f"{app.name} {app.version}"), ("Reference", f"{latest} ({source})")),
         confidence=confidence,
         references=(release.product.reference_url,) if release else (),
@@ -284,7 +286,7 @@ def _end_text(cycle: SupportCycle) -> str:
 
 
 def _with_note(text: str, release: InstalledRelease) -> str:
-    return f"{text} {release.product.note}" if release.product.note else text
+    return f"{text} {release.note}" if release.note else text
 
 
 def _date(value: str | None) -> date | None:

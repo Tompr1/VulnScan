@@ -225,7 +225,7 @@ def test_un_infostealer_devient_un_constat_lie_au_compte_et_a_son_appareil():
 
     assert (finding.plugin_id, finding.severity) == ("identity.infostealer_credentials", "critical")
     assert (finding.directory_account_id, finding.device_id) == (5, 70)
-    assert "Intune devices of the user: PC-COMPTA-04" in finding.evidence
+    assert "Devices of the user: PC-COMPTA-04" in finding.evidence
 
 
 def test_sans_surveillance_des_fuites_rien_n_est_dit_des_fuites():

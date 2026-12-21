@@ -365,3 +365,29 @@ def test_l_usage_par_des_rancongiciels_n_est_retenu_que_s_il_est_connu(value, ra
     entry = KevEntry.from_row({"cve": "CVE-2025-1001", "knownRansomwareCampaignUse": value})
 
     assert entry.ransomware is ransomware
+
+
+# ── Appareils osquery ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    ("os_name", "build", "title"),
+    [
+        ("Windows Server 2019 Standard", "10.0.17763.7136", "Windows Server 2019"),
+        ("Windows Server 2025 Datacenter", "10.0.26100.3775", "Windows Server 2025"),
+        ("Windows 11 Pro", "10.0.26100.3775", "Windows 11 24H2"),
+    ],
+)
+def test_un_serveur_et_un_poste_de_meme_build_sont_deux_produits_nvd(os_name, build, title):
+    [software] = installed_software(pc(build, os_name=os_name))
+
+    assert (software.identity.title, software.version) == (title, build)
+
+
+def test_un_build_sans_mise_a_jour_mensuelle_n_est_pas_compare():
+    assert installed_software(pc("10.0.22631")) == []
+
+
+def test_les_paquets_linux_ne_sont_pas_compares_aux_versions_amont():
+    git = InstalledApp("git", "1:2.43.0-1ubuntu7")
+
+    assert installed_software(pc("24.04.1", git, platform=Platform.LINUX, os_name="Ubuntu")) == []

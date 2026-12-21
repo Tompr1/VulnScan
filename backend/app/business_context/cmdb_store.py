@@ -294,7 +294,7 @@ def _candidates(db: Session, workspace_id: int):
         candidates.append(Candidate(subject, keys))
     for device_id, name, serial in db.execute(
         select(models.InventoryDevice.id, models.InventoryDevice.name, models.InventoryDevice.serial_number).where(
-            models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.removed_at.is_(None),
+            models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.listed(),
         ).order_by(models.InventoryDevice.id)
     ):
         keys = frozenset(device_keys(name, serial))

@@ -1,5 +1,5 @@
 from datetime import date, datetime, timezone
-from sqlalchemy import String, Integer, Text, Boolean, Date, DateTime, ForeignKey, Float, Index, UniqueConstraint, CheckConstraint
+from sqlalchemy import and_, String, Integer, Text, Boolean, Date, DateTime, ForeignKey, Float, Index, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.session import Base
 
@@ -494,11 +494,13 @@ class ThreatIntelCve(Base):
     details_json: Mapped[str] = mapped_column(Text, default="{}")
 
 
-# ── Device inventory (fleet managers: Intune, later GLPI / Fleet) ───────────
+# ── Device inventory (Intune, osquery) ──────────────────────────────────────
 
 class InventoryConnection(Base):
-    """A fleet manager tenant to collect devices from. The secret is stored
-    encrypted (app.core.crypto) and never returned by the API."""
+    """Where devices are collected from: an Intune tenant, whose secret is
+    stored encrypted (app.core.crypto) and never returned by the API, or the
+    client's osquery agents (provider "osquery": created with the osquery
+    settings, no tenant and no secret)."""
 
     __tablename__ = "inventory_connections"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -560,8 +562,22 @@ class InventoryDevice(Base):
     last_check_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    # Set when the device disappears from the fleet manager; history is kept.
+    # Set when the device disappears from its source; history is kept.
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The same machine as reported by another source, shown instead of this
+    # row (app.inventory.merging).
+    merged_into_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_devices.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # What its findings are fingerprinted with, shared by the rows of one
+    # machine; NULL: external_id.
+    identity: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    @classmethod
+    def listed(cls):
+        """The condition for a device to count: present in its source, and not
+        shown through another one."""
+        return and_(cls.removed_at.is_(None), cls.merged_into_id.is_(None))
 
 
 class InventoryDeviceApp(Base):
@@ -900,6 +916,8 @@ class OsquerySettings(Base):
     # The osquery version of the client's installers; None: the newest
     # (app.osquery.packages.DEFAULT_VERSION).
     osquery_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # A device not heard from for this long leaves the inventory (app.inventory.osquery).
+    inventory_silent_days: Mapped[int] = mapped_column(Integer, default=30)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

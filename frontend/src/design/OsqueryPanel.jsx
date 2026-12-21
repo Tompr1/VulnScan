@@ -152,6 +152,7 @@ export function OsqueryPanel() {
                   </div>
                 </span>
               </label>
+              <SilentDays value={settings.silent_days} disabled={!admin || busy} save={days => save({ silent_days: days })}/>
             </section>
 
             {admin && <InstallersSection settings={settings} busy={busy} save={save} setError={setError}/>}
@@ -242,6 +243,25 @@ const codeStyle = {
   flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12.5,
   padding: "6px 10px", borderRadius: 6, background: "var(--surface-1)", color: "var(--text-1)",
 };
+
+// How long a switched-off device stays in the inventory (1 to 365 days).
+function SilentDays({ value, disabled, save }) {
+  const [days, setDays] = useState(value);
+  useEffect(() => { setDays(value); }, [value]);
+  const commit = (typed) => {
+    const wanted = Number(typed);
+    if (Number.isInteger(wanted) && wanted >= 1 && wanted <= 365) { if (wanted !== value) save(wanted); }
+    else setDays(value);
+  };
+  return (
+    <label style={{display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--text-1)"}}>
+      Remove a device from the inventory after
+      <input className="form-input" type="number" min={1} max={365} style={{width: 76}} value={days} disabled={disabled} aria-label="Days of silence"
+             onChange={e => setDays(e.target.value)} onBlur={e => commit(e.target.value)} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}/>
+      days without news. Until then it stays listed in its last known state.
+    </label>
+  );
+}
 
 // Installers: the client's version of osquery, one archive per platform, and
 // temporary links for whoever deploys them without an account.

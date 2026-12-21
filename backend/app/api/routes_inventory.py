@@ -1,7 +1,10 @@
 """
-/inventory — fleet manager connections (Intune) and the device inventory.
+/inventory — where devices come from (Intune connections, the client's
+osquery agents) and the device inventory.
 
-Secrets are write-only: stored encrypted, never returned.
+Secrets are write-only: stored encrypted, never returned. The osquery
+connection comes with the osquery settings (/osquery): only its sync
+frequency is changed here.
 """
 from __future__ import annotations
 
@@ -26,13 +29,14 @@ from app.inventory.collector import SourceFactory, credentials_of, intune_source
 from app.inventory.domain import Platform
 from app.inventory.intune.graph_client import GraphError
 from app.inventory.repository import SqlInventoryReadModel
+from app.inventory.source import INTUNE, OSQUERY
 from app.scan_jobs.submission import ScanJobSubmission
 
 logger = logging.getLogger("v0cday.inventory")
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 
-INTUNE = "intune"
+OSQUERY_MANAGED = "The osquery agents are managed in Settings > osquery agents"
 
 
 def get_inventory_source_factory() -> SourceFactory:
@@ -97,6 +101,8 @@ def update_connection(
     row = _connection_or_404(db, user["ws"], connection_id)
     before = _said(row)
     describe(request, resource=row.name)
+    if row.provider == OSQUERY and body.model_fields_set - {"sync_frequency"}:
+        raise HTTPException(409, OSQUERY_MANAGED)
     changes = body.model_dump(exclude_unset=True, exclude={"client_secret"})
     for field_name, value in changes.items():
         setattr(row, field_name, str(value) if field_name in ("tenant_id", "client_id") else value)
@@ -111,6 +117,8 @@ def update_connection(
 @router.delete("/connections/{connection_id}")
 def delete_connection(request: Request, connection_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
     row = _connection_or_404(db, user["ws"], connection_id)
+    if row.provider == OSQUERY:
+        raise HTTPException(409, OSQUERY_MANAGED)
     devices = db.query(models.InventoryDevice.id).filter(models.InventoryDevice.connection_id == row.id)
     # Findings stay (job history) but lose their device link.
     db.query(models.Finding).filter(models.Finding.device_id.in_(devices)).update(
@@ -119,6 +127,10 @@ def delete_connection(request: Request, connection_id: int, user=Depends(require
     db.query(models.InventoryAuditRun).filter(models.InventoryAuditRun.connection_id == row.id).delete(synchronize_session=False)
     db.query(models.InventoryDeviceChange).filter(models.InventoryDeviceChange.device_id.in_(devices)).delete(synchronize_session=False)
     db.query(models.InventoryDeviceApp).filter(models.InventoryDeviceApp.device_id.in_(devices)).delete(synchronize_session=False)
+    # (SQLite does not apply ON DELETE SET NULL.)
+    db.query(models.InventoryDevice).filter(models.InventoryDevice.merged_into_id.in_(devices)).update(
+        {models.InventoryDevice.merged_into_id: None}, synchronize_session=False
+    )
     removed = db.query(models.InventoryDevice).filter(models.InventoryDevice.connection_id == row.id).delete(synchronize_session=False)
     accounts = db.query(models.DirectoryAccount.id).filter(models.DirectoryAccount.connection_id == row.id)
     db.query(models.Finding).filter(models.Finding.directory_account_id.in_(accounts)).update(
@@ -154,6 +166,8 @@ def test_connection(
     the application can read (each optional one names what to grant)."""
     row = _connection_or_404(db, user["ws"], connection_id)
     describe(request, resource=row.name)
+    if row.provider == OSQUERY:
+        raise HTTPException(409, OSQUERY_MANAGED)
     credentials = credentials_of(row)
     try:
         source_factory(credentials).check_access()

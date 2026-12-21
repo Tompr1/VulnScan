@@ -65,10 +65,19 @@ OFFICE = [
     {"cycle": "2021", "eol": "2026-10-13"},
     {"cycle": "2019", "eol": "2025-10-14"},
 ]
+WINDOWS_SERVER = [
+    {"cycle": "2025", "eol": "2034-11-14", "latest": "10.0.26100"},
+    {"cycle": "23h2-ac", "releaseLabel": "Windows Server 23H2 AC", "eol": "2026-05-12", "latest": "10.0.25398"},
+    {"cycle": "1809-sac", "releaseLabel": "Windows Server 1809 SAC", "eol": "2020-11-10", "latest": "10.0.17763"},
+    {"cycle": "2019", "eol": "2029-01-09", "latest": "10.0.17763"},
+]
+DEBIAN = [{"cycle": "12", "eol": "2028-06-30", "latest": "12.15"}, {"cycle": "11", "eol": "2026-08-31", "latest": "11.11"}]
+ROCKY = [{"cycle": "9", "eol": "2032-05-31", "latest": "9.9"}]
 
 ALL = {
     "windows": WINDOWS, "macos": MACOS, "ios": IOS, "ipados": IOS, "android": ANDROID, "ubuntu": UBUNTU,
     "chrome": CHROME, "firefox": FIREFOX, "notepad-plus-plus": NOTEPAD_PLUS_PLUS, "office": OFFICE,
+    "windows-server": WINDOWS_SERVER, "debian": DEBIAN, "rocky-linux": ROCKY,
 }
 
 
