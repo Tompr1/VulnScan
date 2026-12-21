@@ -6,6 +6,7 @@ A client's installer for one platform: one archive holding
     enroll_secret      the client's enrollment secret
     v0cday-ca.pem      the platform's CA, when it uses its own (Caddy internal)
     install.sh | install.ps1   silent installation, checking the package first
+    osquery-update.sh | .ps1   the program that updates osquery (app.osquery.updater)
     README.txt
     SHA256SUMS
 
@@ -47,16 +48,23 @@ class Layout:
     ca: str
     script: str
     template: str
+    updater: str
+    updater_template: str
 
 
 LAYOUTS = {
     "linux": Layout("/etc/osquery/osquery.flags", "/etc/osquery/enroll_secret", "/etc/osquery/v0cday-ca.pem",
-                    "install.sh", "install-linux.sh"),
+                    "install.sh", "install-linux.sh", "osquery-update.sh", "update-unix.sh"),
     "macos": Layout("/private/var/osquery/osquery.flags", "/private/var/osquery/enroll_secret",
-                    "/private/var/osquery/v0cday-ca.pem", "install.sh", "install-macos.sh"),
+                    "/private/var/osquery/v0cday-ca.pem", "install.sh", "install-macos.sh",
+                    "osquery-update.sh", "update-unix.sh"),
     "windows": Layout(r"C:\Program Files\osquery\osquery.flags", r"C:\Program Files\osquery\enroll_secret",
-                      r"C:\Program Files\osquery\certs\v0cday-ca.pem", "install.ps1", "install-windows.ps1"),
+                      r"C:\Program Files\osquery\certs\v0cday-ca.pem", "install.ps1", "install-windows.ps1",
+                      "osquery-update.ps1", "update-windows.ps1"),
 }
+
+
+_URL = re.compile(r"https://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9_-]+)+")
 
 
 @dataclass(frozen=True)
@@ -116,6 +124,17 @@ def install_script(platform: Platform, asset: Asset, version: str, client: str) 
     return template.replace("\n", "\r\n") if platform.system == "windows" else template
 
 
+def update_program(platform: Platform, address: AgentAddress, client: str) -> str:
+    """The program that keeps this client's osquery up to date."""
+    template = resources.files("app.osquery").joinpath("installers", LAYOUTS[platform.system].updater_template).read_text()
+    url = f"https://{address.tls_hostname}{address.path_prefix}/update"
+    if not _URL.fullmatch(url):
+        raise ValueError("the platform's address cannot be written in a script")
+    for placeholder, value in (("@@UPDATE_URL@@", url), ("@@PLATFORM@@", platform.id), ("@@CLIENT@@", safe_label(client))):
+        template = template.replace(placeholder, value)
+    return template.replace("\n", "\r\n") if platform.system == "windows" else template
+
+
 def readme(platform: Platform, asset: Asset, version: str, client: str, with_ca: bool) -> str:
     layout = LAYOUTS[platform.system]
     run = {
@@ -139,6 +158,15 @@ def readme(platform: Platform, asset: Asset, version: str, client: str, with_ca:
         f"Settings: {layout.flags}",
         f"Enrollment secret: {layout.secret} (readable by administrators only)",
     ]
+    lines += [
+        "",
+        f"{layout.updater} is installed too and run every hour with administrator",
+        "rights. It updates osquery, and nothing else, when the client's",
+        "administrators choose automatic updates on the platform: it installs only",
+        "official packages, checked first, and never an older version.",
+        "How to turn it off is written at the top of the install script.",
+        "",
+    ]
     if with_ca:
         lines.append(f"Platform certificate authority: {layout.ca}")
     if platform.system == "macos":
@@ -159,6 +187,7 @@ def write_bundle(out: BinaryIO, *, platform_id: str, version: str, asset: Asset,
         ("osquery.flags", agent_flags(platform, address, ca_pem is not None), 0o644),
         ("enroll_secret", secret, 0o600),
         (layout.script, install_script(platform, asset, version, client), 0o755),
+        (layout.updater, update_program(platform, address, client), 0o755),
         ("README.txt", readme(platform, asset, version, client, ca_pem is not None), 0o644),
     ]
     if ca_pem is not None:

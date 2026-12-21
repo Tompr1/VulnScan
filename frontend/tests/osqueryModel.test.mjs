@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   GRACE_OPTIONS, agentLabel, agentsSummary, newerOffered, outdatedNodes, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel,
-  sortedNodes, sortedUnlisted, unlistedNeedsAction, unlistedNote, unlistedTitle,
+  sortedNodes, sortedUnlisted, updaterLabel, updaterNotes, unlistedNeedsAction, unlistedNote, unlistedTitle,
 } from "../src/design/osqueryModel.js";
 
 test("chaque statut d'appareil a son libellé et sa couleur", () => {
@@ -201,4 +201,29 @@ test("un client resté sur une version plus ancienne est prévenu", () => {
 test("seuls les appareils actifs en retard sont à mettre à jour", () => {
   const nodes = [{ id: 1, status: "active", agent_state: "outdated" }, { id: 2, status: "blocked", agent_state: "outdated" }, { id: 3, status: "active", agent_state: "up_to_date" }];
   assert.deepEqual(outdatedNodes(nodes).map(n => n.id), [1]);
+});
+
+test("la fiche dit où en est le programme de mise à jour", () => {
+  const dire = updater => updaterLabel({ updater });
+  assert.match(dire(null).text, /not installed/);
+  assert.deepEqual(dire({ check: "ok", checked_at: "2026-12-21T10:00:00Z", result: null }), { text: "ready", tone: "ok", at: "2026-12-21T10:00:00Z" });
+  assert.match(dire({ check: null, checked_at: null, result: null }).text, /first check/);
+  assert.equal(dire({ check: "ok", result: "updated", version: "5.24.1", at: "x" }).text, "updated to 5.24.1");
+  assert.match(dire({ check: "ok", result: "signature", version: "5.24.1", at: "x" }).text, /failed: the package was not signed by osquery/);
+  assert.equal(dire({ check: "no-contact", result: "updated", version: "5.24.1" }).tone, "bad");
+  assert.equal(dire({ check: "bad-answer", result: null }).tone, "bad");
+});
+
+test("le client est prévenu des échecs et des appareils sans programme", () => {
+  assert.deepEqual(updaterNotes({ auto_update: false, updaters: { missing: 3, failed: 0 } }), []);
+  assert.match(updaterNotes({ auto_update: true, updaters: { missing: 1, failed: 0 } })[0], /1 device does not have/);
+  assert.match(updaterNotes({ auto_update: false, updaters: { missing: 0, failed: 2 } })[0], /failed on 2 devices/);
+  assert.deepEqual(updaterNotes(null), []);
+});
+
+test("l'historique raconte les mises à jour de l'agent", () => {
+  assert.equal(eventLabel({ kind: "agent_updated", detail: "5.24.1" }), "osquery updated to 5.24.1");
+  const echec = { kind: "agent_update_failed", detail: "5.24.1 digest" };
+  assert.match(eventLabel(echec), /5\.24\.1 failed: .*SHA-256/);
+  assert.ok(isAlarmEvent(echec));
 });

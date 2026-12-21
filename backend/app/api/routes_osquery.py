@@ -53,6 +53,8 @@ class SettingsBody(BaseModel):
     osquery_version: str | None = Field(default=None, max_length=16)
     # Days without news after which a device leaves the inventory.
     silent_days: int | None = Field(default=None, ge=1, le=365)
+    # Devices behind osquery_version update themselves.
+    auto_update: bool | None = None
 
 
 class LinkBody(BaseModel):
@@ -102,7 +104,8 @@ def put_settings(request: Request, body: SettingsBody, user=Depends(require_role
     before = _said(current)
     try:
         row = administration.configure(user["ws"], enabled=body.enabled, require_approval=body.require_approval,
-                                       osquery_version=body.osquery_version, silent_days=body.silent_days)
+                                       osquery_version=body.osquery_version, silent_days=body.silent_days,
+                                       auto_update=body.auto_update)
     except OsqueryNotEnabled as exc:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
@@ -384,6 +387,8 @@ def _settings(administration: OsqueryAdministration, workspace_id: int, row: mod
         # Active devices by the state of their osquery, and a release the platform does not offer yet.
         "agents": administration.agent_counts(workspace_id, OsqueryAdministration.version_of(row)),
         "new_release": new_release(administration._db),
+        "auto_update": bool(row.auto_update),
+        "updaters": administration.updater_counts(workspace_id),
         "platforms": _platforms(OsqueryAdministration.version_of(row)),
         "server_ca": server_ca(settings.OSQUERY_SERVER_CA_FILE) is not None,
     }
@@ -394,7 +399,8 @@ def _said(row: models.OsquerySettings | None) -> dict[str, Any]:
     if row is None:
         return {"enabled": False}
     return {"enabled": row.enabled, "require_approval": row.require_approval,
-            "osquery_version": OsqueryAdministration.version_of(row), "silent_days": row.inventory_silent_days}
+            "osquery_version": OsqueryAdministration.version_of(row), "silent_days": row.inventory_silent_days,
+            "auto_update": bool(row.auto_update)}
 
 
 def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
@@ -410,6 +416,9 @@ def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
         "osquery_version": row.osquery_version,
         "osquery_target": target,  # the version the client chose
         "agent_state": agent_state(row.osquery_version, target).value,
+        # Its update program; None: not installed, the installer must be run again.
+        "updater": {"check": row.updater_check, "checked_at": _iso(row.updater_checked_at), "result": row.update_result,
+                    "version": row.update_version, "at": _iso(row.update_at)} if row.updater_key_hash else None,
         "first_enrolled_at": _iso(row.first_enrolled_at),
         "last_enrolled_at": _iso(row.last_enrolled_at),
         "enroll_count": row.enroll_count,

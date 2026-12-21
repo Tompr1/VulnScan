@@ -21,7 +21,7 @@ from typing import Any
 # osquery's platform filter: windows, darwin, linux, posix (darwin + linux).
 WINDOWS, DARWIN, LINUX = "windows", "darwin", "linux"
 
-SYSTEM, ENCRYPTION, SOFTWARE, EXTENSIONS = "system", "encryption", "software", "extensions"
+SYSTEM, ENCRYPTION, SOFTWARE, EXTENSIONS, UPDATER = "system", "encryption", "software", "extensions", "updater"
 
 # Snapshot rows kept per query, and characters kept per value.
 MAX_ROWS = 20_000
@@ -46,6 +46,13 @@ class Query:
     kind: str
     platform: str | None = None
 
+
+# Where the update program keeps its state, per system.
+UPDATER_STATUS = {
+    WINDOWS: r"C:\Program Files\v0cday\osquery-updater\status",
+    DARWIN: "/Library/Application Support/v0cday/osquery-updater/status",
+    LINUX: "/var/lib/v0cday/osquery-updater/status",
+}
 
 _USER_EXTENSIONS = "FROM users CROSS JOIN {table} USING (uid)"
 
@@ -100,9 +107,13 @@ QUERIES: tuple[Query, ...] = (
           "SELECT users.username, safari_extensions.name, safari_extensions.identifier, safari_extensions.version "
           + _USER_EXTENSIONS.format(table="safari_extensions") + ";",
           EXTENSIONS, DARWIN),
+    # What the update program left in its folder (app.osquery.updater).
+    *(Query(f"v0_updater_{system}", f"SELECT filename, mtime FROM file WHERE directory = '{folder}';", UPDATER, system)
+      for system, folder in UPDATER_STATUS.items()),
 )
 QUERY_NAMES = frozenset(q.name for q in QUERIES)
 _BY_NAME = {q.name: q for q in QUERIES}
+UPDATER_QUERIES = tuple(q.name for q in QUERIES if q.kind == UPDATER)
 SUMMARY_QUERIES = tuple(q.name for q in QUERIES if q.kind in (SYSTEM, ENCRYPTION))
 
 

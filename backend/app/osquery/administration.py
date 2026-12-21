@@ -20,8 +20,9 @@ from app.db import models
 from app.inventory.source import OSQUERY
 from app.osquery import keys
 from app.osquery.collection import ONLINE_WINDOW
-from app.osquery.packages import DEFAULT_VERSION, VERSIONS
+from app.osquery.packages import VERSIONS, chosen_version
 from app.osquery.enrollment import NodeStatus
+from app.osquery.updater import UPDATED
 from app.osquery.updates import count_states
 
 APPROVED, BLOCKED, FORGOTTEN = "approved", "blocked", "forgotten"
@@ -60,7 +61,8 @@ class OsqueryAdministration:
         return self._db.query(models.OsquerySettings).filter(models.OsquerySettings.workspace_id == workspace_id).first()
 
     def configure(self, workspace_id: int, *, enabled: bool | None = None, require_approval: bool | None = None,
-                  osquery_version: str | None = None, silent_days: int | None = None) -> models.OsquerySettings:
+                  osquery_version: str | None = None, silent_days: int | None = None,
+                  auto_update: bool | None = None) -> models.OsquerySettings:
         """Change the settings; turning osquery on the first time gives the
         client its address and secret, and its inventory a source."""
         if osquery_version is not None and osquery_version not in VERSIONS:
@@ -83,6 +85,8 @@ class OsqueryAdministration:
                 row.require_approval = require_approval
         if osquery_version is not None:
             row.osquery_version = osquery_version
+        if auto_update is not None:
+            row.auto_update = auto_update
         if silent_days is not None:
             row.inventory_silent_days = silent_days
         self._add_inventory_source(workspace_id)
@@ -137,11 +141,20 @@ class OsqueryAdministration:
         )
         return count_states(versions.all(), target)
 
+    def updater_counts(self, workspace_id: int) -> dict[str, int]:
+        """The client's active devices: those with the update program, those
+        without it, and those whose last update failed."""
+        N = models.OsqueryNode
+        active = self._db.query(func.count(N.id)).filter(N.workspace_id == workspace_id, N.status == NodeStatus.ACTIVE.value)
+        installed = active.filter(N.updater_key_hash.isnot(None)).scalar()
+        return {"installed": installed, "missing": active.scalar() - installed,
+                "failed": active.filter(N.update_result.isnot(None), N.update_result != UPDATED).scalar()}
+
     @staticmethod
     def version_of(row: models.OsquerySettings) -> str:
         """The client's version, or the newest when it chose none or one no
         longer offered."""
-        return row.osquery_version if row.osquery_version in VERSIONS else DEFAULT_VERSION
+        return chosen_version(row.osquery_version)
 
     # ── Download links ───────────────────────────────────────────────────────
 

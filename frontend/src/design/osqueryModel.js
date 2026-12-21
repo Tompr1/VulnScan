@@ -46,6 +46,15 @@ const REFUSALS = {
   retry: "busy, retried",
 };
 
+// Where an automatic update stopped (app.osquery.updater).
+const UPDATE_FAILURES = {
+  download:  "the package could not be downloaded",
+  digest:    "the package did not match its SHA-256, nothing was installed",
+  signature: "the package was not signed by osquery, nothing was installed",
+  install:   "the package could not be installed",
+  start:     "osquery was installed but did not start",
+};
+
 /** One line of the devices' history. */
 export function eventLabel(event) {
   const status = (event?.detail || "").match(/^status=(\w+)/)?.[1];
@@ -56,12 +65,17 @@ export function eventLabel(event) {
     case "approved":    return "Approved";
     case "blocked":     return "Blocked";
     case "forgotten":   return "Forgotten (may enroll again)";
+    case "agent_updated": return `osquery updated to ${event.detail}`;
+    case "agent_update_failed": {
+      const [version, reason] = (event.detail || "").split(" ");
+      return `Update to osquery ${version} failed: ${UPDATE_FAILURES[reason] || reason || "unknown reason"}`;
+    }
     default:            return event?.kind || "—";
   }
 }
 
 export function isAlarmEvent(event) {
-  return event?.kind === "refused" || event?.kind === "blocked";
+  return ["refused", "blocked", "agent_update_failed"].includes(event?.kind);
 }
 
 // How long the replaced secret is still accepted, for installers not yet redeployed.
@@ -254,4 +268,25 @@ export function newerOffered(settings) {
 
 export function outdatedNodes(nodes) {
   return (nodes || []).filter(n => n.status === "active" && n.agent_state === "outdated");
+}
+
+/** What a device's update program last did, in plain words. */
+export function updaterLabel(node) {
+  const updater = node?.updater;
+  if (!updater) return { text: "not installed: run the current installer once", tone: "muted" };
+  if (updater.result && updater.result !== "updated")
+    return { text: `update to ${updater.version} failed: ${UPDATE_FAILURES[updater.result] || updater.result}. Tried again once a day`, tone: "bad", at: updater.at };
+  if (updater.check === "no-contact") return { text: "could not reach the platform", tone: "bad", at: updater.checked_at };
+  if (updater.check === "bad-answer") return { text: "did not understand the platform's answer", tone: "bad", at: updater.checked_at };
+  if (updater.result === "updated") return { text: `updated to ${updater.version}`, tone: "ok", at: updater.at };
+  return { text: updater.checked_at ? "ready" : "installed, first check within half an hour", tone: "ok", at: updater.checked_at };
+}
+
+/** What stands in the way of automatic updates for this client, one line each. */
+export function updaterNotes(settings) {
+  const { missing = 0, failed = 0 } = settings?.updaters || {};
+  const notes = [];
+  if (failed) notes.push(`The last update failed on ${failed} device${failed === 1 ? "" : "s"}: open ${failed === 1 ? "its card" : "their cards"} to see why.`);
+  if (settings?.auto_update && missing) notes.push(`${missing} device${missing === 1 ? " does" : "s do"} not have the update program: run the current installer on ${missing === 1 ? "it" : "them"} once.`);
+  return notes;
 }

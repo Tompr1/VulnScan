@@ -470,6 +470,21 @@ def _run_migrations(db: Session) -> None:
         WHERE EXISTS (SELECT 1 FROM marker) AND length(m[1]) <= 32
         ON CONFLICT (finding_id, cve) DO NOTHING;
         """,
+        # Automatic updates of the osquery agents (app.osquery.updater).
+        """
+        ALTER TABLE osquery_settings
+            ADD COLUMN IF NOT EXISTS auto_update BOOLEAN NOT NULL DEFAULT FALSE;
+        """,
+        """
+        ALTER TABLE osquery_nodes
+            ADD COLUMN IF NOT EXISTS updater_key_hash VARCHAR(64),
+            ADD COLUMN IF NOT EXISTS updater_platform VARCHAR(32),
+            ADD COLUMN IF NOT EXISTS updater_check VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS updater_checked_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS update_result VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS update_version VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS update_at TIMESTAMPTZ;
+        """,
     ]
     for sql in migrations:
         try:
@@ -671,6 +686,8 @@ def _schedule_loop():
     logger.info("Scheduler started")
     from app.activity.retention import ActivityRetention
     from app.osquery.live.service import LiveQueryRetention
+    from app.osquery.packages import PackageStore
+    from app.osquery.updater import PackageShare
     from app.osquery.updates import ReleaseWatch
 
     probe_watch = _build_probe_watch()
@@ -678,6 +695,8 @@ def _schedule_loop():
     activity_retention = ActivityRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.ACTIVITY_RETENTION_DAYS)
     live_query_retention = LiveQueryRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.OSQUERY_LIVE_RETENTION_DAYS)
     osquery_releases = ReleaseWatch(SessionLocal, lambda: datetime.now(timezone.utc), package_base_url=settings.OSQUERY_PACKAGE_BASE_URL)
+    osquery_packages = PackageShare(SessionLocal, PackageStore(settings.OSQUERY_PACKAGE_DIR, settings.OSQUERY_PACKAGE_BASE_URL),
+                                    settings.OSQUERY_UPDATE_DIR, lambda: datetime.now(timezone.utc))
 
     # Counters for time-gated features
     _sla_check_counter = 0       # run every 60 ticks  (60 min)
@@ -716,6 +735,11 @@ def _schedule_loop():
                 osquery_releases.run_if_due()
             except Exception as e_release:
                 logger.warning("osquery release check failed: %s", e_release)
+            # ── Packages the clients' agents will update themselves with ─
+            try:
+                osquery_packages.run()
+            except Exception as e_packages:
+                logger.warning("osquery update packages not prepared: %s", e_packages)
             # ── Probe updates asked in Root that nobody finished ────────
             try:
                 from app.probes.updates import close_stale_updates

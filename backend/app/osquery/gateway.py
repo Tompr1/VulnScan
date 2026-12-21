@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import models
-from app.osquery import collection, keys
+from app.osquery import collection, keys, updater
 from app.osquery.database import lock_client, scope_to_client
 from app.osquery.enrollment import EnrollmentPolicy, NodeStatus, Refusal, SecretState, admit, host_identifier
 from app.osquery.collection import Snapshot
@@ -32,6 +32,7 @@ logger = logging.getLogger("v0cday.osquery.gateway")
 SessionFactory = Callable[[], Session]
 
 ENROLLED, RE_ENROLLED, REFUSED = "enrolled", "re_enrolled", "refused"
+AGENT_UPDATED, UPDATE_FAILED = "agent_updated", "agent_update_failed"
 # A device seen again within this delay is not written again.
 _SEEN_WRITE_INTERVAL = timedelta(seconds=60)
 # osquery retries a refused enrollment forever (a blocked device, a wrong
@@ -153,6 +154,7 @@ class OsqueryGateway:
             if self._status(db, identity) != NodeStatus.ACTIVE.value:
                 return 0
             now = self._clock()
+            columns = {"last_result_at": now}
             known = {
                 row.query_name: row for row in db.execute(
                     select(_results.c.id, _results.c.query_name, _results.c.collected_at)
@@ -161,9 +163,11 @@ class OsqueryGateway:
             }
             kept = 0
             for snapshot in snapshots.values():
+                of_updater = snapshot.name in collection.UPDATER_QUERIES
+                rows = updater.without_key(snapshot.rows) if of_updater else snapshot.rows
                 values = {
-                    "rows_json": json.dumps(snapshot.rows, separators=(",", ":"), ensure_ascii=False),
-                    "row_count": len(snapshot.rows), "truncated": snapshot.truncated,
+                    "rows_json": json.dumps(rows, separators=(",", ":"), ensure_ascii=False),
+                    "row_count": len(rows), "truncated": snapshot.truncated,
                     "collected_at": snapshot.collected_at, "received_at": now,
                 }
                 row = known.get(snapshot.name)
@@ -175,7 +179,8 @@ class OsqueryGateway:
                 else:
                     continue
                 kept += 1
-            columns = {"last_result_at": now}
+                if of_updater:
+                    columns.update(self._updater_columns(db, identity, updater.read_state(snapshot.rows, now), now))
             if any(name in collection.SUMMARY_QUERIES for name in snapshots):
                 columns.update(collection.summarize(self._summary_snapshots(db, identity)).columns())
             db.execute(update(_nodes).where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
@@ -204,6 +209,20 @@ class OsqueryGateway:
             select(_nodes.c.status).where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id,
                                           _nodes.c.settings_id == identity.settings_id)
         ).scalar()
+
+    @staticmethod
+    def _updater_columns(db: Session, identity: NodeIdentity, state: updater.UpdaterState, now: datetime) -> dict:
+        """The state of the device's update program; an attempt not seen yet
+        joins the device's history."""
+        known = db.execute(
+            select(_nodes.c.update_result, _nodes.c.update_version, _nodes.c.update_at)
+            .where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
+        ).one()
+        if state.update and (state.update, state.version, state.updated_at) != (known.update_result, known.update_version, _utc(known.update_at)):
+            done = state.update == updater.UPDATED
+            _record(db, identity.workspace_id, identity.id, AGENT_UPDATED if done else UPDATE_FAILED, identity.host_identifier,
+                    state.version if done else f"{state.version} {state.update}", "", now)
+        return state.columns()
 
     @staticmethod
     def _summary_snapshots(db: Session, identity: NodeIdentity) -> dict[str, list[dict[str, str]]]:

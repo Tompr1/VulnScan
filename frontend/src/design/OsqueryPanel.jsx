@@ -7,7 +7,7 @@ import { seenText } from "./probesModel.js";
 import {
   GRACE_OPTIONS, LINK_DURATIONS, agentLabel, agentsSummary, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel,
   filterItems, formatSize, installCommand, isAlarmEvent, linkState, maskedSecret, newerOffered, nodeActions, nodeStatus, osLabel,
-  outdatedNodes, platformGroups, shortPlatformLabel, softwareSummary, sortedNodes,
+  outdatedNodes, platformGroups, shortPlatformLabel, softwareSummary, sortedNodes, updaterLabel, updaterNotes,
 } from "./osqueryModel.js";
 
 // Settings > osquery: the client's PCs, Macs and Linux machines report to the
@@ -162,7 +162,7 @@ export function OsqueryPanel() {
 
             {admin && <InstallersSection settings={settings} busy={busy} save={save} setError={setError}/>}
 
-            <AgentVersions settings={settings} admin={admin}/>
+            <AgentVersions settings={settings} admin={admin} busy={busy} save={save}/>
 
             <section style={{display: "flex", flexDirection: "column", gap: 8}}>
               <div style={{display: "flex", alignItems: "center", gap: 12}}>
@@ -256,9 +256,9 @@ export function OsqueryPanel() {
   );
 }
 
-// Which agents run the version chosen for the client. osquery does not update
-// itself: the installer is run again on the machine.
-function AgentVersions({ settings, admin }) {
+// Which agents run the version chosen for the client. Those behind update
+// themselves when the client chose so, else the installer is run again on them.
+function AgentVersions({ settings, admin, busy, save }) {
   const { behind, text } = agentsSummary(settings);
   const offered = newerOffered(settings);
   const release = settings.new_release;
@@ -268,7 +268,13 @@ function AgentVersions({ settings, admin }) {
       <div style={{color: behind ? "var(--sev-high)" : "var(--text-2)"}}>
         {behind > 0 && <Icons.AlertTriangle size={12}/>} {text}
       </div>
-      {behind > 0 && (
+      {updaterNotes(settings).map(note => (
+        <div key={note} style={{fontSize: 12.5, color: "var(--sev-high)"}}><Icons.AlertTriangle size={12}/> {note}</div>
+      ))}
+      {behind > 0 && settings.auto_update && (
+        <div style={{fontSize: 12, color: "var(--text-3)"}}>They update themselves, usually within two hours while they are on.</div>
+      )}
+      {behind > 0 && !settings.auto_update && (
         <div style={{fontSize: 12, color: "var(--text-3)"}}>
           {admin ? "Download the installer above and run it on them" : "An administrator can download the installer to run on them"}: they
           keep their identity and history, and show their new version within about an hour.
@@ -285,6 +291,17 @@ function AgentVersions({ settings, admin }) {
           {" "}It will be offered here after a platform update that includes it.
         </div>
       )}
+      <label style={{display: "flex", alignItems: "flex-start", gap: 8, color: "var(--text-1)", marginTop: 4}}>
+        <input type="checkbox" checked={settings.auto_update} disabled={!admin || busy} style={{accentColor: "var(--brand)", marginTop: 2}}
+               onChange={e => save({ auto_update: e.target.checked })}/>
+        <span>
+          Update agents automatically
+          <div style={{fontSize: 12, color: "var(--text-3)"}}>
+            Every device behind osquery {settings.osquery_version} installs it on its own. Only official packages are installed, checked first, and
+            never an older version than the one a device has.
+          </div>
+        </span>
+      </label>
     </section>
   );
 }
@@ -347,7 +364,7 @@ function InstallersSection({ settings, busy, save, setError }) {
                 onChange={e => save({ osquery_version: e.target.value })} aria-label="osquery version">
           {settings.versions.map((v, i) => <option key={v} value={v}>osquery {v}{i === 0 ? " (newest)" : ""}</option>)}
         </select>
-        <span style={{fontSize: 12, color: "var(--text-3)"}}>Devices keep their version until the new installer is run on them.</span>
+        <span style={{fontSize: 12, color: "var(--text-3)"}}>{settings.auto_update ? "Devices behind this version update themselves." : "Devices keep their version until the new installer is run on them."}</span>
       </div>
       {!settings.server_ca && (
         <div style={{fontSize: 12.5, color: "var(--sev-high)"}}>
@@ -476,6 +493,7 @@ export function NodeDrawer({ id, close }) {
 
   const disk = encryptionLabel(node?.disk_encryption);
   const agent = agentLabel(node);
+  const updater = updaterLabel(node);
   const software = filterItems(node?.software, query);
   const extensions = filterItems(node?.extensions, query);
   const tabs = [
@@ -521,6 +539,7 @@ export function NodeDrawer({ id, close }) {
                     <dt>Serial number</dt><dd className="mono">{node.hardware_serial || "—"}</dd>
                     <dt>Disk encryption</dt><dd><Tone tone={disk.tone}>{disk.label}</Tone></dd>
                     <dt>osquery</dt><dd><Tone tone={agent.tone}>{agent.label}</Tone> <span style={{color: "var(--text-3)", fontSize: 12}}>{agent.hint}</span></dd>
+                    <dt>Agent updates</dt><dd><Tone tone={updater.tone}>{updater.text}</Tone>{updater.at && <span style={{color: "var(--text-3)", fontSize: 12}}> {seenText(updater.at)}</span>}</dd>
                     <dt>Last seen</dt><dd>{seenText(node.last_seen_at)}{node.last_seen_ip ? ` from ${node.last_seen_ip}` : ""}</dd>
                     <dt>Last inventory</dt><dd>{node.last_result_at ? seenText(node.last_result_at) : "not received yet"}</dd>
                     <dt>Host identifier</dt><dd className="mono" style={{fontSize: 11.5}}>{node.host_identifier}</dd>
