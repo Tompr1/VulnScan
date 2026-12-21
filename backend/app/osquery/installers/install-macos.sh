@@ -7,7 +7,7 @@
 # /private/var/osquery and osqueryd runs as the LaunchDaemon io.osquery.agent.
 # Running it again upgrades or repairs the installation.
 #
-# osquery-update.sh is installed next to it and run every hour: it only updates
+# osquery-update.sh is installed next to it and run every 5 minutes: it only updates
 # osquery, and only if the client's administrators choose automatic updates.
 # To do without it: launchctl disable system/io.v0cday.osquery-update
 #
@@ -68,7 +68,7 @@ cat > "$UPDATER_DAEMON" <<PLIST
   <key>Label</key><string>io.v0cday.osquery-update</string>
   <key>ProgramArguments</key>
   <array><string>/bin/sh</string><string>$UPDATER_DIR/osquery-update.sh</string></array>
-  <key>StartInterval</key><integer>3600</integer>
+  <key>StartInterval</key><integer>300</integer>
 </dict>
 </plist>
 PLIST

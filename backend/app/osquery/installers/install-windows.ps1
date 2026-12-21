@@ -8,7 +8,7 @@
 # does). The client's settings go next to osqueryd and the service is
 # restarted. Running it again upgrades or repairs the installation.
 #
-# osquery-update.ps1 is installed next to it and run every hour: it only updates
+# osquery-update.ps1 is installed next to it and run every 5 minutes: it only updates
 # osquery, and only if the client's administrators choose automatic updates.
 # To do without it: Disable-ScheduledTask -TaskName "v0cday osquery update"
 #
@@ -79,8 +79,8 @@ Restart-Service -Name $Service -Force
 
 $action = New-ScheduledTaskAction -Execute $powershell `
     -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$updater`""
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RandomDelay (New-TimeSpan -Minutes 15) `
-    -RepetitionInterval (New-TimeSpan -Hours 1)
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RandomDelay (New-TimeSpan -Minutes 3) `
+    -RepetitionInterval (New-TimeSpan -Minutes 5)
 $options = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
 $account = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest

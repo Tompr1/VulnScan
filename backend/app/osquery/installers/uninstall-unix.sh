@@ -88,7 +88,7 @@ update_running() {
 
 # No new visit of the update program; one that is installing something ends first.
 stop_updates() {
-  rm -f /etc/cron.hourly/v0cday-osquery-update
+  rm -f /etc/cron.d/v0cday-osquery-update /etc/cron.hourly/v0cday-osquery-update
   if [ "$SYSTEM" != macos ] && with_systemd; then
     systemctl disable --now v0cday-osquery-update.timer >/dev/null 2>&1
   fi

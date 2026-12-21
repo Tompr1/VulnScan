@@ -1040,6 +1040,8 @@ class OsqueryNode(Base):
     # gateway, and the version it was given (until it says how it went).
     update_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updater_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Its visits in a row without osquery calling in between (app.osquery.rollout).
+    updater_visits_alone: Mapped[int | None] = mapped_column(Integer, nullable=True)
     update_sent_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     update_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Updates before the others; asked by an administrator to update now, to this version.
