@@ -50,6 +50,9 @@ fi
 install -d -m 0755 "$UPDATER_DIR"
 install -m 0755 osquery-update.sh "$UPDATER_DIR/osquery-update.sh"
 sh "$UPDATER_DIR/osquery-update.sh" --prepare
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+  echo "Neither curl nor wget is installed: osquery works, but cannot be updated automatically." >&2
+fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   cat > /etc/systemd/system/v0cday-osquery-update.service <<UNIT

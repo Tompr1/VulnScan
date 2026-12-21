@@ -69,21 +69,22 @@ newer() {
 }
 
 # fetch <path> <json body> <output file>
+# The body goes through a file: a command line can be read by every user.
 fetch() {
+  printf '%s' "$2" > "$WORK/request"
   if command -v curl >/dev/null 2>&1; then
     if [ -f "$CA" ]; then set -- "$1" "$2" "$3" --cacert "$CA"; fi
-    path=$1 body=$2 output=$3
+    path=$1 output=$3
     shift 3
     curl --silent --show-error --fail --proto =https --tlsv1.2 --connect-timeout 20 --max-time 1800 "$@" \
-      -H "Content-Type: application/json" --data "$body" --output "$output" "$URL$path"
+      -H "Content-Type: application/json" --data "@$WORK/request" --output "$output" "$URL$path"
   elif command -v wget >/dev/null 2>&1; then
     if [ -f "$CA" ]; then set -- "$1" "$2" "$3" --ca-certificate="$CA"; fi
-    path=$1 body=$2 output=$3
+    path=$1 output=$3
     shift 3
-    wget --quiet --tries=1 --timeout=60 "$@" --header="Content-Type: application/json" --post-data="$body" \
+    wget --quiet --tries=1 --timeout=60 --max-redirect=0 "$@" --header="Content-Type: application/json" --post-file="$WORK/request" \
       --output-document="$output" "$URL$path"
   else
-    log "neither curl nor wget is installed"
     return 1
   fi
 }
@@ -131,7 +132,7 @@ keep_settings() {
 
 restore_settings() {
   for name in osquery.flags enroll_secret v0cday-ca.pem; do
-    if [ -f "$WORK/$name" ] && ! cmp -s "$WORK/$name" "$CONF_DIR/$name"; then cp -p "$WORK/$name" "$CONF_DIR/$name"; fi
+    if [ -f "$WORK/$name" ]; then cp -p "$WORK/$name" "$CONF_DIR/$name"; fi
   done
 }
 
@@ -197,6 +198,11 @@ main() {
   trap 'rm -rf "$WORK"' EXIT
   key=$(find "$STATUS" -name "key_*" | sed -n 's/^.*key_\([0-9a-f]\{64\}\)$/\1/p' | head -n 1)
   installed=$(installed_version)
+  if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    report check no-downloader "$installed"
+    log "neither curl nor wget is installed: osquery cannot be updated"
+    exit 1
+  fi
   if ! fetch "" "{\"key\":\"$key\",\"platform\":\"$PLATFORM\",\"installed\":\"$installed\"}" "$WORK/answer"; then
     report check no-contact "$installed"
     log "the platform did not answer"

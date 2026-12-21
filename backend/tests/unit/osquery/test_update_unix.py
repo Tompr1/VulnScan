@@ -32,6 +32,7 @@ IMITATIONS = {
 for a in "$@"; do last=$a; done
 prev=; for a in "$@"; do case "$prev" in --output) out=$a ;; --data) body=$a ;; esac; prev=$a; done
 echo "curl $*" >> "$R/appels"
+body=$(cat "${body#@}")
 [ -e "$R/hors-ligne" ] && exit 7
 case "$last" in
   */update) echo "$body" > "$R/demande"; cp "$R/reponse" "$out" ;;
@@ -234,6 +235,32 @@ def test_une_plateforme_injoignable_est_signalee(poste):
     pc.lancer()
 
     assert pc.etat == {"check_no-contact_5.23.1_linux-deb-x64"}
+
+
+def test_sans_curl_ni_wget_la_vraie_raison_est_donnee(poste):
+    pc = poste()
+    (pc.racine / "outils/curl").unlink()
+    # Le PATH de l'imitation finit par celui du système, où curl existe.
+    systeme = pc.racine / "systeme"
+    systeme.mkdir()
+    for outil in ("sh", "cat", "rm", "mkdir", "chmod", "find", "sed", "head", "touch", "od", "tr", "dd", "awk", "cut", "grep"):
+        if shutil.which(outil):
+            (systeme / outil).symlink_to(shutil.which(outil))
+    pc.script.write_text(pc.script.read_text().replace(":/usr/bin:/bin", f":{systeme}", 1))
+
+    pc.lancer()
+
+    assert pc.etat == {"check_no-downloader_5.23.1_linux-deb-x64"}
+
+
+def test_la_cle_n_apparait_pas_sur_la_ligne_de_commande(poste):
+    pc = poste()
+    pc.proposer()
+
+    pc.lancer()
+
+    [cle] = [n[4:] for n in os.listdir(pc.racine / "etat/status") if n.startswith("key_")]
+    assert pc.appels.count("curl ") == 2 and cle not in pc.appels
 
 
 def test_un_paquet_non_telecharge_est_signale(poste):

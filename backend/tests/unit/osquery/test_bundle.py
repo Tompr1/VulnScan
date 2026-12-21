@@ -136,7 +136,8 @@ def test_la_plateforme_comprend_tous_les_resultats_que_les_programmes_ecrivent()
     unix = update_program(PLATFORM_BY_ID["linux-deb-x64"], ADRESSE, "Client")
     windows = update_program(PLATFORM_BY_ID["windows-x64"], ADRESSE, "Client")
 
-    assert set(re.findall(r"report check ([a-z-]+)", unix)) == set(re.findall(r'Report "check" "([a-z-]+)"', windows)) == set(CHECK_RESULTS)
+    assert set(re.findall(r"report check ([a-z-]+)", unix)) == set(CHECK_RESULTS)
+    assert set(re.findall(r'Report "check" "([a-z-]+)"', windows)) == set(CHECK_RESULTS) - {"no-downloader"}
     assert set(re.findall(r"fail ([a-z]+) ", unix)) | {"updated"} == set(re.findall(r'\$step = "([a-z]+)"', windows)) | {"updated"} == set(UPDATE_RESULTS)
 
 

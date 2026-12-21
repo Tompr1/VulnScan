@@ -277,6 +277,7 @@ export function updaterLabel(node) {
   if (updater.result && updater.result !== "updated")
     return { text: `update to ${updater.version} failed: ${UPDATE_FAILURES[updater.result] || updater.result}. Tried again once a day`, tone: "bad", at: updater.at };
   if (updater.check === "no-contact") return { text: "could not reach the platform", tone: "bad", at: updater.checked_at };
+  if (updater.check === "no-downloader") return { text: "needs curl or wget on this machine", tone: "bad", at: updater.checked_at };
   if (updater.check === "bad-answer") return { text: "did not understand the platform's answer", tone: "bad", at: updater.checked_at };
   if (updater.result === "updated") return { text: `updated to ${updater.version}`, tone: "ok", at: updater.at };
   return { text: updater.checked_at ? "ready" : "installed, first check within half an hour", tone: "ok", at: updater.checked_at };

@@ -212,6 +212,7 @@ test("la fiche dit où en est le programme de mise à jour", () => {
   assert.match(dire({ check: "ok", result: "signature", version: "5.24.1", at: "x" }).text, /failed: the package was not signed by osquery/);
   assert.equal(dire({ check: "no-contact", result: "updated", version: "5.24.1" }).tone, "bad");
   assert.equal(dire({ check: "bad-answer", result: null }).tone, "bad");
+  assert.match(dire({ check: "no-downloader", result: null }).text, /curl or wget/);
 });
 
 test("le client est prévenu des échecs et des appareils sans programme", () => {

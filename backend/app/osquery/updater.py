@@ -49,7 +49,7 @@ logger = logging.getLogger("v0cday.osquery.updater")
 
 UPDATED = "updated"
 # What an attempt or a visit can end with: anything else is ignored.
-CHECK_RESULTS = ("ok", "no-contact", "bad-answer")
+CHECK_RESULTS = ("ok", "no-contact", "no-downloader", "bad-answer")
 UPDATE_RESULTS = (UPDATED, "download", "digest", "signature", "install", "start")
 
 _KEY = re.compile(r"key_([0-9a-f]{64})")
