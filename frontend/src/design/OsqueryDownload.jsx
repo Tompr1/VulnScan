@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Icons } from "./icons.jsx";
 import { sharedOsqueryApi } from "../api.js";
-import { formatSize, installCommand, platformGroups } from "./osqueryModel.js";
+import { fileKind, formatSize, installCommand, platformGroups } from "./osqueryModel.js";
+import { HowToOpen } from "./OsqueryPanel.jsx";
 
 // The page a download link opens (#/osquery-download/<token>): no account.
 // The token stays in the address's fragment, which the browser never sends;
@@ -16,9 +17,11 @@ export function OsqueryDownloadPage({ token }) {
     sharedOsqueryApi.info(token).then(setInfo).catch(e => setError(e.message));
   }, [token]);
 
-  const download = async (platform) => {
-    setDownloading(platform.id);
-    try { await sharedOsqueryApi.installer(token, platform.id); setError(""); }
+  const [scripts, setScripts] = useState(false);
+
+  const download = async (key, get) => {
+    setDownloading(key);
+    try { await get(); setError(""); }
     catch (e) { setError(e.message); }
     finally { setDownloading(null); }
   };
@@ -47,24 +50,38 @@ export function OsqueryDownloadPage({ token }) {
             </div>
             {platformGroups(info.platforms).map(group => (
               <div key={group.id} style={{display: "flex", flexDirection: "column", gap: 6}}>
-                <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-1)"}}>{group.label}
-                  <span className="mono" style={{fontWeight: 400, fontSize: 11, color: "var(--text-3)", marginLeft: 10}}>{installCommand(group.id)}</span>
-                </div>
+                <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-1)"}}>{group.label}</div>
                 <div style={{display: "flex", flexWrap: "wrap", gap: 8}}>
                   {group.platforms.map(p => (
-                    <button key={p.id} className="btn btn-sm" disabled={downloading !== null} onClick={() => download(p)}
+                    <button key={p.id} className="btn btn-sm" disabled={downloading !== null} 
+                            onClick={() => download(p.id, () => sharedOsqueryApi.installer(token, p.id, p.setup && !scripts ? "setup" : "archive"))}
                             title={`${p.package} — SHA-256 ${p.sha256}`}>
-                      {downloading === p.id ? <Icons.Refresh size={12} className="spin"/> : <Icons.Download size={12}/>} {p.label}
+                      {downloading === p.id ? <Icons.Refresh size={12} className="spin"/> : <Icons.Download size={12}/>} {p.label} {scripts ? "archive" : fileKind(p, "archive")}
                       <span style={{color: "var(--text-3)", fontSize: 11, marginLeft: 6}}>{formatSize(p.size)}</span>
                     </button>
                   ))}
                 </div>
+                <HowToOpen files={scripts ? [] : group.platforms} command={installCommand(group.id)}/>
               </div>
             ))}
+            <label style={{display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--text-2)"}}>
+              <input type="checkbox" checked={scripts} style={{accentColor: "var(--brand)"}} onChange={e => setScripts(e.target.checked)}/>
+              Archives with scripts instead, to deploy with a management tool
+            </label>
             <div style={{fontSize: 12, color: "var(--text-3)"}}>
-              Each archive holds the official osquery package, unmodified (its SHA-256 is checked before installing),
-              the client's settings and an install script; see README.txt inside. Keep the archives private: they
-              enroll devices for this client.
+              Each one holds the official osquery (its SHA-256 is checked) and the client's settings. Keep them private:
+              they enroll devices for this client.
+            </div>
+            <div style={{display: "flex", flexDirection: "column", gap: 6, borderTop: "1px solid var(--line)", paddingTop: 12}}>
+              <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-1)"}}>Uninstall osquery</div>
+              <div style={{display: "flex", flexWrap: "wrap", gap: 8}}>
+                {(info.uninstallers || []).map(u => (
+                  <button key={u.id} className="btn btn-sm btn-ghost" disabled={downloading !== null}
+                          onClick={() => download(`un-${u.id}`, () => sharedOsqueryApi.uninstaller(token, u.id, u.setup && !scripts ? "setup" : "script"))}>
+                    {downloading === `un-${u.id}` ? <Icons.Refresh size={12} className="spin"/> : <Icons.Download size={12}/>} {u.label} {scripts ? "script" : fileKind(u, "script")}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}

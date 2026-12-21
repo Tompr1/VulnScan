@@ -86,7 +86,7 @@ def test_un_client_sans_osquery_le_voit_non_configure(admin):
     reponse = admin.get("/osquery/settings")
 
     assert reponse.status_code == 200
-    assert reponse.json() == {"configured": False, "enabled": False, "devices": {"pending": 0, "active": 0, "blocked": 0, "online": 0, "silent": 0}}
+    assert reponse.json() == {"configured": False, "enabled": False, "devices": {"pending": 0, "active": 0, "blocked": 0, "uninstalled": 0, "trashed": 0, "online": 0, "silent": 0}}
 
 
 def test_activer_osquery_donne_au_client_son_adresse(admin):
@@ -159,7 +159,7 @@ def test_un_appareil_s_inscrit_avec_le_secret_donne_par_l_api(plateforme, admin)
     assert reponse.status_code == 200
     [noeud] = admin.get("/osquery/nodes").json()
     assert (noeud["host_identifier"], noeud["status"], noeud["hostname"]) == (UUID, "active", "PC-4c4c")
-    assert admin.get("/osquery/settings").json()["devices"] == {"pending": 0, "active": 1, "blocked": 0, "online": 1, "silent": 0}
+    assert admin.get("/osquery/settings").json()["devices"] == {"pending": 0, "active": 1, "blocked": 0, "uninstalled": 0, "trashed": 0, "online": 1, "silent": 0}
 
 
 def test_le_secret_renouvele_remplace_l_ancien_apres_le_delai_de_grace(plateforme, admin):

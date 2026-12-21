@@ -2,8 +2,8 @@
 What a client's administrators do with osquery: turn it on, choose the
 version of its installers, read and rotate the enrollment secret, require
 approval of new devices, hand out temporary download links, and decide on
-devices (approve a pending one, block one, forget a blocked one so that it
-may enroll again).
+devices (approve a pending one, block one, put one in the trash, restore it,
+or delete it for good: it may then enroll again as a new device).
 
 Every operation names the client it acts on; a device of another client is
 "not found", never touched.
@@ -19,14 +19,14 @@ from sqlalchemy.orm import Session
 
 from app.db import models
 from app.inventory.source import OSQUERY
-from app.osquery import keys
+from app.osquery import keys, trash
 from app.osquery.collection import ONLINE_WINDOW
 from app.osquery.packages import VERSIONS, chosen_version
 from app.osquery.enrollment import NodeStatus
 from app.osquery.rollout import UPDATED, Rollout
 from app.osquery.updates import AgentState, agent_state, count_states
 
-APPROVED, BLOCKED, FORGOTTEN = "approved", "blocked", "forgotten"
+APPROVED, BLOCKED = "approved", "blocked"
 UPDATE_ASKED = "update_asked"
 MAX_GRACE = timedelta(days=7)
 # A download link lasts a week at most.
@@ -310,6 +310,8 @@ class OsqueryAdministration:
         query = self._db.query(models.OsqueryNode).filter(models.OsqueryNode.workspace_id == workspace_id)
         if status is not None:
             query = query.filter(models.OsqueryNode.status == status.value)
+        else:
+            query = query.filter(models.OsqueryNode.status != NodeStatus.TRASHED.value)
         return query.order_by(models.OsqueryNode.status, func.lower(models.OsqueryNode.hostname), models.OsqueryNode.id).all()
 
     def events(self, workspace_id: int, node_id: int | None = None, limit: int = 100) -> list[models.OsqueryNodeEvent]:
@@ -330,24 +332,47 @@ class OsqueryAdministration:
         node = self._node(workspace_id, node_id)
         if node.status == NodeStatus.BLOCKED.value:
             raise DecisionNotAllowed("The device is already blocked")
+        if node.status == NodeStatus.TRASHED.value:
+            raise DecisionNotAllowed("Restore the device from the trash before blocking it")
         node.node_key_hash = None
         return self._decide(node, NodeStatus.BLOCKED, BLOCKED, user_id)
 
-    def forget(self, workspace_id: int, node_id: int, user_id: int | None) -> str:
-        """Delete a blocked device: it may enroll again, as a new device.
-        Its events stay. Returns its name."""
+    # ── Trash ────────────────────────────────────────────────────────────────
+
+    def trashed(self, workspace_id: int) -> list[models.OsqueryNode]:
+        N = models.OsqueryNode
+        return (self._db.query(N).filter(N.workspace_id == workspace_id, N.status == NodeStatus.TRASHED.value)
+                .order_by(N.trashed_at.desc(), N.id.desc()).all())
+
+    def put_in_trash(self, workspace_id: int, node_id: int, user_id: int | None) -> models.OsqueryNode:
         node = self._node(workspace_id, node_id)
-        if node.status != NodeStatus.BLOCKED.value:
-            raise DecisionNotAllowed("Block the device before forgetting it")
+        if node.status == NodeStatus.TRASHED.value:
+            raise DecisionNotAllowed("The device is already in the trash")
+        trash.put_in(node, self._clock())
+        self._event(node, trash.TRASHED, user_id)
+        self._db.commit()
+        self._db.refresh(node)
+        return node
+
+    def restore(self, workspace_id: int, node_id: int, user_id: int | None) -> models.OsqueryNode:
+        node = self._node(workspace_id, node_id)
+        if node.status != NodeStatus.TRASHED.value:
+            raise DecisionNotAllowed("The device is not in the trash")
+        trash.take_out(node)
+        self._event(node, trash.RESTORED, user_id)
+        self._db.commit()
+        self._db.refresh(node)
+        return node
+
+    def forget(self, workspace_id: int, node_id: int, user_id: int | None) -> str:
+        """Delete for good a device of the trash, or a blocked one: it may
+        enroll again, as a new device. Its events stay. Returns its name."""
+        node = self._node(workspace_id, node_id)
+        if node.status not in (NodeStatus.BLOCKED.value, NodeStatus.TRASHED.value):
+            raise DecisionNotAllowed("Put the device in the trash before deleting it")
         name = node.hostname or node.host_identifier
-        # Its history stays, detached (SQLite does not apply ON DELETE SET NULL).
-        self._db.query(models.OsqueryNodeEvent).filter(models.OsqueryNodeEvent.node_id == node.id).update(
-            {models.OsqueryNodeEvent.node_id: None}, synchronize_session=False
-        )
-        self._event(node, FORGOTTEN, user_id, node_id=None)
-        for kept in (models.OsqueryResult, models.OsqueryLiveAnswer):
-            self._db.query(kept).filter(kept.node_id == node.id).delete(synchronize_session=False)
-        self._db.delete(node)
+        self._event(node, trash.FORGOTTEN, user_id, node_id=None)
+        trash.delete(self._db, node)
         self._db.commit()
         return name
 

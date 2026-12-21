@@ -7,12 +7,16 @@ A client's installer for one platform: one archive holding
     v0cday-ca.pem      the platform's CA, when it uses its own (Caddy internal)
     install.sh | install.ps1   silent installation, checking the package first
     osquery-update.sh | .ps1   the program that updates osquery (app.osquery.updater)
+    osquery-uninstall.sh | .ps1   removes everything, installed with the rest
     README.txt
     SHA256SUMS
 
 zip for Windows, tar.gz elsewhere (it keeps the script executable and the
 secret readable by its owner only). The archive holds the enrollment secret:
 it is handed only to the client's administrators and through download links.
+
+The same files make the single-file installers, which are opened with a
+double-click (app.osquery.setup).
 """
 from __future__ import annotations
 
@@ -50,20 +54,24 @@ class Layout:
     template: str
     updater: str
     updater_template: str
+    uninstaller: str
+    uninstaller_template: str
 
 
 LAYOUTS = {
     "linux": Layout("/etc/osquery/osquery.flags", "/etc/osquery/enroll_secret", "/etc/osquery/v0cday-ca.pem",
-                    "install.sh", "install-linux.sh", "osquery-update.sh", "update-unix.sh"),
+                    "install.sh", "install-linux.sh", "osquery-update.sh", "update-unix.sh",
+                    "osquery-uninstall.sh", "uninstall-unix.sh"),
     "macos": Layout("/private/var/osquery/osquery.flags", "/private/var/osquery/enroll_secret",
                     "/private/var/osquery/v0cday-ca.pem", "install.sh", "install-macos.sh",
-                    "osquery-update.sh", "update-unix.sh"),
+                    "osquery-update.sh", "update-unix.sh", "osquery-uninstall.sh", "uninstall-unix.sh"),
     "windows": Layout(r"C:\Program Files\osquery\osquery.flags", r"C:\Program Files\osquery\enroll_secret",
                       r"C:\Program Files\osquery\certs\v0cday-ca.pem", "install.ps1", "install-windows.ps1",
-                      "osquery-update.ps1", "update-windows.ps1"),
+                      "osquery-update.ps1", "update-windows.ps1", "osquery-uninstall.ps1", "uninstall-windows.ps1"),
 }
 
 
+_INCLUDE = re.compile(r"^@@INCLUDE ([a-z-]+\.(?:sh|ps1|nsh))@@$", re.MULTILINE)
 _URL = re.compile(r"https://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9_-]+)+")
 
 
@@ -110,42 +118,63 @@ def safe_label(name: str) -> str:
     return cleaned[:60] or "client"
 
 
+def slug(client: str) -> str:
+    """The client's name in a file name."""
+    return re.sub(r"[ ._-]+", "-", safe_label(client)).strip("-").lower() or "client"
+
+
 def bundle_name(client: str, platform: Platform, version: str) -> str:
-    slug = re.sub(r"[ ._-]+", "-", safe_label(client)).strip("-").lower() or "client"
     extension = "zip" if platform.system == "windows" else "tar.gz"
-    return f"v0cday-osquery-{slug}-{platform.id}-{version}.{extension}"
+    return f"v0cday-osquery-{slug(client)}-{platform.id}-{version}.{extension}"
+
+
+def filled(template: str, system: str, **values: str) -> str:
+    """One of the scripts of installers/, with the parts it shares with the
+    others and its @@PLACEHOLDERS@@ filled in."""
+    folder = resources.files("app.osquery").joinpath("installers")
+    text = _INCLUDE.sub(lambda found: folder.joinpath(found[1]).read_text().rstrip("\n"), folder.joinpath(template).read_text())
+    for name, value in values.items():
+        text = text.replace(f"@@{name}@@", value)
+    return text.replace("\n", "\r\n") if system == "windows" else text
 
 
 def install_script(platform: Platform, asset: Asset, version: str, client: str) -> str:
-    template = resources.files("app.osquery").joinpath("installers", LAYOUTS[platform.system].template).read_text()
-    for placeholder, value in (("@@PACKAGE@@", asset.name), ("@@SHA256@@", asset.sha256), ("@@VERSION@@", version),
-                               ("@@CLIENT@@", safe_label(client))):
-        template = template.replace(placeholder, value)
-    return template.replace("\n", "\r\n") if platform.system == "windows" else template
+    return filled(LAYOUTS[platform.system].template, platform.system, PACKAGE=asset.name, SHA256=asset.sha256, VERSION=version,
+                  CLIENT=safe_label(client))
 
 
 def update_program(platform: Platform, address: AgentAddress, client: str) -> str:
     """The program that keeps this client's osquery up to date."""
-    template = resources.files("app.osquery").joinpath("installers", LAYOUTS[platform.system].updater_template).read_text()
+    return filled(LAYOUTS[platform.system].updater_template, platform.system, UPDATE_URL=_update_url(address), PLATFORM=platform.id,
+                  CLIENT=safe_label(client))
+
+
+def uninstall_script(system: str, address: AgentAddress, client: str) -> str:
+    """Removes osquery and all that was installed with it. Holds no secret."""
+    return filled(LAYOUTS[system].uninstaller_template, system, UPDATE_URL=_update_url(address), SYSTEM=system,
+                  ENROLL_PATH=f"{address.path_prefix}/enroll", CLIENT=safe_label(client))
+
+
+def _update_url(address: AgentAddress) -> str:
     url = f"https://{address.tls_hostname}{address.path_prefix}/update"
     if not _URL.fullmatch(url):
         raise ValueError("the platform's address cannot be written in a script")
-    for placeholder, value in (("@@UPDATE_URL@@", url), ("@@PLATFORM@@", platform.id), ("@@CLIENT@@", safe_label(client))):
-        template = template.replace(placeholder, value)
-    return template.replace("\n", "\r\n") if platform.system == "windows" else template
+    return url
 
 
 def readme(platform: Platform, asset: Asset, version: str, client: str, with_ca: bool) -> str:
     layout = LAYOUTS[platform.system]
-    run = {
-        "linux": "sudo sh install.sh",
-        "macos": "sudo sh install.sh",
-        "windows": "powershell -ExecutionPolicy Bypass -File .\\install.ps1   (elevated PowerShell)",
+    run, remove = {
+        "linux": ("sudo sh install.sh", "sudo sh osquery-uninstall.sh"),
+        "macos": ("sudo sh install.sh", "sudo sh osquery-uninstall.sh"),
+        "windows": ("powershell -ExecutionPolicy Bypass -File .\\install.ps1   (elevated PowerShell)",
+                    "powershell -ExecutionPolicy Bypass -File .\\osquery-uninstall.ps1   (elevated PowerShell)"),
     }[platform.system]
     lines = [
         f"osquery {version} for {safe_label(client)} - {platform.label}",
         "",
-        f"Install:  {run}",
+        f"Install:    {run}",
+        f"Uninstall:  {remove}",
         "",
         f"{asset.name} is the official osquery package, unmodified",
         f"(https://github.com/osquery/osquery/releases/tag/{version}), SHA-256:",
@@ -166,6 +195,9 @@ def readme(platform: Platform, asset: Asset, version: str, client: str, with_ca:
         "official packages, checked first, and never an older version.",
         "How to turn it off is written at the top of the install script.",
         "",
+        f"{layout.uninstaller} removes osquery, its settings, its data and that",
+        "program, and tells the platform. A copy stays on the machine with it.",
+        "",
     ]
     if with_ca:
         lines.append(f"Platform certificate authority: {layout.ca}")
@@ -177,21 +209,35 @@ def readme(platform: Platform, asset: Asset, version: str, client: str, with_ca:
     return newline.join(lines)
 
 
+@dataclass(frozen=True)
+class ClientFile:
+    name: str
+    text: str
+    mode: int
+
+
+def client_files(*, platform: Platform, version: str, asset: Asset, client: str, address: AgentAddress, secret: str,
+                 ca_pem: str | None) -> list[ClientFile]:
+    """What comes with the official package, the enrollment secret included."""
+    layout = LAYOUTS[platform.system]
+    return [
+        ClientFile("osquery.flags", agent_flags(platform, address, ca_pem is not None), 0o644),
+        ClientFile("enroll_secret", secret, 0o600),
+        ClientFile(layout.script, install_script(platform, asset, version, client), 0o755),
+        ClientFile(layout.updater, update_program(platform, address, client), 0o755),
+        ClientFile(layout.uninstaller, uninstall_script(platform.system, address, client), 0o755),
+        *([ClientFile("v0cday-ca.pem", ca_pem, 0o644)] if ca_pem is not None else []),
+    ]
+
+
 def write_bundle(out: BinaryIO, *, platform_id: str, version: str, asset: Asset, package: Path, client: str,
                  address: AgentAddress, secret: str, ca_pem: str | None) -> None:
     """Write the archive to ``out``."""
     platform = PLATFORM_BY_ID[platform_id]
     folder = bundle_name(client, platform, version).rsplit(".zip", 1)[0].rsplit(".tar.gz", 1)[0]
-    layout = LAYOUTS[platform.system]
-    texts: list[tuple[str, str, int]] = [
-        ("osquery.flags", agent_flags(platform, address, ca_pem is not None), 0o644),
-        ("enroll_secret", secret, 0o600),
-        (layout.script, install_script(platform, asset, version, client), 0o755),
-        (layout.updater, update_program(platform, address, client), 0o755),
-        ("README.txt", readme(platform, asset, version, client, ca_pem is not None), 0o644),
-    ]
-    if ca_pem is not None:
-        texts.append(("v0cday-ca.pem", ca_pem, 0o644))
+    texts = [(f.name, f.text, f.mode) for f in client_files(platform=platform, version=version, asset=asset, client=client,
+                                                            address=address, secret=secret, ca_pem=ca_pem)]
+    texts.append(("README.txt", readme(platform, asset, version, client, ca_pem is not None), 0o644))
     sums = [f"{asset.sha256}  {asset.name}"] + [
         f"{hashlib.sha256(text.encode()).hexdigest()}  {name}" for name, text, _ in texts
     ]

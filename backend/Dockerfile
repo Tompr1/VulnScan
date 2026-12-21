@@ -7,7 +7,8 @@ RUN sed -i \
     /etc/apt/sources.list.d/debian.sources
 
 # Install system dependencies including curl for health checks,
-# nmap for port scanning, git for testssl.sh, and Perl for nikto/testssl
+# nmap for port scanning, git for testssl.sh, and Perl for nikto/testssl;
+# nsis and rpm make the osquery installers (.exe and .rpm, app/osquery/setup)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     nmap \
@@ -15,6 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     bsdmainutils \
     dnsutils \
+    nsis \
+    rpm \
     && rm -rf /var/lib/apt/lists/*
 
 # ── External pentest tools ─────────────────────────────────────────

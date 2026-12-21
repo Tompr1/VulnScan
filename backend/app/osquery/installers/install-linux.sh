@@ -10,12 +10,16 @@
 # osquery-update.sh is installed next to it and run every hour: it only updates
 # osquery, and only if the client's administrators choose automatic updates.
 # To do without it: systemctl disable --now v0cday-osquery-update.timer
+#
+# To remove everything: sudo sh /opt/v0cday/osquery-updater/osquery-uninstall.sh
 set -eu
 
 PACKAGE="@@PACKAGE@@"
 SHA256="@@SHA256@@"
 CONF_DIR=/etc/osquery
 UPDATER_DIR=/opt/v0cday/osquery-updater
+
+@@INCLUDE packages-linux.sh@@
 
 cd "$(dirname "$0")"
 if [ "$(id -u)" -ne 0 ]; then
@@ -34,8 +38,8 @@ if [ "$actual" != "$SHA256" ]; then
 fi
 
 case "$PACKAGE" in
-  *.deb) dpkg -i "$PACKAGE" ;;
-  *.rpm) rpm -Uvh --replacepkgs --oldpackage "$PACKAGE" ;;
+  *.deb) package_tool dpkg --force-confold -i "$PACKAGE" ;;
+  *.rpm) package_tool rpm -Uvh --replacepkgs --oldpackage "$PACKAGE" ;;
   *) echo "Unknown package type: $PACKAGE" >&2; exit 1 ;;
 esac
 
@@ -49,6 +53,7 @@ fi
 # Before osquery starts: its first inventory already reports the updater.
 install -d -m 0755 "$UPDATER_DIR"
 install -m 0755 osquery-update.sh "$UPDATER_DIR/osquery-update.sh"
+install -m 0755 osquery-uninstall.sh "$UPDATER_DIR/osquery-uninstall.sh"
 sh "$UPDATER_DIR/osquery-update.sh" --prepare
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
   echo "Neither curl nor wget is installed: osquery works, but cannot be updated automatically." >&2

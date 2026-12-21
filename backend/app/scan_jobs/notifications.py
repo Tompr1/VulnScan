@@ -17,6 +17,8 @@ from typing import Any, Protocol
 from app.inventory.alerts import AlertItem, InventoryAlert
 from app.probes.alerts import EVENT as PROBE_STATUS_EVENT
 from app.probes.alerts import ProbeStatusAlert
+from app.osquery.announcements import EVENT as AGENT_VERSION_EVENT
+from app.osquery.announcements import VersionAvailable
 from app.osquery.rollout import EVENT as AGENT_UPDATES_STOPPED_EVENT
 from app.osquery.rollout import UpdatesStopped
 from app.risk.severity import Severity
@@ -121,6 +123,7 @@ class NotificationChannel(Protocol):
 
     def probe_status(self, config: dict[str, Any], alert: ProbeStatusAlert) -> None: ...
     def agent_updates_stopped(self, config: dict[str, Any], alert: UpdatesStopped) -> None: ...
+    def agent_version_available(self, config: dict[str, Any], alert: VersionAvailable) -> None: ...
 
 
 class SlackChannel:
@@ -200,7 +203,10 @@ class SlackChannel:
     def agent_updates_stopped(self, config: dict[str, Any], alert: UpdatesStopped) -> None:
         self._short_alert(config, alert, "Open osquery agents")
 
-    def _short_alert(self, config: dict[str, Any], alert: ProbeStatusAlert | UpdatesStopped, button: str) -> None:
+    def agent_version_available(self, config: dict[str, Any], alert: VersionAvailable) -> None:
+        self._short_alert(config, alert, "Open osquery agents")
+
+    def _short_alert(self, config: dict[str, Any], alert: ProbeStatusAlert | UpdatesStopped | VersionAvailable, button: str) -> None:
         blocks: list[dict[str, Any]] = [
             {"type": "header", "text": {"type": "plain_text", "text": alert.subject.removeprefix("v0cday: ")[:150]}},
             _text_section("\n".join(_slack_escape(line) for line in alert.lines)),
@@ -279,6 +285,14 @@ class TeamsChannel:
             "Version": alert.version,
         })
 
+    def agent_version_available(self, config: dict[str, Any], alert: VersionAvailable) -> None:
+        self._send(config, {
+            "title": alert.subject,
+            "text": " ".join(alert.lines),
+            "Client": alert.client_name,
+            "Version": alert.version,
+        })
+
 
 class WebhookChannel:
     def __init__(self, send: Callable[[dict, dict], Any] = notifier.send_webhook_notification) -> None:
@@ -329,6 +343,9 @@ class WebhookChannel:
     def agent_updates_stopped(self, config: dict[str, Any], alert: UpdatesStopped) -> None:
         self._send(config, {"event": AGENT_UPDATES_STOPPED_EVENT, "data": alert.webhook_payload()})
 
+    def agent_version_available(self, config: dict[str, Any], alert: VersionAvailable) -> None:
+        self._send(config, {"event": AGENT_VERSION_EVENT, "data": alert.webhook_payload()})
+
 
 class EmailChannel:
     def __init__(self, send: Callable[[dict, str, str], Any] = notifier.send_email_notification) -> None:
@@ -357,6 +374,12 @@ class EmailChannel:
         self._send(config, alert.subject, body)
 
     def agent_updates_stopped(self, config: dict[str, Any], alert: UpdatesStopped) -> None:
+        body = "\n".join(alert.lines)
+        if alert.url:
+            body += f"\n\nosquery agents: {alert.url}"
+        self._send(config, alert.subject, body)
+
+    def agent_version_available(self, config: dict[str, Any], alert: VersionAvailable) -> None:
         body = "\n".join(alert.lines)
         if alert.url:
             body += f"\n\nosquery agents: {alert.url}"
@@ -415,6 +438,9 @@ class ScanNotifier:
 
     def agent_updates_stopped(self, workspace_id: int, alert: UpdatesStopped) -> None:
         self._dispatch(workspace_id, [AGENT_UPDATES_STOPPED_EVENT], lambda ch, cfg: ch.agent_updates_stopped(cfg, alert))
+
+    def agent_version_available(self, workspace_id: int, alert: VersionAvailable) -> None:
+        self._dispatch(workspace_id, [AGENT_VERSION_EVENT], lambda ch, cfg: ch.agent_version_available(cfg, alert))
 
     def device_alert(self, workspace_id: int, alert: InventoryAlert) -> None:
         """Each integration gets only the issues of the events it subscribed

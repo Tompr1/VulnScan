@@ -9,7 +9,12 @@ secret it signs every later request with, and a status:
 - ``pending`` — the client requires approval: it gets a node key but no
   query and none of its data is kept until an administrator approves it;
 - ``blocked`` — refused or removed by an administrator: it gets no node key,
-  and enrolling again does not unblock it.
+  and enrolling again does not unblock it;
+- ``uninstalled`` — its uninstall or update program told that osquery is gone:
+  it is no longer asked anything, and installing osquery again brings it back;
+- ``trashed`` — in the trash (app.osquery.trash): its osquery, if it is still
+  installed, is refused. One that was uninstalled comes back by itself when
+  osquery is installed again: that is someone's decision, not a leftover.
 
 A device enrolling again (reinstalled osquery, lost database) keeps its row
 and gets a new key. When the client requires approval, it waits for approval
@@ -27,6 +32,8 @@ class NodeStatus(StrEnum):
     PENDING = "pending"
     ACTIVE = "active"
     BLOCKED = "blocked"
+    UNINSTALLED = "uninstalled"
+    TRASHED = "trashed"
 
 
 class Refusal(StrEnum):
@@ -34,6 +41,7 @@ class Refusal(StrEnum):
     WRONG_SECRET = "wrong_secret"
     NO_IDENTIFIER = "no_identifier"
     BLOCKED = "blocked"
+    IN_TRASH = "in_trash"
     TOO_MANY_DEVICES = "too_many_devices"
     RETRY = "retry"  # a concurrent enrollment of the same device: try again
 
@@ -69,13 +77,20 @@ class Admission:
         return self.status is not None
 
 
-def admit(known: NodeStatus | None, policy: EnrollmentPolicy, counted_devices: int) -> Admission:
+# A device in one of these does not count against the client's limit.
+_COUNTED = (NodeStatus.PENDING, NodeStatus.ACTIVE)
+
+
+def admit(known: NodeStatus | None, policy: EnrollmentPolicy, counted_devices: int, reinstalled: bool = False) -> Admission:
     """The status of a device enrolling. ``known``: its status when the client
     already knows its host identifier; ``counted_devices``: the client's
-    devices pending or active, the device itself excluded."""
+    devices pending or active, the device itself excluded; ``reinstalled``:
+    it is in the trash and osquery had been uninstalled from it since."""
     if known is NodeStatus.BLOCKED:
         return Admission(None, Refusal.BLOCKED)
-    if known is None and counted_devices >= policy.max_devices:
+    if known is NodeStatus.TRASHED and not reinstalled:
+        return Admission(None, Refusal.IN_TRASH)
+    if known not in _COUNTED and counted_devices >= policy.max_devices:
         return Admission(None, Refusal.TOO_MANY_DEVICES)
     return Admission(NodeStatus.PENDING if policy.require_approval else NodeStatus.ACTIVE)
 

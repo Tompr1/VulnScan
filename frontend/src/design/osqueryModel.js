@@ -5,23 +5,37 @@ const STATUS = {
   active:  { label: "active",               pill: "done" },
   pending: { label: "waiting for approval", pill: "queued" },
   blocked: { label: "blocked",              pill: "cancelled" },
+  uninstalled: { label: "uninstalled",      pill: "cancelled" },
+  trashed: { label: "in the trash",         pill: "cancelled" },
 };
-const STATUS_ORDER = ["pending", "active", "blocked"];
+const STATUS_ORDER = ["pending", "active", "uninstalled", "blocked"];
 
 export function nodeStatus(status) {
   return STATUS[status] || { label: status || "unknown", pill: "queued" };
 }
 
-/** What an administrator may do with a device in this status. Forgetting
- * only applies to a blocked device: it may then enroll again as a new one. */
+/** What an administrator may do with a device in this status. */
 export function nodeActions(status) {
-  if (status === "pending") return ["approve", "block"];
-  if (status === "active") return ["block"];
-  if (status === "blocked") return ["forget"];
+  if (status === "pending") return ["approve", "block", "trash"];
+  if (status === "active") return ["block", "trash"];
+  if (status === "blocked" || status === "uninstalled") return ["trash"];
+  if (status === "trashed") return ["restore", "forget"];
   return [];
 }
 
-/** Waiting devices first (they need someone), then active, then blocked; by name. */
+/** What a device in the trash becomes, in plain words. */
+export function trashNote(node) {
+  const trash = node?.trash;
+  if (!trash) return { text: "", tone: "muted" };
+  if (trash.still_installed)
+    return { text: "osquery is still installed on it and is refused: uninstall it, or restore the device", tone: "bad" };
+  const gone = node.uninstalled_at ? "osquery was uninstalled. " : "";
+  if (trash.was === "blocked") return { text: `${gone}Blocked: kept here until you delete it`, tone: "muted" };
+  if (!trash.deleted_at) return { text: `${gone}Kept here until you delete it`, tone: "muted" };
+  return { text: `${gone}Deleted for good on ${new Date(trash.deleted_at).toLocaleDateString()}`, tone: "muted" };
+}
+
+/** Waiting devices first (they need someone), then active, uninstalled, blocked; by name. */
 export function sortedNodes(nodes) {
   const rank = s => { const i = STATUS_ORDER.indexOf(s); return i < 0 ? STATUS_ORDER.length : i; };
   return [...(nodes || [])].sort((a, b) =>
@@ -42,6 +56,7 @@ const REFUSALS = {
   wrong_secret: "wrong enrollment secret",
   no_identifier: "no host identifier",
   blocked: "device is blocked",
+  in_trash: "device is in the trash",
   too_many_devices: "device limit reached",
   retry: "busy, retried",
 };
@@ -65,7 +80,13 @@ export function eventLabel(event) {
     case "refused":     return `Refused: ${REFUSALS[event.detail] || event.detail || "unknown reason"}`;
     case "approved":    return "Approved";
     case "blocked":     return "Blocked";
-    case "forgotten":   return "Forgotten (may enroll again)";
+    case "uninstalled": return event.detail === "program" ? "osquery was removed from the device" : "osquery uninstalled";
+    case "trashed":     return "Put in the trash";
+    case "restored":    return "Restored from the trash";
+    case "forgotten":   return "Deleted for good (may enroll again)";
+    case "trash_expired": return `${event.detail || "Device"} deleted for good after its time in the trash`;
+    case "version_released": return `osquery ${versionOf(event)} was released`;
+    case "version_offered":  return `osquery ${versionOf(event)} can be installed`;
     case "agent_updated": return `osquery updated to ${event.detail}`;
     case "agent_update_failed": {
       const [version, reason] = (event.detail || "").split(" ");
@@ -95,7 +116,7 @@ export const GRACE_OPTIONS = [
 
 export function deviceCounts(settings) {
   const d = settings?.devices || {};
-  return { active: d.active || 0, pending: d.pending || 0, blocked: d.blocked || 0 };
+  return { active: d.active || 0, pending: d.pending || 0, blocked: d.blocked || 0, uninstalled: d.uninstalled || 0, trashed: d.trashed || 0 };
 }
 
 /** The secret as shown before an administrator reveals it. */
@@ -200,7 +221,29 @@ export const LINK_DURATIONS = [
   { hours: 168, label: "7 days" },
 ];
 
-/** How to run the installer on each system. */
+// How to open each single file. They are not signed: the systems warn first.
+const SETUP_STEPS = {
+  exe: { open: "Double-click it.", warning: "Windows warns about an unknown publisher: choose More info, then Run anyway." },
+  pkg: { open: "Double-click it.", warning: "macOS refuses it at first: open System Settings > Privacy & Security, then choose Open Anyway." },
+  deb: { open: "Open it with the software centre.", warning: "It installs within a minute, in the background." },
+  rpm: { open: "Open it with the software centre.", warning: "It installs within a minute, in the background." },
+};
+
+/** What to do with the single files of a system: [open it, what the system says]. */
+export function setupSteps(files) {
+  const extension = (files || []).map(f => f.setup).find(Boolean);
+  return SETUP_STEPS[extension] || null;
+}
+
+/** ".exe", or nothing when the label says it already; without the tool to make
+ * the single file, the archive or script it falls back on. */
+export function fileKind(file, fallback) {
+  if (!file?.setup) return fallback;
+  const extension = `.${file.setup}`;
+  return (file.label || "").includes(extension) ? "" : extension;
+}
+
+/** How to run the installer of an archive on each system. */
 export function installCommand(system) {
   if (system === "windows") return "powershell -ExecutionPolicy Bypass -File .\\install.ps1";
   return "sudo sh install.sh";
@@ -271,6 +314,19 @@ export function agentsSummary(settings) {
 export function newerOffered(settings) {
   const newest = settings?.versions?.[0];
   return newest && settings.osquery_version && newest !== settings.osquery_version ? newest : null;
+}
+
+/** The newer osquery to tell the client about, whatever version it chose; null: none.
+ * "offered": it can be chosen now; "released": only osquery published it so far. */
+export function versionNotice(settings) {
+  if (!settings?.configured || !settings.enabled) return null;
+  const release = settings.new_release;
+  const offered = newerOffered(settings);
+  if (offered) return { kind: "offered", version: offered, title: `osquery ${offered} is available`,
+                        text: `This client is set to osquery ${settings.osquery_version} and stays on it until an administrator changes it.` };
+  if (release) return { kind: "released", version: release.version, title: `osquery ${release.version} was released`, url: release.url,
+                        text: "It can be installed from here after a platform update that includes it." };
+  return null;
 }
 
 export function outdatedNodes(nodes) {

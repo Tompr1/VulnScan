@@ -11,6 +11,9 @@
 # osquery-update.ps1 is installed next to it and run every hour: it only updates
 # osquery, and only if the client's administrators choose automatic updates.
 # To do without it: Disable-ScheduledTask -TaskName "v0cday osquery update"
+#
+# To remove everything, from an elevated PowerShell:
+#   powershell -ExecutionPolicy Bypass -File "C:\Program Files\v0cday\osquery-updater\osquery-uninstall.ps1"
 #Requires -RunAsAdministrator
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
@@ -66,6 +69,7 @@ if (Test-Path -LiteralPath "v0cday-ca.pem") {
 New-Item -ItemType Directory -Force -Path $UpdaterDir | Out-Null
 $updater = Join-Path $UpdaterDir "osquery-update.ps1"
 Copy-Item -LiteralPath "osquery-update.ps1" -Destination $updater -Force
+Copy-Item -LiteralPath "osquery-uninstall.ps1" -Destination (Join-Path $UpdaterDir "osquery-uninstall.ps1") -Force
 $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updater -Prepare
 if ($LASTEXITCODE -ne 0) { throw "The update program could not be set up (code $LASTEXITCODE)" }

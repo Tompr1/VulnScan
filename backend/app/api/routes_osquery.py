@@ -15,7 +15,7 @@ import json
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -31,17 +31,18 @@ from app.core.crypto import decrypt_str, encrypt_str
 from app.core.net import client_ip
 from app.db import models
 from app.inventory.osquery.source import unlisted_devices
-from app.osquery import collection
+from app.osquery import collection, trash
 from app.osquery.administration import (
     DecisionNotAllowed, LinkNotFound, NodeNotFound, OsqueryAdministration, OsqueryNotEnabled,
 )
 from app.osquery.bundle import AgentAddress
-from app.osquery.distribution import NoPublicAddress, build_installer, server_ca
+from app.osquery.distribution import Installer, NoPublicAddress, build_installer, build_uninstaller, server_ca
 from app.osquery.limits import SlidingWindow
 from app.osquery.packages import DEFAULT_VERSION, PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
 from app.osquery.enrollment import NodeStatus
 from app.osquery.rollout import NotAllowed, in_progress
 from app.osquery.rollout import Device as RolloutDevice
+from app.osquery.setup import UNINSTALLERS, SetupUnavailable, available, extension_of
 from app.osquery.updates import AgentState, agent_state, new_release
 
 router = APIRouter(prefix="/osquery", tags=["osquery"])
@@ -68,6 +69,14 @@ class LinkBody(BaseModel):
 class SharedBody(BaseModel):
     token: str = Field(min_length=1, max_length=256)
     platform: str | None = Field(default=None, max_length=32)
+    # "setup": a single file opened with a double-click; "archive": the package, the settings and the scripts.
+    form: Literal["setup", "archive"] = "archive"
+
+
+class SharedUninstallerBody(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    platform: str = Field(max_length=32)
+    form: Literal["setup", "script"] = "setup"
 
 
 _stores: dict[tuple[str, str], PackageStore] = {}
@@ -145,13 +154,25 @@ def rotate_secret(request: Request, body: RotateBody, user=Depends(require_role(
 # ─── Installers ───────────────────────────────────────────────────────────────
 
 @router.get("/installers/{platform}")
-def download_installer(platform: str, request: Request, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+def download_installer(platform: str, request: Request, form: Literal["setup", "archive"] = Query(default="archive"),
+                       user=Depends(require_role("admin")), db: Session = Depends(get_db)):
     """The client's installer for one platform (it holds the enrollment secret)."""
     administration = _administration(db)
     row = administration.settings_of(user["ws"])
     if row is None:
         raise HTTPException(409, "osquery is not turned on for this client")
-    return _installer(request, administration, row, platform)
+    return _installer(request, administration, row, platform, form)
+
+
+@router.get("/uninstallers/{platform}")
+def download_uninstaller(platform: str, request: Request, form: Literal["setup", "script"] = Query(default="setup"),
+                         user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """What removes osquery from the client's machines; still given once the
+    client turned osquery off. It holds no secret."""
+    row = _administration(db).settings_of(user["ws"])
+    if row is None:
+        raise HTTPException(409, "osquery is not turned on for this client")
+    return _uninstaller(request, db, row, platform, form)
 
 
 @router.get("/links")
@@ -197,6 +218,7 @@ def shared_info(request: Request, body: SharedBody, db: Session = Depends(get_db
         "expires_at": _iso(link.expires_at),
         "osquery_version": administration.version_of(row),
         "platforms": _platforms(administration.version_of(row)),
+        "uninstallers": _uninstallers(),
     }
 
 
@@ -205,9 +227,16 @@ def shared_installer(request: Request, body: SharedBody, db: Session = Depends(g
     administration = _administration(db)
     link, row = _shared(request, administration, body.token)
     acting_link(request, link.label or f"#{link.id}", row.workspace_id)
-    response = _installer(request, administration, row, body.platform or "")
+    response = _installer(request, administration, row, body.platform or "", body.form)
     administration.link_used(link)
     return response
+
+
+@router.post("/shared/uninstaller")
+def shared_uninstaller(request: Request, body: SharedUninstallerBody, db: Session = Depends(get_db)):
+    link, row = _shared(request, _administration(db), body.token)
+    acting_link(request, link.label or f"#{link.id}", row.workspace_id)
+    return _uninstaller(request, db, row, body.platform, body.form)
 
 
 def _shared(request: Request, administration: OsqueryAdministration, token: str):
@@ -221,18 +250,17 @@ def _shared(request: Request, administration: OsqueryAdministration, token: str)
     return found
 
 
-def _installer(request: Request, administration: OsqueryAdministration, row: models.OsquerySettings, platform: str):
+def _installer(request: Request, administration: OsqueryAdministration, row: models.OsquerySettings, platform: str, form: str):
     if not row.enabled:
         raise HTTPException(409, "Enrollment is off for this client")
     version = administration.version_of(row)
     client = administration._db.get(models.Workspace, row.workspace_id)
-    address = agent_address(row.public_id)
     try:
         installer = build_installer(
             store=package_store(), platform_id=platform, version=version, client=client.name if client else "client",
-            address=AgentAddress(address["tls_hostname"], address["path_prefix"]) if address["tls_hostname"] else None,
+            address=_agent_address(row), form=form,
             secret=administration.enroll_secret(row.workspace_id), ca_file=settings.OSQUERY_SERVER_CA_FILE,
-            work_dir=os.path.join(settings.OSQUERY_PACKAGE_DIR, "tmp"),
+            work_dir=_work_dir(),
         )
     except UnknownPackage:
         raise HTTPException(404, f"No installer for {platform}") from None
@@ -240,9 +268,38 @@ def _installer(request: Request, administration: OsqueryAdministration, row: mod
         raise HTTPException(409, str(exc)) from None
     except PackageUnavailable as exc:
         raise HTTPException(502, str(exc)) from None
+    except SetupUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
     describe(request, resource=installer.filename, resource_id=platform, version=version)
-    return FileResponse(installer.path, media_type=installer.media_type, filename=installer.filename,
-                        background=BackgroundTask(os.unlink, installer.path))
+    return _sent(installer)
+
+
+def _uninstaller(request: Request, db: Session, row: models.OsquerySettings, platform: str, form: str):
+    client = db.get(models.Workspace, row.workspace_id)
+    try:
+        uninstaller = build_uninstaller(uninstaller_id=platform, client=client.name if client else "client",
+                                        address=_agent_address(row), work_dir=_work_dir(), form=form)
+    except UnknownPackage:
+        raise HTTPException(404, f"No uninstaller for {platform}") from None
+    except NoPublicAddress as exc:
+        raise HTTPException(409, str(exc)) from None
+    except SetupUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
+    describe(request, resource=uninstaller.filename, resource_id=platform)
+    return _sent(uninstaller)
+
+
+def _sent(file: Installer) -> FileResponse:
+    return FileResponse(file.path, media_type=file.media_type, filename=file.filename, background=BackgroundTask(os.unlink, file.path))
+
+
+def _work_dir() -> str:
+    return os.path.join(settings.OSQUERY_PACKAGE_DIR, "tmp")
+
+
+def _agent_address(row: models.OsquerySettings) -> AgentAddress | None:
+    address = agent_address(row.public_id)
+    return AgentAddress(address["tls_hostname"], address["path_prefix"]) if address["tls_hostname"] else None
 
 
 # ─── Devices ──────────────────────────────────────────────────────────────────
@@ -256,6 +313,14 @@ def list_nodes(
     administration = _administration(db)
     target = _target(administration, user["ws"])
     return [_node(n, target) for n in administration.nodes(user["ws"], status)]
+
+
+@router.get("/trash")
+def list_trash(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
+    """The devices put in the trash, the last one first."""
+    administration = _administration(db)
+    target = _target(administration, user["ws"])
+    return [_node(n, target) for n in administration.trashed(user["ws"])]
 
 
 @router.get("/unlisted")
@@ -313,8 +378,20 @@ def block_node(request: Request, node_id: int, user=Depends(require_role("admin"
     return _decision(request, lambda a: a.block(user["ws"], node_id, user.get("uid")), db)
 
 
+@router.post("/nodes/{node_id}/trash")
+def trash_node(request: Request, node_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """The device leaves the client's devices and inventory; its osquery is refused."""
+    return _decision(request, lambda a: a.put_in_trash(user["ws"], node_id, user.get("uid")), db)
+
+
+@router.post("/nodes/{node_id}/restore")
+def restore_node(request: Request, node_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    return _decision(request, lambda a: a.restore(user["ws"], node_id, user.get("uid")), db)
+
+
 @router.delete("/nodes/{node_id}")
 def forget_node(request: Request, node_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """For good: a device of the trash, or a blocked one."""
     try:
         name = _administration(db).forget(user["ws"], node_id, user.get("uid"))
     except NodeNotFound:
@@ -392,7 +469,14 @@ def agent_address(public_id: str) -> dict[str, str | None]:
 
 def _platforms(version: str) -> list[dict[str, Any]]:
     return [{"id": p.id, "label": p.label, "system": p.system, "package": RELEASES[version][p.id].name,
-             "size": RELEASES[version][p.id].size, "sha256": RELEASES[version][p.id].sha256} for p in PLATFORMS]
+             "size": RELEASES[version][p.id].size, "sha256": RELEASES[version][p.id].sha256,
+             # The single-file installer; None: this platform cannot make it, only the archive.
+             "setup": extension_of(p) if available(extension_of(p)) else None} for p in PLATFORMS]
+
+
+def _uninstallers() -> list[dict[str, Any]]:
+    return [{"id": u.id, "label": u.label, "system": u.system, "setup": u.extension if available(u.extension) else None}
+            for u in UNINSTALLERS]
 
 
 def _link(link: models.OsqueryDownloadLink, now: datetime) -> dict[str, Any]:
@@ -440,6 +524,7 @@ def _settings(administration: OsqueryAdministration, workspace_id: int, row: mod
         # Where automatic updates stand; None: devices are updated by hand.
         "rollout": administration.rollout(workspace_id),
         "platforms": _platforms(OsqueryAdministration.version_of(row)),
+        "uninstallers": _uninstallers(),
         "server_ca": server_ca(settings.OSQUERY_SERVER_CA_FILE) is not None,
     }
 
@@ -492,6 +577,14 @@ def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
         "last_error_at": _iso(row.last_error_at),
         # None: installed before live queries, its installer must be run again.
         "live_since": _iso(row.live_since),
+        # When osquery was found gone from it.
+        "uninstalled_at": _iso(row.uninstalled_at),
+        "trash": {
+            "since": _iso(row.trashed_at), "was": row.trashed_from,
+            "still_installed": trash.still_installed(row),
+            # None: kept until someone deletes it.
+            "deleted_at": _iso(trash.deleted_at(row, timedelta(days=settings.OSQUERY_TRASH_DAYS))),
+        } if row.status == NodeStatus.TRASHED.value else None,
     }
 
 

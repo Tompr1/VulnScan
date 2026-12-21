@@ -1127,6 +1127,7 @@ Platform update notices are no longer broadcast to clients' integrations.
 | `PROBE_OFFLINE_ALERT_MINUTES` | Silence before the client's integrations are told | `10` |
 | `ACTIVITY_RETENTION_DAYS` | The activity log and past sessions are deleted after this many days (`0`: never) | `365` |
 | `OSQUERY_LIVE_RETENTION_DAYS` | osquery live queries and their answers are deleted after this many days (`0`: never) | `30` |
+| `OSQUERY_TRASH_DAYS` | osquery devices put in the trash are deleted for good after this many days (`0`: never) | `30` |
 | `PROBE_IMAGE` | Digest-pinned, signed probe image every appliance should run | (empty: appliances keep their image) |
 | `PLATFORM_BUILD` | Platform commit probes are updated to (normally `data/platform-build`, written by `scripts/deploy.sh`) | (empty) |
 | `PROBE_UPDATE_PICKUP_SECONDS` / `PROBE_UPDATE_RUN_SECONDS` | An update request no updater takes / does not finish in this time fails | `600` / `3600` |

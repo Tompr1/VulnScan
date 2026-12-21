@@ -78,9 +78,19 @@ Clients' PCs, Macs and Linux machines report to the platform at
 service), never to the probes. In **Settings › osquery agents**, a client's
 administrator chooses the osquery version and downloads one installer per
 platform, or creates a temporary link (up to 7 days, revocable) for the
-client's IT, who has no account. Each archive holds the official osquery
-package, unmodified, with this client's settings and enrollment secret and a
-silent install script; every download is recorded in the activity log.
+client's IT, who has no account. Every download is recorded in the activity
+log. An installer is a single file, opened with a double-click:
+
+| System | File | Silent installation |
+|---|---|---|
+| Windows | `.exe` (also listed in the installed apps) | `<file>.exe /S` |
+| macOS | `.pkg` | `installer -pkg <file>.pkg -target /` |
+| Linux | `.deb` / `.rpm`, opened by the software centre | `apt install ./<file>.deb`, `dnf install ./<file>.rpm` |
+
+*Archives with scripts instead* gives what these files run: the official
+osquery package, this client's settings and enrollment secret, and the install
+script. On Linux the installation goes on for a few seconds in the background
+once the package is installed (`/var/log/v0cday-osquery-install.log`).
 
 - The official packages are downloaded from GitHub the first time an installer
   is built, into `data/osquery/packages`, and checked against the SHA-256
@@ -91,9 +101,12 @@ silent install script; every download is recorded in the activity log.
   `data/osquery/server-ca.pem`; installers carry it so that agents trust the
   platform. With a public certificate the file is removed and agents use the
   public authorities.
-- The install scripts are not signed (lab, no code-signing certificate): on
-  Windows, run `install.ps1` with `-ExecutionPolicy Bypass` as the README in
-  the archive says. The osquery packages keep their official signatures.
+- The installers and scripts are not signed (no code-signing certificate).
+  Windows warns about an unknown publisher (*More info*, then *Run anyway*);
+  macOS refuses the file first (*System Settings › Privacy & Security*, then
+  *Open Anyway*). osquery's own programs keep their official signatures.
+- The `.exe` files are made by NSIS and the `.rpm` files by rpmbuild, both in
+  the backend's image. Without them the page offers the archives.
 
 - osquery does not update itself. The installer adds a small program
   (`osquery-update.sh` / `.ps1`), run every hour with administrator rights.
@@ -125,11 +138,31 @@ silent install script; every download is recorded in the activity log.
     v0cday-osquery-update.timer` (Linux), `launchctl disable
     system/io.v0cday.osquery-update` (macOS), `Disable-ScheduledTask -TaskName
     "v0cday osquery update"` (Windows). Uninstalling osquery is respected.
+- **Uninstalling**: open the uninstaller of *Settings › osquery agents ›
+  Uninstall* on the machine (`.exe`, `.pkg`, `.deb`, `.rpm`, or the script it
+  runs), or remove osquery from Windows' installed apps, or the
+  `v0cday-osquery` package on Linux. It removes osquery, its settings, secret,
+  data and logs and the update program, checks that nothing is left, and tells
+  the platform: the device then shows as *uninstalled*.
+  - It leaves alone an osquery connected to something else (exit code 3,
+    unless `--force` / `-Force`), and waits for a running update to finish.
+  - It works offline too; the platform is then not told. The same goes for a
+    device that never sent its first inventory. Put it in the trash by hand.
+  - The platform cannot uninstall from a distance: it never sends a command.
+  - When osquery alone was removed, the update program tells the platform at
+    its next visit. Run the uninstaller to remove the rest.
+- **Trash**: a device put in the trash leaves the devices and the inventory,
+  and its osquery is refused. *Restore* brings it back without installing
+  anything. It is deleted for good after `OSQUERY_TRASH_DAYS` days (30, `0`:
+  never), unless its osquery still calls or it was blocked.
 - **Agent versions** tells which devices are behind the version chosen for the
   client; the new installer can also be run on them (identity and history are
   kept). Once a day the platform
   asks GitHub for osquery's latest stable release and announces one it does not
-  offer yet: it comes with a platform update, which pins its SHA-256. With a
+  offer yet: it comes with a platform update, which pins its SHA-256. Every
+  client is told once about each new version, even one kept on another version:
+  in the console and through its integrations (*Notifications › New osquery
+  version available*). With a
   mirror in `OSQUERY_PACKAGE_BASE_URL`, GitHub is not asked.
 - Live queries need agents installed with a current installer: it lets them come
   for questions and turns the sensitive tables off. Run the installer again on

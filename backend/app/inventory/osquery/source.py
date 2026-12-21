@@ -3,8 +3,9 @@ osquery inventory source: the client's enrolled devices, as last described by
 the snapshots the agent gateway stored (app.osquery). Nothing is asked to the
 devices here, so one that is switched off keeps its last known state.
 
-A device leaves the inventory when it is blocked or forgotten, or when it has
-been silent for longer than the client's delay (30 days by default).
+A device leaves the inventory when it is blocked, uninstalled, put in the trash
+or forgotten, or when it has been silent for longer than the client's delay
+(30 days by default).
 """
 from __future__ import annotations
 
@@ -151,6 +152,17 @@ def waiting_devices(db: Session, connection: models.InventoryConnection, now: da
     absent = {n.id for n in _heard_nodes(db, connection.workspace_id, now, (NodeStatus.ACTIVE,)) if external_id(n) not in listed}
     # Usually none: what the devices sent is only looked at for a new one.
     return bool(absent) and bool(ready_nodes(db, connection.workspace_id, now, absent))
+
+
+def departed_devices(db: Session, connection: models.InventoryConnection) -> bool:
+    """Whether the client's inventory still shows a device it no longer follows
+    (uninstalled, blocked, in the trash or deleted)."""
+    listed = _listed(db, connection)
+    if not listed:
+        return False
+    N = models.OsqueryNode
+    followed = db.query(N).filter(N.workspace_id == connection.workspace_id, N.status == NodeStatus.ACTIVE.value)
+    return bool(listed - {external_id(node) for node in followed})
 
 
 def _listed(db: Session, connection: models.InventoryConnection) -> set[str]:

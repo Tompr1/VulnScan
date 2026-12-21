@@ -540,6 +540,10 @@ export const osqueryApi = {
   unlisted:     ()     => api("/osquery/unlisted"),
   approve:      (id)   => api(`/osquery/nodes/${id}/approve`, { method: "POST" }),
   block:        (id)   => api(`/osquery/nodes/${id}/block`, { method: "POST" }),
+  // Out of the devices, kept a while in the trash, then deleted for good.
+  trash:        ()     => api("/osquery/trash"),
+  toTrash:      (id)   => api(`/osquery/nodes/${id}/trash`, { method: "POST" }),
+  restore:      (id)   => api(`/osquery/nodes/${id}/restore`, { method: "POST" }),
   forget:       (id)   => api(`/osquery/nodes/${id}`, { method: "DELETE" }),
   // Updates of osquery itself: pilots, one device now, a rollout to resume or open to all.
   setPilot:     (id, pilot) => api(`/osquery/nodes/${id}/pilot`, { method: "PUT", body: { pilot } }),
@@ -547,7 +551,9 @@ export const osqueryApi = {
   cancelUpdate: (id)   => api(`/osquery/nodes/${id}/update`, { method: "DELETE" }),
   resumeUpdates: ()    => api("/osquery/rollout/resume", { method: "POST" }),
   updateEveryone: ()   => api("/osquery/rollout/everyone", { method: "POST" }),
-  installer:    (platform) => downloadFile(`/osquery/installers/${encodeURIComponent(platform)}`, `osquery-${platform}`),
+  // form: "setup" (one file, opened with a double-click), "archive" or "script".
+  installer:    (platform, form) => downloadFile(`/osquery/installers/${encodeURIComponent(platform)}?form=${form}`, `osquery-${platform}`),
+  uninstaller:  (platform, form) => downloadFile(`/osquery/uninstallers/${encodeURIComponent(platform)}?form=${form}`, `osquery-uninstall-${platform}`),
   links:        ()     => api("/osquery/links"),
   createLink:   (body) => api("/osquery/links", { method: "POST", body }),
   revokeLink:   (id)   => api(`/osquery/links/${id}`, { method: "DELETE" }),
@@ -574,8 +580,10 @@ export const sharedOsqueryApi = {
     if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : res.statusText);
     return body;
   },
-  installer: (token, platform) => downloadFile("/osquery/shared/installer", `osquery-${platform}`,
-                                               { method: "POST", body: { token, platform }, anonymous: true }),
+  installer: (token, platform, form) => downloadFile("/osquery/shared/installer", `osquery-${platform}`,
+                                                     { method: "POST", body: { token, platform, form }, anonymous: true }),
+  uninstaller: (token, platform, form) => downloadFile("/osquery/shared/uninstaller", `osquery-uninstall-${platform}`,
+                                                       { method: "POST", body: { token, platform, form }, anonymous: true }),
 };
 
 // Directory accounts of the client's Entra tenants (app.identity).
