@@ -40,7 +40,9 @@ from app.osquery.distribution import NoPublicAddress, build_installer, server_ca
 from app.osquery.limits import SlidingWindow
 from app.osquery.packages import DEFAULT_VERSION, PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
 from app.osquery.enrollment import NodeStatus
-from app.osquery.updates import agent_state, new_release
+from app.osquery.rollout import NotAllowed, in_progress
+from app.osquery.rollout import Device as RolloutDevice
+from app.osquery.updates import AgentState, agent_state, new_release
 
 router = APIRouter(prefix="/osquery", tags=["osquery"])
 
@@ -78,6 +80,10 @@ def package_store() -> PackageStore:
     if key not in _stores:
         _stores[key] = PackageStore(*key)
     return _stores[key]
+
+
+class PilotBody(BaseModel):
+    pilot: bool
 
 
 class RotateBody(BaseModel):
@@ -319,6 +325,48 @@ def forget_node(request: Request, node_id: int, user=Depends(require_role("admin
     return {"ok": True}
 
 
+@router.put("/nodes/{node_id}/pilot")
+def set_pilot(request: Request, node_id: int, body: PilotBody, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """A pilot updates before the client's other devices."""
+    describe(request, pilot=body.pilot)
+    return _decision(request, lambda a: a.set_pilot(user["ws"], node_id, body.pilot), db)
+
+
+@router.post("/nodes/{node_id}/update")
+def update_node(request: Request, node_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """The device moves to the client's version at its next visit."""
+    return _decision(request, lambda a: a.ask_update(user["ws"], node_id, user.get("uid")), db)
+
+
+@router.delete("/nodes/{node_id}/update")
+def cancel_node_update(request: Request, node_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    return _decision(request, lambda a: a.cancel_update(user["ws"], node_id), db)
+
+
+@router.post("/rollout/resume")
+def resume_rollout(request: Request, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """Automatic updates go on after failures stopped them."""
+    return _rollout_decision(request, user, db, lambda a: a.resume_rollout(user["ws"], user.get("uid")))
+
+
+@router.post("/rollout/everyone")
+def open_rollout(request: Request, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """Every device updates, without waiting for the pilots."""
+    return _rollout_decision(request, user, db, lambda a: a.open_rollout(user["ws"], user.get("uid")))
+
+
+def _rollout_decision(request: Request, user: dict[str, Any], db: Session, decide) -> dict[str, Any]:
+    administration = _administration(db)
+    try:
+        row = decide(administration)
+    except OsqueryNotEnabled as exc:
+        raise HTTPException(404, str(exc)) from None
+    except NotAllowed as exc:
+        raise HTTPException(409, str(exc)) from None
+    describe(request, version=OsqueryAdministration.version_of(row))
+    return _settings(administration, user["ws"], row)
+
+
 def _decision(request: Request, decide, db: Session) -> dict[str, Any]:
     administration = _administration(db)
     try:
@@ -389,6 +437,8 @@ def _settings(administration: OsqueryAdministration, workspace_id: int, row: mod
         "new_release": new_release(administration._db),
         "auto_update": bool(row.auto_update),
         "updaters": administration.updater_counts(workspace_id),
+        # Where automatic updates stand; None: devices are updated by hand.
+        "rollout": administration.rollout(workspace_id),
         "platforms": _platforms(OsqueryAdministration.version_of(row)),
         "server_ca": server_ca(settings.OSQUERY_SERVER_CA_FILE) is not None,
     }
@@ -404,6 +454,7 @@ def _said(row: models.OsquerySettings | None) -> dict[str, Any]:
 
 
 def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
+    state = agent_state(row.osquery_version, target)
     return {
         "id": row.id,
         "host_identifier": row.host_identifier,
@@ -415,7 +466,11 @@ def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
         "os_version": row.os_version,
         "osquery_version": row.osquery_version,
         "osquery_target": target,  # the version the client chose
-        "agent_state": agent_state(row.osquery_version, target).value,
+        "agent_state": state.value,
+        # Updates before the others; asked to update now; given the update and not heard about it yet.
+        "pilot": bool(row.update_pilot),
+        "update_asked": state is AgentState.OUTDATED and row.update_requested_version == target,
+        "updating": in_progress(RolloutDevice.of(row), target, datetime.now(timezone.utc)),
         # Its update program; None: not installed, the installer must be run again.
         "updater": {"check": row.updater_check, "checked_at": _iso(row.updater_checked_at), "result": row.update_result,
                     "version": row.update_version, "at": _iso(row.update_at)} if row.updater_key_hash else None,

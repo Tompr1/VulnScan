@@ -485,6 +485,23 @@ def _run_migrations(db: Session) -> None:
             ADD COLUMN IF NOT EXISTS update_version VARCHAR(16),
             ADD COLUMN IF NOT EXISTS update_at TIMESTAMPTZ;
         """,
+        # Pilots, stop on failures, "Update now" (app.osquery.rollout).
+        """
+        ALTER TABLE osquery_settings
+            ADD COLUMN IF NOT EXISTS rollout_version VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS rollout_open BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS rollout_since TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS rollout_stopped_at TIMESTAMPTZ;
+        """,
+        """
+        ALTER TABLE osquery_nodes
+            ADD COLUMN IF NOT EXISTS update_reported_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS updater_seen_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS update_sent_version VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS update_sent_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS update_pilot BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS update_requested_version VARCHAR(16);
+        """,
     ]
     for sql in migrations:
         try:
@@ -661,6 +678,15 @@ def _build_probe_watch():
     )
 
 
+def _build_osquery_rollouts():
+    from app.osquery.rollout import RolloutWatch
+    from app.scan_jobs.notifications import ScanNotifier
+    from app.scan_jobs.repository import SqlIntegrationSource
+
+    return RolloutWatch(SessionLocal, ScanNotifier(SqlIntegrationSource(SessionLocal)), lambda: datetime.now(timezone.utc),
+                        settings.public_url)
+
+
 def _build_activity_watch():
     from app.activity.alerts import ChannelAlertSender
     from app.activity.watch import ActivityWatch
@@ -697,6 +723,8 @@ def _schedule_loop():
     osquery_releases = ReleaseWatch(SessionLocal, lambda: datetime.now(timezone.utc), package_base_url=settings.OSQUERY_PACKAGE_BASE_URL)
     osquery_packages = PackageShare(SessionLocal, PackageStore(settings.OSQUERY_PACKAGE_DIR, settings.OSQUERY_PACKAGE_BASE_URL),
                                     settings.OSQUERY_UPDATE_DIR, lambda: datetime.now(timezone.utc))
+
+    osquery_rollouts = _build_osquery_rollouts()
 
     # Counters for time-gated features
     _sla_check_counter = 0       # run every 60 ticks  (60 min)
@@ -735,6 +763,11 @@ def _schedule_loop():
                 osquery_releases.run_if_due()
             except Exception as e_release:
                 logger.warning("osquery release check failed: %s", e_release)
+            # ── osquery updates: pilots first, stopped when they fail ────
+            try:
+                osquery_rollouts.run()
+            except Exception as e_rollout:
+                logger.warning("osquery rollouts not checked: %s", e_rollout)
             # ── Packages the clients' agents will update themselves with ─
             try:
                 osquery_packages.run()

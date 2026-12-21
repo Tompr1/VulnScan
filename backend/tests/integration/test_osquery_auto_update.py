@@ -106,6 +106,7 @@ def test_par_defaut_un_client_met_a_jour_a_la_main(plateforme, admin):
 def test_rien_n_est_propose_hors_du_cas_prevu(plateforme, admin, champs):
     deposer_paquet(plateforme)
     poste = Poste(plateforme, admin, auto_update=True).pret()
+    assert not rien(poste.demander())
 
     assert rien(poste.demander(**champs))
     assert poste.demander("/package", version=NOUVELLE, **champs).status_code == 409
@@ -124,6 +125,7 @@ def test_un_paquet_absent_ou_incomplet_n_est_pas_propose(plateforme, admin, cont
 def test_seul_le_paquet_propose_se_telecharge(plateforme, admin, version):
     deposer_paquet(plateforme)
     poste = Poste(plateforme, admin, auto_update=True).pret()
+    assert not rien(poste.demander())
 
     assert poste.demander("/package", version=version).status_code == 409
 
@@ -170,6 +172,7 @@ def test_les_cles_essayees_au_hasard_et_les_telechargements_sont_limites(session
     poste.agent = TestClient(create_app(plateforme.passerelle, limite(100), failure_limit=limite(3), download_limit=limite(2),
                                         updates=UpdateDelivery(session_factory, plateforme.dossier)), base_url="https://testserver")
 
+    assert poste.demander().text.startswith("action=update")
     telechargements = [poste.demander("/package", version=NOUVELLE).status_code for _ in range(3)]
     essais = [poste.demander(key=AUTRE_CLE).status_code for _ in range(4)]
 

@@ -108,6 +108,17 @@ silent install script; every download is recorded in the activity log.
     with the inventory. A blocked or unapproved device gets nothing.
   - The backend copies the needed packages to `data/osquery/updates`, the only
     folder of `data/` the agent gateway sees, read-only.
+  - Pilots go first: tick *Pilot* on the card of one or a few devices before
+    turning automatic updates on. The others follow once a pilot has run the
+    new version for a day (or with *Update every device now*). Without a
+    pilot, every device updates.
+  - At most 5 devices of a client (or a tenth of them) update at a time.
+  - Updates stop for the client when a pilot fails, or when 3 devices do
+    (fewer in a fleet of 10 or less), and its integrations are told. A device
+    whose osquery stays silent after the update counts as failed; one that is
+    switched off does not. *Resume updates* goes on from there.
+  - *Update now* updates one device at its next visit, within about an hour,
+    even with automatic updates off or stopped.
   - A failed update is shown on the device's card and tried again a day later.
   - Devices installed before this existed need the current installer once.
   - To do without it on a machine: `systemctl disable --now

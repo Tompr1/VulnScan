@@ -191,8 +191,12 @@ update_to() {  # <version> <sha256> <key> <installed>
 
 main() {
   prepare || exit 1
-  # osquery was removed from this device: never bring it back.
-  [ -x "$OSQUERYD" ] || { log "osquery is not installed"; exit 0; }
+  # osquery was removed from this device: never bring it back. Lost in an
+  # update that failed, the platform must know: this call tells it.
+  if [ ! -x "$OSQUERYD" ]; then
+    log "osquery is not installed"
+    [ -n "$(find "$STATUS" -name "update_install_*")" ] || exit 0
+  fi
   rm -rf "$WORK"
   mkdir -p "$WORK"
   trap 'rm -rf "$WORK"' EXIT
@@ -220,8 +224,8 @@ main() {
     exit 1
   fi
   report check ok "$installed"
-  # A version that failed is tried again a day later.
-  if [ -n "$(find "$STATUS" -name "update_*_${version}_*" ! -name "update_updated_*" -mmin -1380 2>/dev/null)" ]; then
+  # A version that failed is tried again a day later, unless an administrator asks.
+  if ! grep -qx "retry=yes" "$WORK/answer" && [ -n "$(find "$STATUS" -name "update_*_${version}_*" ! -name "update_updated_*" -mmin -1380 2>/dev/null)" ]; then
     log "osquery $version failed less than a day ago: waiting"
     exit 0
   fi

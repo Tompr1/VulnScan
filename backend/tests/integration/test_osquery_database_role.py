@@ -21,7 +21,7 @@ from app.osquery.gateway import NodeIdentity, OsqueryGateway
 from app.osquery.enrollment import NodeStatus
 from app.osquery.live.delivery import Answer, LiveDelivery
 from app.osquery.collection import Snapshot
-from app.osquery.packages import DEFAULT_VERSION
+from app.osquery.packages import DEFAULT_VERSION, asset
 from app.osquery.protocol import HostFacts
 from app.osquery.updater import UpdateDelivery
 from tests.fakes import FakeClock
@@ -285,14 +285,31 @@ def test_la_passerelle_reconnait_un_programme_de_mise_a_jour_dans_son_seul_clien
     base.commit()
     mises_a_jour = UpdateDelivery(passerelle_db, "/nulle/part")
 
-    assert mises_a_jour.recognize("clientAaaaaaaaa01", cle) == DEFAULT_VERSION
-    assert mises_a_jour.recognize("clientBbbbbbbbb02", cle) is None
+    assert mises_a_jour.visit("clientAaaaaaaaa01", cle, "linux-deb-x64", "5.23.1").known
+    assert not mises_a_jour.visit("clientBbbbbbbbb02", cle, "linux-deb-x64", "5.23.1").known
+
+
+def test_la_passerelle_donne_une_mise_a_jour_avec_son_seul_role(passerelle_db, base, tmp_path):
+    cle, paquet = "ab" * 32, asset(DEFAULT_VERSION, "linux-deb-x64")
+    (tmp_path / DEFAULT_VERSION).mkdir()
+    with open(tmp_path / DEFAULT_VERSION / paquet.name, "wb") as fichier:
+        fichier.truncate(paquet.size)
+    base.query(models.OsquerySettings).update({"auto_update": True, "rollout_version": DEFAULT_VERSION, "rollout_open": True})
+    base.query(models.OsqueryNode).filter_by(id=1).update({"updater_key_hash": keys.digest(cle), "status": "active"})
+    base.commit()
+
+    offre = UpdateDelivery(passerelle_db, tmp_path).visit("clientAaaaaaaaa01", cle, "linux-deb-x64", "5.23.1").offer
+
+    base.expire_all()
+    noeud = base.get(models.OsqueryNode, 1)
+    assert offre.version == noeud.update_sent_version == DEFAULT_VERSION and noeud.update_sent_at and noeud.updater_seen_at
 
 
 def test_la_passerelle_ne_peut_pas_activer_les_mises_a_jour(passerelle_db):
     with passerelle_db() as session:
         assert refuse(session, "UPDATE osquery_settings SET auto_update = true")
         assert refuse(session, "UPDATE osquery_settings SET osquery_version = '5.22.1'")
+        assert refuse(session, "UPDATE osquery_settings SET rollout_open = true, rollout_stopped_at = NULL")
 
 
 def test_la_passerelle_garde_l_etat_du_programme_avec_son_seul_role(passerelle_db, base):

@@ -23,6 +23,8 @@ its own authenticated channel (query v0_updater):
     update_<result>_<version>_<platform>  its last attempt; <version>: wanted
 
 The date of each file is the date of the event.
+
+Which devices update, and when, is decided by app.osquery.rollout.
 """
 from __future__ import annotations
 
@@ -35,19 +37,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import Row, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db import models
 from app.osquery import keys
-from app.osquery.database import scope_to_client
+from app.osquery.database import lock_client, scope_to_client
 from app.osquery.enrollment import NodeStatus
 from app.osquery.packages import PLATFORM_BY_ID, Asset, PackageStore, PackageUnavailable, UnknownPackage, asset, chosen_version
+from app.osquery.rollout import UPDATED, Device, Stage, at_once, failed_recently, in_progress, stage_of
 from app.osquery.updates import AgentState, agent_state
 
 logger = logging.getLogger("v0cday.osquery.updater")
 
-UPDATED = "updated"
 # What an attempt or a visit can end with: anything else is ignored.
 CHECK_RESULTS = ("ok", "no-contact", "no-downloader", "bad-answer")
 UPDATE_RESULTS = (UPDATED, "download", "digest", "signature", "install", "start")
@@ -116,61 +118,134 @@ class Offer:
     version: str
     asset: Asset
     path: Path
+    asked: bool = False  # by an administrator: even if it failed today
 
     def text(self) -> str:
         """One "name=value" per line: read by a shell script."""
-        return f"action=update\nversion={self.version}\nsha256={self.asset.sha256}\nsize={self.asset.size}\n"
+        return (f"action=update\nversion={self.version}\nsha256={self.asset.sha256}\nsize={self.asset.size}\n"
+                + ("retry=yes\n" if self.asked else ""))
 
 
 NOTHING = "action=none\n"
 
 
-class UpdateDelivery:
-    """Whether a device should update, with the gateway's own rights: it
-    only reads, and only serves the packages the platform put in
-    ``directory`` (PackageShare)."""
+# Between the answer and the end of the download that follows it.
+_DOWNLOAD_WITHIN = timedelta(hours=2)
+_CLIENT_COLUMNS = (_settings.c.id, _settings.c.workspace_id, _settings.c.enabled, _settings.c.auto_update,
+                   _settings.c.osquery_version, _settings.c.rollout_version, _settings.c.rollout_open,
+                   _settings.c.rollout_stopped_at)
 
-    def __init__(self, session_factory: Callable[[], Session], directory: str | Path) -> None:
+
+@dataclass(frozen=True)
+class Visit:
+    """What a request of the update program came to."""
+
+    known: bool
+    offer: Offer | None = None
+
+
+class UpdateDelivery:
+    """Whether a device should update now, with the gateway's own rights: it
+    reads what the platform decided, notes what it hands out, and only serves
+    the packages the platform put in ``directory`` (PackageShare)."""
+
+    def __init__(self, session_factory: Callable[[], Session], directory: str | Path,
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._session_factory = session_factory
         self._directory = Path(directory)
+        self._clock = clock
 
-    def recognize(self, public_id: str, key: str | None) -> str | None:
-        """The version the client of this active device chose, "" when the
-        client updates by hand; None: no such device."""
+    def visit(self, public_id: str, key: str | None, platform: str | None, installed: str | None) -> Visit:
+        """The program asks whether to update. An offer takes one of the
+        client's places until the device says how it went."""
+        with self._session_factory() as db:
+            found = self._device(db, public_id, key)
+            if found is None:
+                return Visit(False)
+            client, node = found
+            now = self._clock()
+            noted: dict[str, object] = {"updater_seen_at": now}
+            offer = self._package(client, node, platform, installed)
+            if offer is not None and (offer.asked or self._has_a_place(db, client, node, now)):
+                noted |= {"update_sent_version": offer.version, "update_sent_at": now}
+            else:
+                offer = None
+            self._note(db, client, node, noted)
+            db.commit()
+        return Visit(True, offer)
+
+    def package(self, public_id: str, key: str | None, platform: str | None, installed: str | None,
+                version: str | None) -> Visit:
+        """The program comes for the package it was just offered."""
+        with self._session_factory() as db:
+            found = self._device(db, public_id, key)
+            if found is None:
+                return Visit(False)
+            client, node = found
+            offer = self._package(client, node, platform, installed)
+            device = Device.of(node)
+            offered = (offer is not None and version == offer.version == device.sent_version and device.sent_at is not None
+                       and self._clock() - device.sent_at < _DOWNLOAD_WITHIN)
+        return Visit(True, offer if offered else None)
+
+    @staticmethod
+    def _device(db: Session, public_id: str, key: str | None) -> tuple[Row, Row] | None:
+        """The active device holding this key at this client's address, and
+        the client; the rest of the transaction is kept to that client."""
         if not key or not _KEY.fullmatch(f"key_{key}"):
             return None
-        with self._session_factory() as db:
-            client = db.execute(
-                select(_settings.c.id, _settings.c.workspace_id, _settings.c.enabled, _settings.c.auto_update,
-                       _settings.c.osquery_version)
-                .where(_settings.c.public_id == public_id)
-            ).first()
-            if client is None or not client.enabled:
-                return None
-            scope_to_client(db, client.workspace_id)
-            known = db.execute(
-                select(_nodes.c.id).where(
-                    _nodes.c.settings_id == client.id, _nodes.c.workspace_id == client.workspace_id,
-                    _nodes.c.updater_key_hash == keys.digest(key), _nodes.c.status == NodeStatus.ACTIVE.value,
-                ).limit(1)
-            ).first()
-        if known is None:
+        client = db.execute(select(*_CLIENT_COLUMNS).where(_settings.c.public_id == public_id)).first()
+        if client is None or not client.enabled:
             return None
-        return chosen_version(client.osquery_version) if client.auto_update else ""
+        scope_to_client(db, client.workspace_id)
+        node = db.execute(
+            select(_nodes).where(
+                _nodes.c.settings_id == client.id, _nodes.c.workspace_id == client.workspace_id,
+                _nodes.c.updater_key_hash == keys.digest(key), _nodes.c.status == NodeStatus.ACTIVE.value,
+            ).limit(1)
+        ).first()
+        return None if node is None else (client, node)
 
-    def offer(self, target: str, platform: str | None, installed: str | None) -> Offer | None:
-        """The package to move to ``target``, if this agent is behind it and
-        the platform has the package ready."""
-        if not target or agent_state(installed, target) is not AgentState.OUTDATED:
+    def _package(self, client: Row, node: Row, platform: str | None, installed: str | None) -> Offer | None:
+        """The package this device may move to, if it is behind the client's
+        version, allowed to update, and the platform has the package ready."""
+        target = chosen_version(client.osquery_version)
+        if agent_state(installed, target) is not AgentState.OUTDATED:
+            return None
+        asked = node.update_requested_version == target
+        if not asked and not _turn_has_come(client, node, target):
             return None
         try:
             pinned = asset(target, platform or "")
         except UnknownPackage:
             return None
         path = shared_path(self._directory, target, pinned)
-        if not _is_whole(path, pinned):
-            return None
-        return Offer(target, pinned, path)
+        return Offer(target, pinned, path, asked) if _is_whole(path, pinned) else None
+
+    @staticmethod
+    def _has_a_place(db: Session, client: Row, node: Row, now: datetime) -> bool:
+        """Few devices update at a time: a failure takes a while to be known."""
+        target = chosen_version(client.osquery_version)
+        if failed_recently(Device.of(node), target, now):
+            return False
+        lock_client(db, client.id)
+        others = db.execute(
+            select(_nodes).where(_nodes.c.workspace_id == client.workspace_id, _nodes.c.settings_id == client.id,
+                                 _nodes.c.status == NodeStatus.ACTIVE.value, _nodes.c.id != node.id)
+        ).all()
+        return sum(in_progress(Device.of(other), target, now) for other in others) < at_once(len(others) + 1)
+
+    @staticmethod
+    def _note(db: Session, client: Row, node: Row, values: dict[str, object]) -> None:
+        db.execute(update(_nodes).where(_nodes.c.id == node.id, _nodes.c.workspace_id == client.workspace_id).values(**values))
+
+
+def _turn_has_come(client: Row, node: Row, target: str) -> bool:
+    """What the rollout says for this device."""
+    if client.rollout_version != target:
+        return False  # a version just chosen: the platform has not started its rollout yet
+    stage = stage_of(client)
+    return stage is Stage.EVERYONE or (stage is Stage.PILOTS and bool(node.update_pilot))
 
 
 def shared_path(directory: Path, version: str, pinned: Asset) -> Path:
@@ -223,15 +298,16 @@ class PackageShare:
         S, N = models.OsquerySettings, models.OsqueryNode
         with self._session_factory() as db:
             rows = (
-                db.query(S.osquery_version, N.osquery_version, N.updater_platform)
+                db.query(S.osquery_version, S.auto_update, N.osquery_version, N.updater_platform, N.update_requested_version)
                 .join(N, N.settings_id == S.id)
-                .filter(S.enabled.is_(True), S.auto_update.is_(True), N.status == NodeStatus.ACTIVE.value,
-                        N.updater_platform.isnot(None))
+                .filter(S.enabled.is_(True), or_(S.auto_update.is_(True), N.update_requested_version.isnot(None)),
+                        N.status == NodeStatus.ACTIVE.value, N.updater_platform.isnot(None))
                 .distinct().all()
             )
         return {
-            (chosen_version(chosen), platform) for chosen, installed, platform in rows
+            (chosen_version(chosen), platform) for chosen, auto_update, installed, platform, requested in rows
             if platform in PLATFORM_BY_ID and agent_state(installed, chosen_version(chosen)) is AgentState.OUTDATED
+            and (auto_update or requested == chosen_version(chosen))
         }
 
 

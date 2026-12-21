@@ -53,6 +53,7 @@ const UPDATE_FAILURES = {
   signature: "the package was not signed by osquery, nothing was installed",
   install:   "the package could not be installed",
   start:     "osquery was installed but did not start",
+  silent:    "osquery no longer answers since the update",
 };
 
 /** One line of the devices' history. */
@@ -70,12 +71,18 @@ export function eventLabel(event) {
       const [version, reason] = (event.detail || "").split(" ");
       return `Update to osquery ${version} failed: ${UPDATE_FAILURES[reason] || reason || "unknown reason"}`;
     }
+    case "update_asked":    return "Asked to update now";
+    case "rollout_stopped": return `Updates to osquery ${versionOf(event)} stopped after failures`;
+    case "rollout_resumed": return `Updates to osquery ${versionOf(event)} resumed`;
+    case "rollout_opened":  return `Updates to osquery ${versionOf(event)} opened to every device`;
     default:            return event?.kind || "—";
   }
 }
 
+const versionOf = event => (event.detail || "").split(" ")[0];
+
 export function isAlarmEvent(event) {
-  return ["refused", "blocked", "agent_update_failed"].includes(event?.kind);
+  return ["refused", "blocked", "agent_update_failed", "rollout_stopped"].includes(event?.kind);
 }
 
 // How long the replaced secret is still accepted, for installers not yet redeployed.
@@ -241,7 +248,7 @@ export function agentLabel(node) {
   const version = node?.osquery_version;
   switch (node?.agent_state) {
     case "up_to_date": return { label: version, tone: "ok", hint: "up to date" };
-    case "outdated":   return { label: `${version} → ${node.osquery_target}`, tone: "bad", hint: `behind: run the osquery ${node.osquery_target} installer on it` };
+    case "outdated":   return { label: `${version} → ${node.osquery_target}`, tone: "bad", hint: node.updater ? "behind" : `behind: run the osquery ${node.osquery_target} installer on it` };
     case "ahead":      return { label: version, tone: "muted", hint: `newer than ${node.osquery_target}, the version chosen for this client` };
     default:           return { label: version || "unknown", tone: "muted", hint: "version not reported yet" };
   }
@@ -274,6 +281,8 @@ export function outdatedNodes(nodes) {
 export function updaterLabel(node) {
   const updater = node?.updater;
   if (!updater) return { text: "not installed: run the current installer once", tone: "muted" };
+  if (node.updating) return { text: `updating to ${node.osquery_target}…`, tone: "ok" };
+  if (node.update_asked) return { text: `asked to update to ${node.osquery_target}: at its next visit, within about an hour while it is on`, tone: "ok" };
   if (updater.result && updater.result !== "updated")
     return { text: `update to ${updater.version} failed: ${UPDATE_FAILURES[updater.result] || updater.result}. Tried again once a day`, tone: "bad", at: updater.at };
   if (updater.check === "no-contact") return { text: "could not reach the platform", tone: "bad", at: updater.checked_at };
@@ -290,4 +299,34 @@ export function updaterNotes(settings) {
   if (failed) notes.push(`The last update failed on ${failed} device${failed === 1 ? "" : "s"}: open ${failed === 1 ? "its card" : "their cards"} to see why.`);
   if (settings?.auto_update && missing) notes.push(`${missing} device${missing === 1 ? " does" : "s do"} not have the update program: run the current installer on ${missing === 1 ? "it" : "them"} once.`);
   return notes;
+}
+
+/** Whether an administrator can ask this device to update now. */
+export function canUpdateNow(node) {
+  return node?.status === "active" && node.agent_state === "outdated" && !!node.updater && !node.update_asked && !node.updating;
+}
+
+/** Where automatic updates stand, in plain words, and what an administrator
+ * can do about it ("resume", "everyone" or nothing). Null: updated by hand. */
+export function rolloutStatus(settings) {
+  const r = settings?.rollout;
+  if (!r) return null;
+  const updating = r.in_progress ? ` ${r.in_progress} updating now.` : "";
+  if (r.stage === "stopped")
+    return { tone: "bad", action: "resume", text: `Stopped: osquery ${r.version} failed on ${count(r.failures.length)}. No other device updates until you resume.` };
+  if (!r.behind) return { tone: "ok", action: null, text: `Every device within reach of updates runs osquery ${r.version}.` };
+  if (r.stage === "pilots") {
+    if (!r.pilots) return { tone: "bad", action: "everyone", text: "Waiting for a pilot, and none is left: choose one, or update every device." };
+    const next = r.opens_at ? ` The others follow after ${new Date(r.opens_at).toLocaleString()} if all goes well.`
+                            : " The others follow a day after the first one succeeds.";
+    return { tone: "ok", action: "everyone", text: `Pilots first: ${r.pilots_updated} of ${r.pilots} updated.${updating}${next}` };
+  }
+  return { tone: "ok", action: null, text: `${count(r.behind)} left to update, at most ${r.at_once} at a time.${updating} Each one updates within a few hours while it is on.` };
+}
+
+const count = n => `${n} device${n === 1 ? "" : "s"}`;
+
+/** The devices a rollout failed on: "PC-12: osquery no longer answers since the update". */
+export function rolloutFailures(settings) {
+  return (settings?.rollout?.failures || []).map(f => ({ id: f.node_id, at: f.at, text: `${f.name}: ${UPDATE_FAILURES[f.reason] || f.reason}` }));
 }

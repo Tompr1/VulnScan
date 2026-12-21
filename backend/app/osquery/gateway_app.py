@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException, Request
@@ -47,7 +48,7 @@ from app.osquery.gateway import NodeIdentity, OsqueryGateway
 from app.osquery.limits import BodyLimit, SlidingWindow
 from app.osquery.live.delivery import ACCELERATE_SECONDS, LiveDelivery, read_answers
 from app.osquery.protocol import HostFacts, invalid
-from app.osquery.updater import NOTHING, Offer, UpdateDelivery
+from app.osquery.updater import NOTHING, Offer, UpdateDelivery, Visit
 
 logger = logging.getLogger("v0cday.osquery.gateway")
 
@@ -187,8 +188,9 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
         await run_in_threadpool(lambda: live.keep(identity, read_answers(body)))
         return {"node_invalid": False}
 
-    async def _offer(public_id: str, request: Request) -> tuple[Offer | None, dict, JSONResponse | None]:
-        """The update for the device whose program signs this request, if any."""
+    async def _offer(public_id: str, request: Request, ask: Callable[[str | None, dict], Visit]
+                     ) -> tuple[Offer | None, dict, JSONResponse | None]:
+        """What ``ask`` gives the device whose program signs this request."""
         _require_secure(request)
         _require_public_id(public_id)
         ip = client_ip(request)
@@ -196,26 +198,27 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
             return None, {}, JSONResponse({"error": "too many failed requests from this address"}, status_code=429)
         body = await _json_body(request)
         key = _str(body.get("key"))
-        target = await run_in_threadpool(updates.recognize, public_id, key)
-        if target is None:
+        if key and not node_limit.allow(f"update:{key}"):
+            return None, body, JSONResponse({"error": "too many requests from this device"}, status_code=429)
+        visit = await run_in_threadpool(ask, key, body)
+        if not visit.known:
             # Not an error for a new device: osquery has not reported its key yet.
             failure_limit.allow(ip)
-            return None, body, None
-        if not node_limit.allow(f"update:{key}"):
-            return None, body, JSONResponse({"error": "too many requests from this device"}, status_code=429)
-        return updates.offer(target, _str(body.get("platform")), _str(body.get("installed"))), body, None
+        return visit.offer, body, None
 
     @app.post("/agent/{public_id}/v1/update")
     async def update(public_id: str, request: Request):
-        offer, _body, refused = await _offer(public_id, request)
+        offer, _body, refused = await _offer(public_id, request, lambda key, body: updates.visit(
+            public_id, key, _str(body.get("platform")), _str(body.get("installed"))))
         return refused or PlainTextResponse(offer.text() if offer else NOTHING)
 
     @app.post("/agent/{public_id}/v1/update/package")
     async def update_package(public_id: str, request: Request):
-        offer, body, refused = await _offer(public_id, request)
+        offer, body, refused = await _offer(public_id, request, lambda key, body: updates.package(
+            public_id, key, _str(body.get("platform")), _str(body.get("installed")), _str(body.get("version"))))
         if refused:
             return refused
-        if offer is None or body.get("version") != offer.version:
+        if offer is None:
             raise HTTPException(409, "no update for this device")
         if not download_limit.allow(str(body.get("key"))):
             return JSONResponse({"error": "too many downloads from this device"}, status_code=429)

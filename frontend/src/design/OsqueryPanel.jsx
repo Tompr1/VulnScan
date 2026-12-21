@@ -8,6 +8,7 @@ import {
   GRACE_OPTIONS, LINK_DURATIONS, agentLabel, agentsSummary, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel,
   filterItems, formatSize, installCommand, isAlarmEvent, linkState, maskedSecret, newerOffered, nodeActions, nodeStatus, osLabel,
   outdatedNodes, platformGroups, shortPlatformLabel, softwareSummary, sortedNodes, updaterLabel, updaterNotes,
+  canUpdateNow, rolloutFailures, rolloutStatus,
 } from "./osqueryModel.js";
 
 // Settings > osquery: the client's PCs, Macs and Linux machines report to the
@@ -65,6 +66,14 @@ export function OsqueryPanel() {
   const approve = async (node) => {
     try { await osqueryApi.approve(node.id); await refresh(); }
     catch (e) { setError(e.message); }
+  };
+
+  // An action of the update buttons, then the panel as it stands.
+  const act = async (action) => {
+    setBusy(true);
+    try { await action(); await refresh(); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
   };
 
   const counts = deviceCounts(settings);
@@ -162,7 +171,7 @@ export function OsqueryPanel() {
 
             {admin && <InstallersSection settings={settings} busy={busy} save={save} setError={setError}/>}
 
-            <AgentVersions settings={settings} admin={admin} busy={busy} save={save}/>
+            <AgentVersions settings={settings} admin={admin} busy={busy} save={save} act={act} open={setOpened}/>
 
             <section style={{display: "flex", flexDirection: "column", gap: 8}}>
               <div style={{display: "flex", alignItems: "center", gap: 12}}>
@@ -198,7 +207,13 @@ export function OsqueryPanel() {
                               {buildLabel(node) && <div style={{fontSize: 11, color: "var(--text-3)"}}>{buildLabel(node)}</div>}
                             </td>
                             <td style={{fontSize: 12.5}}><Tone tone={disk.tone}>{disk.label}</Tone></td>
-                            <td className="mono" style={{fontSize: 12, whiteSpace: "nowrap"}} title={agent.hint}><Tone tone={agent.tone}>{agent.label}</Tone></td>
+                            <td className="mono" style={{fontSize: 12, whiteSpace: "nowrap"}} title={agent.hint}><Tone tone={agent.tone}>{agent.label}</Tone>
+                              {(node.pilot || node.updating || node.update_asked) && (
+                                <div style={{fontSize: 11, color: "var(--text-3)"}}>
+                                  {[node.pilot && "pilot", node.updating ? "updating…" : node.update_asked && "update asked"].filter(Boolean).join(" · ")}
+                                </div>
+                              )}
+                            </td>
                             <td>
                               {link ? <span className={`status ${link.pill}`}>{link.label}</span>
                                     : <span className={`status ${status.pill}`}>{status.label}</span>}
@@ -209,6 +224,10 @@ export function OsqueryPanel() {
                               <td style={{textAlign: "right", whiteSpace: "nowrap"}} onClick={e => e.stopPropagation()}>
                                 {nodeActions(node.status).includes("approve") && (
                                   <button className="btn btn-sm btn-primary" onClick={() => approve(node)}><Icons.Check size={12}/> Approve</button>
+                                )}
+                                {canUpdateNow(node) && (
+                                  <button className="btn btn-ghost btn-icon btn-sm" title={`Update to osquery ${node.osquery_target} now`} aria-label="Update now"
+                                          disabled={busy} onClick={() => act(() => osqueryApi.updateNow(node.id))}><Icons.Download size={13}/></button>
                                 )}
                                 {nodeActions(node.status).includes("block") && (
                                   <button className="btn btn-ghost btn-icon btn-sm" title="Block" aria-label="Block"
@@ -258,10 +277,11 @@ export function OsqueryPanel() {
 
 // Which agents run the version chosen for the client. Those behind update
 // themselves when the client chose so, else the installer is run again on them.
-function AgentVersions({ settings, admin, busy, save }) {
+function AgentVersions({ settings, admin, busy, save, act, open }) {
   const { behind, text } = agentsSummary(settings);
   const offered = newerOffered(settings);
   const release = settings.new_release;
+  const rollout = rolloutStatus(settings);
   return (
     <section style={{display: "flex", flexDirection: "column", gap: 6, fontSize: 13}}>
       <div style={{fontWeight: 600, color: "var(--text-0)"}}>Agent versions</div>
@@ -271,9 +291,6 @@ function AgentVersions({ settings, admin, busy, save }) {
       {updaterNotes(settings).map(note => (
         <div key={note} style={{fontSize: 12.5, color: "var(--sev-high)"}}><Icons.AlertTriangle size={12}/> {note}</div>
       ))}
-      {behind > 0 && settings.auto_update && (
-        <div style={{fontSize: 12, color: "var(--text-3)"}}>They update themselves, usually within two hours while they are on.</div>
-      )}
       {behind > 0 && !settings.auto_update && (
         <div style={{fontSize: 12, color: "var(--text-3)"}}>
           {admin ? "Download the installer above and run it on them" : "An administrator can download the installer to run on them"}: they
@@ -298,10 +315,30 @@ function AgentVersions({ settings, admin, busy, save }) {
           Update agents automatically
           <div style={{fontSize: 12, color: "var(--text-3)"}}>
             Every device behind osquery {settings.osquery_version} installs it on its own. Only official packages are installed, checked first, and
-            never an older version than the one a device has.
+            never an older version than the one a device has. Choose one or a few devices as pilots (open a device below) to
+            update them first: the others wait a day. Everything stops when updates fail.
           </div>
         </span>
       </label>
+      {rollout && (
+        <div style={{padding: "10px 12px", borderRadius: 8, background: "var(--surface-1)", display: "flex", flexDirection: "column", gap: 6}}>
+          <div style={{display: "flex", alignItems: "center", gap: 12}}>
+            <span style={{flex: 1}}><Tone tone={rollout.tone === "bad" ? "bad" : null}>{rollout.text}</Tone></span>
+            {admin && rollout.action === "resume" && (
+              <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => act(osqueryApi.resumeUpdates)}><Icons.Refresh size={12}/> Resume updates</button>
+            )}
+            {admin && rollout.action === "everyone" && (
+              <button className="btn btn-sm" disabled={busy} onClick={() => act(osqueryApi.updateEveryone)}>Update every device now</button>
+            )}
+          </div>
+          {rolloutFailures(settings).slice(0, 10).map(f => (
+            <div key={f.id} style={{fontSize: 12.5, color: "var(--sev-high)"}}>
+              <button className="btn btn-ghost btn-sm" onClick={() => open(f.id)} title="Open this device"><Icons.AlertTriangle size={12}/> {f.text}</button>
+              <span style={{color: "var(--text-3)"}}> {seenText(f.at)}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -539,7 +576,8 @@ export function NodeDrawer({ id, close }) {
                     <dt>Serial number</dt><dd className="mono">{node.hardware_serial || "—"}</dd>
                     <dt>Disk encryption</dt><dd><Tone tone={disk.tone}>{disk.label}</Tone></dd>
                     <dt>osquery</dt><dd><Tone tone={agent.tone}>{agent.label}</Tone> <span style={{color: "var(--text-3)", fontSize: 12}}>{agent.hint}</span></dd>
-                    <dt>Agent updates</dt><dd><Tone tone={updater.tone}>{updater.text}</Tone>{updater.at && <span style={{color: "var(--text-3)", fontSize: 12}}> {seenText(updater.at)}</span>}</dd>
+                    <dt>Agent updates</dt><dd><Tone tone={updater.tone}>{updater.text}</Tone>{updater.at && <span style={{color: "var(--text-3)", fontSize: 12}}> {seenText(updater.at)}</span>}
+                      {isAdmin() && node.status === "active" && <UpdateActions node={node} setNode={setNode} setError={setError}/>}</dd>
                     <dt>Last seen</dt><dd>{seenText(node.last_seen_at)}{node.last_seen_ip ? ` from ${node.last_seen_ip}` : ""}</dd>
                     <dt>Last inventory</dt><dd>{node.last_result_at ? seenText(node.last_result_at) : "not received yet"}</dd>
                     <dt>Host identifier</dt><dd className="mono" style={{fontSize: 11.5}}>{node.host_identifier}</dd>
@@ -595,6 +633,32 @@ export function NodeDrawer({ id, close }) {
         </div>
       </div>
     </>
+  );
+}
+
+// Updating this device now, and whether it updates before the client's others.
+function UpdateActions({ node, setNode, setError }) {
+  const [busy, setBusy] = useState(false);
+  const run = async (action) => {
+    setBusy(true);
+    try { const changed = await action(); setNode(n => ({ ...n, ...changed })); setError(""); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div style={{display: "flex", alignItems: "center", gap: 12, marginTop: 6}}>
+      {canUpdateNow(node) && (
+        <button className="btn btn-sm" disabled={busy} onClick={() => run(() => osqueryApi.updateNow(node.id))}><Icons.Download size={12}/> Update now</button>
+      )}
+      {node.update_asked && !node.updating && (
+        <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => run(() => osqueryApi.cancelUpdate(node.id))}>Cancel the update</button>
+      )}
+      <label style={{display: "flex", alignItems: "center", gap: 6, fontSize: 12.5}} title="A pilot updates before the client's other devices">
+        <input type="checkbox" checked={!!node.pilot} disabled={busy} style={{accentColor: "var(--brand)"}}
+               onChange={e => run(() => osqueryApi.setPilot(node.id, e.target.checked))}/>
+        Pilot: updates first
+      </label>
+    </div>
   );
 }
 

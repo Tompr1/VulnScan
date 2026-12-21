@@ -333,6 +333,32 @@ def test_osquery_desinstalle_n_est_jamais_remis(poste):
     assert fait.returncode == 0 and pc.etat == set() and pc.appels == ""
 
 
+def test_osquery_perdu_par_une_mise_a_jour_ratee_est_signale_a_la_plateforme(poste):
+    pc = poste()
+    pc.proposer()
+    pc.panne("installation-en-panne")
+    pc.lancer()
+    (pc.racine / "outils/osqueryd").unlink()
+    pc.repondre("action=none\n")
+
+    pc.lancer()
+
+    assert json.loads((pc.racine / "demande").read_text())["installed"] == "unknown"
+    assert pc.appels.count("installe ") == 1  # rien n'est réinstallé
+
+
+def test_un_administrateur_peut_faire_reessayer_tout_de_suite(poste):
+    pc = poste()
+    pc.proposer(empreinte="0" * 64)
+    pc.lancer()
+    pc.proposer()
+    pc.repondre((pc.racine / "reponse").read_text() + "retry=yes\n")
+
+    pc.lancer()
+
+    assert "update_updated_5.24.1_linux-deb-x64" in pc.etat
+
+
 def test_la_ca_de_la_plateforme_est_exigee_quand_l_installateur_l_a_apportee(poste):
     pc = poste()
     pc.lancer()

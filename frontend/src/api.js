@@ -541,6 +541,12 @@ export const osqueryApi = {
   approve:      (id)   => api(`/osquery/nodes/${id}/approve`, { method: "POST" }),
   block:        (id)   => api(`/osquery/nodes/${id}/block`, { method: "POST" }),
   forget:       (id)   => api(`/osquery/nodes/${id}`, { method: "DELETE" }),
+  // Updates of osquery itself: pilots, one device now, a rollout to resume or open to all.
+  setPilot:     (id, pilot) => api(`/osquery/nodes/${id}/pilot`, { method: "PUT", body: { pilot } }),
+  updateNow:    (id)   => api(`/osquery/nodes/${id}/update`, { method: "POST" }),
+  cancelUpdate: (id)   => api(`/osquery/nodes/${id}/update`, { method: "DELETE" }),
+  resumeUpdates: ()    => api("/osquery/rollout/resume", { method: "POST" }),
+  updateEveryone: ()   => api("/osquery/rollout/everyone", { method: "POST" }),
   installer:    (platform) => downloadFile(`/osquery/installers/${encodeURIComponent(platform)}`, `osquery-${platform}`),
   links:        ()     => api("/osquery/links"),
   createLink:   (body) => api("/osquery/links", { method: "POST", body }),

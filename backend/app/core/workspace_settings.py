@@ -43,6 +43,8 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, dict[str, bool]] = {
     "account_leak":          {"email": True,  "slack": True,  "webhook": True},
     # A scan probe of the client went offline or came back (app/probes/watch.py)
     "probe_status":          {"email": True,  "slack": True,  "webhook": True},
+    # Automatic osquery updates failed and were stopped (app/osquery/rollout.py)
+    "agent_updates_stopped": {"email": True,  "slack": True,  "webhook": True},
 }
 
 

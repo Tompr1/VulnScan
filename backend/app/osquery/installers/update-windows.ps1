@@ -264,8 +264,12 @@ function Update-Osquery([string]$Version, [string]$Sha256, [string]$Key, [string
 }
 
 function Invoke-Visit {
-    # osquery was removed from this device: never bring it back.
-    if (-not (Test-Path -LiteralPath $Osqueryd)) { Write-Output "osquery is not installed"; return }
+    # osquery was removed from this device: never bring it back. Lost in an
+    # update that failed, the platform must know: this call tells it.
+    if (-not (Test-Path -LiteralPath $Osqueryd)) {
+        Write-Output "osquery is not installed"
+        if (-not (Get-ChildItem -LiteralPath $Status -File | Where-Object { $_.Name.StartsWith("update_install_") })) { return }
+    }
     if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force }
     New-Item -ItemType Directory -Path $Work | Out-Null
     try {
@@ -280,7 +284,7 @@ function Invoke-Visit {
         }
         $answer = @{}
         foreach ($line in [IO.File]::ReadAllLines($answerFile)) {
-            if ($line -cmatch "^(action|version|sha256)=([0-9a-z.]{1,64})$") { $answer[$Matches[1]] = $Matches[2] }
+            if ($line -cmatch "^(action|version|sha256|retry)=([0-9a-z.]{1,64})$") { $answer[$Matches[1]] = $Matches[2] }
         }
         if ($answer["action"] -ceq "none") { Report "check" "ok" $installed; return }
         if ($answer["action"] -cne "update" -or $answer["version"] -notmatch "^\d{1,6}\.\d{1,6}\.\d{1,6}$" -or
@@ -291,13 +295,13 @@ function Invoke-Visit {
             return
         }
         Report "check" "ok" $installed
-        # A version that failed is tried again a day later.
+        # A version that failed is tried again a day later, unless an administrator asks.
         $version = $answer["version"]
         $recent = Get-ChildItem -LiteralPath $Status -File | Where-Object {
             $_.Name.StartsWith("update_") -and $_.Name.Contains("_${version}_") -and
             -not $_.Name.StartsWith("update_updated_") -and $_.LastWriteTimeUtc -gt [DateTime]::UtcNow.AddHours(-23)
         }
-        if ($recent) { Write-Output "osquery $version failed less than a day ago: waiting"; return }
+        if ($recent -and $answer["retry"] -cne "yes") { Write-Output "osquery $version failed less than a day ago: waiting"; return }
         Update-Osquery $version $answer["sha256"] $key $installed
     } finally { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
 }
