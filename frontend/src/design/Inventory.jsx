@@ -3,8 +3,8 @@ import { Icons, Sev, Status, Empty } from "./icons.jsx";
 import { inventoryApi, canEdit, isAdmin } from "../api.js";
 import { ContextSummary } from "./BusinessContext.jsx";
 import {
-  PLATFORMS, SOURCES, ageText, appsNote, compareDevices, compareIssues, describeChange, evidencePairs,
-  filterBySeverity, filterBySource, platformLabel, ruleLabel, severityRank, sourceLabel, summarizeFleet,
+  PLATFORMS, SOURCES, ageText, appsNote, compareDevices, compareIssues, cveCheckLabel, describeChange, evidencePairs,
+  filterApps, filterBySeverity, filterBySource, isCveChecked, platformLabel, ruleLabel, severityRank, sourceLabel, summarizeFleet,
 } from "./inventoryModel.js";
 
 // Device inventory collected from Intune and from the client's osquery agents
@@ -370,7 +370,9 @@ function IssueBody({ issue }) {
 
 function AppList({ apps, note }) {
   const [q, setQ] = useState("");
-  const shown = apps.filter(a => !q || `${a.name} ${a.publisher || ""}`.toLowerCase().includes(q.toLowerCase()));
+  const [check, setCheck] = useState("");
+  const shown = filterApps(apps, q, check);
+  const checked = apps.filter(isCveChecked).length;
   return (
     <div className="card">
       <div className="card-head">
@@ -378,21 +380,32 @@ function AppList({ apps, note }) {
           <Icons.Search size={14} className="icon"/>
           <input placeholder="Search applications…" value={q} onChange={e => setQ(e.target.value)}/>
         </div>
-        <span style={{fontSize: 12, color: "var(--text-3)"}}>{shown.length} of {apps.length}</span>
+        <select className="form-input" style={{width: 190}} value={check} onChange={e => setCheck(e.target.value)} aria-label="CVE check">
+          <option value="">All applications</option>
+          <option value="checked">Checked for CVEs</option>
+          <option value="unchecked">Not checked</option>
+        </select>
+        <span style={{marginLeft: "auto", fontSize: 12, color: "var(--text-3)"}}>{shown.length} of {apps.length}</span>
       </div>
+      {checked < apps.length && (
+        <div style={{padding: "10px 16px", fontSize: 12.5, color: "var(--text-2)"}}>
+          <Icons.AlertTriangle size={12}/> {apps.length - checked} of {apps.length} applications are not checked against known CVEs: no issue on them does not mean they are safe.
+        </div>
+      )}
       {apps.length > 0 && note && <div style={{padding: "10px 16px", fontSize: 12.5, color: "var(--text-2)"}}><Icons.Info size={12}/> {note}</div>}
       <div className="card-body flush">
         {apps.length === 0 ? (
           <Empty icon={Icons.Layers} title="No application reported" body={note}/>
         ) : (
           <table className="tbl">
-            <thead><tr><th>Application</th><th style={{width: 200}}>Version</th><th>Publisher</th></tr></thead>
+            <thead><tr><th>Application</th><th style={{width: 200}}>Version</th><th>Publisher</th><th style={{width: 180}}>Known CVEs</th></tr></thead>
             <tbody>
               {shown.map((a, n) => (
                 <tr key={`${a.name}-${a.version}-${n}`}>
                   <td style={{color: "var(--text-0)"}}>{a.name}</td>
                   <td className="mono" style={{fontSize: 12}}>{a.version || "—"}</td>
                   <td className="muted" style={{fontSize: 12}}>{a.publisher || "—"}</td>
+                  <td style={{fontSize: 12, color: isCveChecked(a) ? "var(--text-2)" : "var(--sev-medium)"}}>{cveCheckLabel(a.cve_check)}</td>
                 </tr>
               ))}
             </tbody>
@@ -414,6 +427,7 @@ function DeviceProperties({ device: d, openDevice }) {
     ["Ownership", d.ownership || "—"],
     ["Compliance", d.compliance_state || "—"],
     ["Encrypted", yesNo(d.is_encrypted)],
+    ...(d.kernel_version ? [["Running kernel", d.kernel_version]] : []),
     ["Security patch level", d.security_patch_level || "—"],
     ["Last check-in", d.last_check_in_at ? new Date(d.last_check_in_at).toLocaleString() : "—"],
     ["First seen", d.first_seen_at ? new Date(d.first_seen_at).toLocaleString() : "—"],

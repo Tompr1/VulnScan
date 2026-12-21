@@ -360,6 +360,13 @@ def _run_migrations(db: Session) -> None:
         """
         CREATE INDEX IF NOT EXISTS ix_inventory_devices_merged_into_id ON inventory_devices (merged_into_id);
         """,
+        # Linux packages checked against their distribution's advisories (app.inventory.linux).
+        """
+        ALTER TABLE inventory_devices ADD COLUMN IF NOT EXISTS kernel_version VARCHAR(128);
+        """,
+        """
+        ALTER TABLE inventory_device_apps ADD COLUMN IF NOT EXISTS source VARCHAR(512);
+        """,
         # Directory accounts of an Entra tenant (app.identity; the account
         # tables themselves come from create_all).
         """

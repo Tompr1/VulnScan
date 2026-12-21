@@ -79,7 +79,7 @@ QUERIES: tuple[Query, ...] = (
           "SELECT name, version, arch, source, status, maintainer FROM deb_packages;",
           SOFTWARE, LINUX),
     Query("v0_rpm_packages",
-          "SELECT name, version, release, epoch, arch, vendor FROM rpm_packages;",
+          "SELECT name, version, release, epoch, arch, vendor, source FROM rpm_packages;",
           SOFTWARE, LINUX),
     Query("v0_chrome_extensions",
           "SELECT users.username, chrome_extensions.browser_type, chrome_extensions.name, chrome_extensions.identifier, "
@@ -286,12 +286,16 @@ def software(snapshots: dict[str, list[dict[str, str]]]) -> list[dict[str, str]]
         status = row.get("status", "")
         if status and not status.endswith(" installed"):  # removed, configuration files left
             continue
-        items.append(_item("deb package", row.get("name"), row.get("version"), row.get("maintainer"), row.get("arch")))
+        items.append(_item("deb package", row.get("name"), row.get("version"), row.get("maintainer"), row.get("arch"),
+                           row.get("source")))
     for row in snapshots.get("v0_rpm_packages") or []:
+        if row.get("name") == "gpg-pubkey":  # a repository's signing key, not software
+            continue
         version = "-".join(p for p in (row.get("version"), row.get("release")) if p)
         if row.get("epoch") not in (None, "", "0"):
             version = f"{row['epoch']}:{version}"
-        items.append(_item("rpm package", row.get("name"), version, row.get("vendor"), row.get("arch")))
+        items.append(_item("rpm package", row.get("name"), version, row.get("vendor"), row.get("arch"),
+                           _rpm_source(row.get("source"))))
     return sorted((i for i in items if i["name"]), key=lambda i: (i["name"].lower(), i["version"]))
 
 
@@ -307,8 +311,17 @@ def extensions(snapshots: dict[str, list[dict[str, str]]]) -> list[dict[str, str
     return sorted((i for i in items if i["name"]), key=lambda i: (i["name"].lower(), i["browser"], i["user"]))
 
 
-def _item(kind: str, name: str | None, version: str | None, vendor: str | None, arch: str | None = None) -> dict[str, str]:
-    return {"kind": kind, "name": name or "", "version": version or "", "vendor": vendor or "", "arch": arch or ""}
+def _item(kind: str, name: str | None, version: str | None, vendor: str | None, arch: str | None = None,
+          source: str | None = None) -> dict[str, str]:
+    return {"kind": kind, "name": name or "", "version": version or "", "vendor": vendor or "", "arch": arch or "",
+            "source": source or ""}
+
+
+def _rpm_source(file_name: str | None) -> str:
+    """"openssl-3.0.7-27.el9.src.rpm", written as dpkg names a source
+    package: "openssl (3.0.7-27.el9)"."""
+    parts = (file_name or "").removesuffix(".src.rpm").rsplit("-", 2)
+    return f"{parts[0]} ({parts[1]}-{parts[2]})" if len(parts) == 3 else ""
 
 
 def _extension(row: dict[str, str], browser: str) -> dict[str, str]:

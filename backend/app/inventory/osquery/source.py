@@ -146,6 +146,7 @@ def _device(node: models.OsqueryNode, rows: Rows) -> tuple[Device, int]:
         manufacturer=(system.get("hardware_vendor") or "")[:255] or None,
         serial_number=node.hardware_serial or None,
         is_encrypted={collection.ENCRYPTED: True, collection.NOT_ENCRYPTED: False}.get(node.disk_encryption or ""),
+        kernel_version=node.kernel_version if platform is Platform.LINUX else None,
         last_check_in_at=_utc(node.last_seen_at),
         apps=apps,
     ), skipped
@@ -172,7 +173,7 @@ def _apps(rows: Rows) -> tuple[tuple[InstalledApp, ...], int]:
     for item in collection.software(macos):
         publisher = None if item["kind"] == "macOS app" else item["vendor"]  # a bundle id is no publisher
         try:
-            app = InstalledApp(item["name"][:512], item["version"][:255], (publisher or "")[:512])
+            app = InstalledApp(item["name"][:512], item["version"][:255], (publisher or "")[:512], item["source"][:512])
         except ValueError:
             skipped += 1
             continue

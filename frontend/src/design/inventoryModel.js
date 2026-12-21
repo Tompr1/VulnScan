@@ -75,13 +75,34 @@ export function sourceLabel(source) {
 
 /** Why a device shows no application, or what its list does not say. */
 export function appsNote(device) {
-  if (device.platform === "linux" && device.apps.length) {
-    return "Linux packages are listed but not checked for updates or CVEs yet: only the system's release is.";
+  if (device.platform === "linux" && device.apps.length && !device.apps.some(a => a.cve_check === "distribution")) {
+    return "This distribution's security advisories are not available: its packages are not checked against known CVEs.";
   }
   if (device.apps.length) return "";
   return (device.sources || [])[0] === "osquery"
     ? "osquery has not sent this device's software yet."
     : "Intune reports installed applications for Windows, macOS and corporate mobile devices only.";
+}
+
+/** What an application is compared with to find its CVEs. Not checked is
+ * said as such: it must not read as "no known CVE". */
+export function cveCheckLabel(check) {
+  if (check === "nvd") return "Checked (NVD)";
+  if (check === "distribution") return "Checked (distribution)";
+  return "Not checked";
+}
+
+export function isCveChecked(app) {
+  return app.cve_check === "nvd" || app.cve_check === "distribution";
+}
+
+/** Applications of a device by search text and check status ("" = all,
+ * "checked", "unchecked"). */
+export function filterApps(apps, text, check) {
+  const wanted = text.trim().toLowerCase();
+  return apps.filter(a =>
+    (!wanted || `${a.name} ${a.publisher || ""}`.toLowerCase().includes(wanted))
+    && (!check || isCveChecked(a) === (check === "checked")));
 }
 
 export function platformLabel(platform) {

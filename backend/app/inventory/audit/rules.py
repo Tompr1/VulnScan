@@ -7,14 +7,17 @@ objects. Adding a check is adding a class to ``default_rules()``.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 
 from app.inventory.audit.base import AuditContext, AuditIssue, DeviceRule
-from app.inventory.audit.cves import SoftwareVulnerabilities, summarize
+from app.inventory.audit.cves import KnownVulnerability, SoftwareVulnerabilities, summarize
 from app.inventory.audit.fleet import FleetVersion, app_family, newest_apps
 from app.inventory.audit.lifecycle import SupportCycle, is_older, is_precise_enough
 from app.inventory.audit.products import InstalledRelease, identify_app, identify_os
 from app.inventory.domain import Device, InstalledApp, Platform
+from app.inventory.linux.packages import PackageVulnerability, VulnerablePackage
+from app.inventory.linux.releases import DEBIAN, REDHAT, UBUNTU
 from app.risk.severity import Severity
 
 
@@ -211,10 +214,113 @@ class VulnerableSoftwareRule:
         )
 
 
+class VulnerablePackageRule:
+    """Known CVEs on the packages of a Linux distribution, when it has
+    published the fix. One issue per source package (one update fixes the
+    packages built from it), and a single one for all those whose fix is only
+    in Ubuntu Pro: updating does nothing for them."""
+
+    MAX_LISTED = 15
+    # A kernel months behind misses thousands of fixes: the most urgent ones
+    # are linked to the finding, its title gives the number.
+    MAX_LINKED = 300
+    CVE_PAGES = {
+        DEBIAN: "https://security-tracker.debian.org/tracker/{}",
+        UBUNTU: "https://ubuntu.com/security/{}",
+        REDHAT: "https://access.redhat.com/security/cve/{}",
+    }
+
+    def evaluate(self, device: Device, context: AuditContext) -> list[AuditIssue]:
+        found = context.linux_packages.for_device(device)
+        issues = [self._issue(package) for package in found if not package.paid]
+        paid = [package for package in found if package.paid]
+        return issues + ([self._paid_issue(paid)] if paid else [])
+
+    def _issue(self, package: VulnerablePackage) -> AuditIssue:
+        vulnerabilities, exploited = package.vulnerabilities, package.exploited
+        label = f"{'Linux kernel' if package.is_kernel else package.name} {package.version}"
+        count = len(vulnerabilities)
+        headline = f"{label} has {count} known {'vulnerability' if count == 1 else 'vulnerabilities'}"
+        if exploited:
+            headline += f", {len(exploited)} actively exploited"
+        return AuditIssue(
+            rule="os_vulnerable" if package.is_kernel else "app_vulnerable",
+            subject=f"linux:{'kernel' if package.is_kernel else package.name}" + (":kev" if exploited else ""),
+            title=headline,
+            description="\n".join([
+                f"{package.release.label} has published fixes for {label}:", *summarize(vulnerabilities, self.MAX_LISTED)]),
+            remediation=_exploited_first(exploited) + self._update(package),
+            evidence=(
+                ("Installed", label),
+                ("Packages", _listed(package.installed)),
+                ("Fixed in", package.fixed_in),
+                ("Known vulnerabilities", str(count)),
+                ("Actively exploited (CISA KEV)", _listed(tuple(v.cve_id for v in exploited)) or "none"),
+                ("Source", f"{package.release.label} security advisories"),
+            ),
+            **self._ratings(package.release.distribution, vulnerabilities),
+        )
+
+    def _paid_issue(self, packages: list[VulnerablePackage]) -> AuditIssue:
+        urgent = {v.cve_id: v for package in packages for v in package.vulnerabilities}
+        vulnerabilities = sorted(urgent.values(), key=lambda v: v.urgency)
+        exploited = [v for v in vulnerabilities if v.kev]
+        release, count = packages[0].release, len(packages)
+        ratings = self._ratings(release.distribution, vulnerabilities)
+        if not exploited and ratings["severity"] != "low":
+            ratings["severity"] = "medium"  # nothing to install without a subscription
+        return AuditIssue(
+            rule="app_vulnerable",
+            subject="linux:ubuntu-pro" + (":kev" if exploited else ""),
+            title=f"{count} {'package has' if count == 1 else 'packages have'} security fixes only available in Ubuntu Pro",
+            description="\n".join([
+                f"{release.label} fixes these packages only for machines attached to Ubuntu Pro: "
+                f"{_listed(tuple(p.name for p in packages), 40)}.", *summarize(vulnerabilities, self.MAX_LISTED)]),
+            remediation=_exploited_first(exploited) + "Attach the machine to Ubuntu Pro (`pro attach`, free for personal use on a "
+                        "few machines) then update it, or remove the packages it does not need.",
+            evidence=(
+                ("Packages", _listed(tuple(f"{p.name} {p.version}" for p in packages), 40)),
+                ("Known vulnerabilities", str(len(vulnerabilities))),
+                ("Source", f"{release.label} security advisories"),
+            ),
+            **ratings,
+        )
+
+    def _ratings(self, distribution: str, vulnerabilities: Sequence[PackageVulnerability]) -> dict:
+        exploited = any(v.kev for v in vulnerabilities)
+        scores = [v.record.cvss for v in vulnerabilities if v.record.cvss is not None]
+        # The distribution knows how the package is built and used: a CVE it
+        # rates low stays low.
+        rated = [v for v in vulnerabilities if not v.minor]
+        rated_scores = [v.record.cvss for v in rated if v.record.cvss is not None]
+        severity = _cve_severity(max(rated_scores, default=None), exploited) if rated or exploited else Severity.LOW.value
+        page = self.CVE_PAGES.get(distribution, "https://nvd.nist.gov/vuln/detail/{}")
+        return {
+            "severity": severity,
+            "references": tuple(page.format(v.cve_id) for v in vulnerabilities[:5]),
+            "cve": vulnerabilities[0].cve_id,
+            "cves": tuple(v.cve_id for v in vulnerabilities[: self.MAX_LINKED]),
+            "cvss": max(scores, default=None),
+            "is_kev": exploited,
+        }
+
+    @staticmethod
+    def _update(package: VulnerablePackage) -> str:
+        if package.newer_kernel:
+            return (f"Restart the device: kernel {package.newer_kernel} is installed but {package.version} is still running. "
+                    f"Then check that {package.fixed_in} or later is in use.")
+        if package.is_kernel:
+            command = "dnf upgrade 'kernel*'" if package.release.uses_rpm else "apt update && apt full-upgrade"
+            return f"Update the kernel to {package.fixed_in} or later (`{command}`), then restart the device."
+        names = " ".join(package.installed[:8])
+        command = f"dnf upgrade {names}" if package.release.uses_rpm else f"apt update && apt install --only-upgrade {names}"
+        return f"Update {package.name} to {package.fixed_in} or later: `{command}`."
+
+
 def default_rules() -> list[DeviceRule]:
     return [
         OsSupportRule(), OsUpdateRule(), AndroidPatchLevelRule(), AppSupportRule(), AppUpdateRule(),
-        VulnerableSoftwareRule(),
+        VulnerableSoftwareRule(), VulnerablePackageRule(),
     ]
 
 
@@ -263,16 +369,24 @@ def _cve_remediation(found: SoftwareVulnerabilities) -> str:
         action = f"Update {software.identity.title} to {fixed_in} or later."
     else:
         action = f"Update {software.identity.title} to its latest version (see each CVE for the fixed release)."
-    exploited = found.exploited
+    return _exploited_first(found.exploited) + action
+
+
+def _exploited_first(exploited: Sequence[KnownVulnerability | PackageVulnerability]) -> str:
     if not exploited:
-        return action
+        return ""
     dues = sorted(v.kev.due_date for v in exploited if v.kev.due_date)
     verb = "is" if len(exploited) == 1 else "are"
     urgency = f"{len(exploited)} of these CVEs {verb} exploited by attackers (CISA KEV): patch first"
     urgency += f"; CISA remediation deadline {dues[0].isoformat()}." if dues else "."
     if any(v.kev.ransomware for v in exploited):
         urgency += " Used in ransomware campaigns."
-    return f"{urgency}\n\n{action}"
+    return f"{urgency}\n\n"
+
+
+def _listed(names: tuple[str, ...], limit: int = 12) -> str:
+    more = len(names) - limit
+    return ", ".join(names[:limit]) + (f" and {more} more" if more > 0 else "")
 
 
 def _support_end(cycle: SupportCycle) -> tuple[str, str]:

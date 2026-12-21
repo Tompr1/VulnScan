@@ -44,6 +44,9 @@ class InstalledApp:
     name: str
     version: str | None = None
     publisher: str | None = None
+    # Linux: the source package it is built from, as dpkg writes it ("glibc",
+    # "util-linux (2.39.3-9)"); None when it bears the same name and version.
+    source: str | None = None
 
     def __post_init__(self) -> None:
         name = (self.name or "").strip()
@@ -52,6 +55,7 @@ class InstalledApp:
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "version", (self.version or "").strip() or None)
         object.__setattr__(self, "publisher", (self.publisher or "").strip() or None)
+        object.__setattr__(self, "source", (self.source or "").strip() or None)
 
     @property
     def key(self) -> str:
@@ -76,6 +80,7 @@ class Device:
     compliance_state: str | None = None
     is_encrypted: bool | None = None
     security_patch_level: str | None = None  # Android
+    kernel_version: str | None = None  # Linux: the kernel running (uname -r)
     last_check_in_at: datetime | None = None
     apps: tuple[InstalledApp, ...] = field(default=(), compare=False)
 
@@ -97,7 +102,8 @@ class Device:
     def auditable_apps(self) -> tuple[InstalledApp, ...]:
         """Applications whose version says whether they are up to date. Not a
         Linux distribution's packages: it backports fixes without changing
-        the upstream version, so comparing them would report false CVEs."""
+        the upstream version, so comparing them would report false CVEs (its
+        own advisories are used instead: app.inventory.linux)."""
         return () if self.platform is Platform.LINUX else self.apps
 
 

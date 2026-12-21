@@ -16,6 +16,8 @@ from app.inventory.audit.fleet import FleetBaseline
 from app.inventory.audit.lifecycle import CatalogUnavailableError, SupportCatalog, SupportCycle
 from app.inventory.audit.products import InstalledRelease
 from app.inventory.domain import Device
+from app.inventory.linux.advisories import InMemoryLinuxAdvisories, LinuxAdvisories
+from app.inventory.linux.packages import LinuxPackageIndex
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,7 @@ class AuditContext:
     fleet: FleetBaseline
     policy: AuditPolicy = field(default_factory=AuditPolicy)
     vulnerabilities: VulnerabilityIndex = field(default_factory=VulnerabilityIndex.empty)
+    linux_packages: LinuxPackageIndex = field(default_factory=LinuxPackageIndex.empty)
 
 
 class DeviceRule(Protocol):
@@ -86,10 +89,12 @@ class DeviceRule(Protocol):
 @dataclass(frozen=True)
 class ReferenceData:
     """What devices are compared with, for one workspace: support lifecycle,
-    CVE catalog and CISA KEV. ``notes`` are known gaps (KEV dataset missing,
-    NVD history import still running…) reported with the audit."""
+    CVE catalog, Linux distributions' advisories and CISA KEV. ``notes`` are
+    known gaps (KEV dataset missing, NVD history import still running…)
+    reported with the audit."""
 
     lifecycle: SupportCatalog
     cves: CveCatalog
     kev: KevCatalog
     notes: tuple[str, ...] = ()
+    linux: LinuxAdvisories = field(default_factory=InMemoryLinuxAdvisories)

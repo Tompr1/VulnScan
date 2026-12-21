@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -19,16 +20,20 @@ from sqlalchemy.orm import Session
 from app.core.workspace_settings import INVENTORY_ALERTS_KEY, get_workspace_setting
 from app.db import models
 from app.inventory.alerts import AlertSettings, KnownIssue
+from app.inventory.audit.coverage import cve_check
 from app.inventory.audit.service import AuditedDevice, AuditRun
 from app.inventory.changes import DeviceChange
 from app.inventory.domain import Device, InstalledApp, InventorySnapshot, Platform
+from app.inventory.linux.advisories import SqlLinuxAdvisories
+from app.inventory.linux.packages import source_of
+from app.inventory.linux.releases import release_of
 from app.risk.severity import Severity
 
 SessionFactory = Callable[[], Session]
 
 _DEVICE_FIELDS = (
     "name", "os_name", "os_version", "model", "manufacturer", "serial_number", "user_principal_name",
-    "ownership", "compliance_state", "is_encrypted", "security_patch_level",
+    "ownership", "compliance_state", "is_encrypted", "security_patch_level", "kernel_version",
 )
 _MAX_CHANGES_ON_DETAIL = 200
 # Job statuses whose findings are stored: an audit still running, or whose
@@ -100,7 +105,8 @@ class SqlInventoryRepository:
                     synchronize_session=False
                 )
             db.add_all(
-                models.InventoryDeviceApp(device_id=rows[d.external_id].id, name=a.name[:512], version=a.version, publisher=a.publisher)
+                models.InventoryDeviceApp(device_id=rows[d.external_id].id, name=a.name[:512], version=a.version, publisher=a.publisher,
+                                          source=a.source)
                 for d in snapshot.devices
                 for a in d.apps
             )
@@ -183,7 +189,7 @@ class SqlInventoryReadModel:
                 "removed_at": _iso(row.removed_at),
                 "last_audit": _audit_summary(audit),
                 "issues": issues_of(db, models.Finding.device_id, row.id, audit.job_id) if audit else [],
-                "apps": [{"name": a.name, "version": a.version, "publisher": a.publisher} for a in apps],
+                "apps": _apps_with_cve_check(db, row, apps),
                 "changes": [
                     {"kind": c.kind, "subject": c.subject, "before": c.before, "after": c.after, "detected_at": _iso(c.detected_at)}
                     for c in changes
@@ -380,8 +386,26 @@ def _apps_by_device(db: Session, device_ids: list[int]) -> dict[int, list[Instal
     apps: dict[int, list[InstalledApp]] = defaultdict(list)
     if device_ids:
         for app in db.query(models.InventoryDeviceApp).filter(models.InventoryDeviceApp.device_id.in_(device_ids)):
-            apps[app.device_id].append(InstalledApp(app.name, app.version, app.publisher))
+            apps[app.device_id].append(InstalledApp(app.name, app.version, app.publisher, app.source))
     return apps
+
+
+def _apps_with_cve_check(db: Session, row: models.InventoryDevice, rows: Iterable[models.InventoryDeviceApp]) -> list[dict[str, Any]]:
+    """The device's applications, each with what it is compared with to find
+    its CVEs ("none": it is not checked)."""
+    apps = [InstalledApp(a.name, a.version, a.publisher, a.source) for a in rows]
+    device = _device_of(row, apps)
+    release, in_advisories = release_of(device), frozenset()
+    if release is not None:
+        advisories = SqlLinuxAdvisories(lambda: nullcontext(db))
+        if advisories.is_loaded(release):
+            in_advisories = advisories.packages_among(release, {source_of(a)[0] for a in apps})
+        else:
+            release = None
+    return [
+        {"name": a.name, "version": a.version, "publisher": a.publisher, "cve_check": cve_check(device, a, release, in_advisories).value}
+        for a in apps
+    ]
 
 
 def _device_of(row: models.InventoryDevice, apps: Sequence[InstalledApp]) -> Device:
@@ -411,6 +435,7 @@ def _device_summary(row: models.InventoryDevice) -> dict[str, Any]:
         "compliance_state": row.compliance_state,
         "is_encrypted": row.is_encrypted,
         "security_patch_level": row.security_patch_level,
+        "kernel_version": row.kernel_version,
         "last_check_in_at": _iso(row.last_check_in_at),
         "last_seen_at": _iso(row.last_seen_at),
     }

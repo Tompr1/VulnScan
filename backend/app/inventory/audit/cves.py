@@ -25,7 +25,7 @@ from app.cve.kev import InMemoryKevCatalog, KevCatalog, KevEntry
 from app.cve.matcher import CveCatalog, CveRecord, InMemoryCveCatalog, ProductCandidate, find_vulnerabilities
 from app.cve.version_cmp import parse as parse_version
 from app.inventory.audit.lifecycle import leading_version
-from app.inventory.domain import Device, Platform
+from app.inventory.domain import Device, InstalledApp, Platform
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,14 @@ class SoftwareIdentity:
 
     title: str
     cpes: tuple[tuple[str, str, str], ...]  # (part, vendor, product)
+    # The version of the installed program is in its name ("Python 3.12.4
+    # (64-bit)"), its version field being the installer's ("3.12.4150.0").
+    version_in_name: bool = False
+    # Only version ranges count. The catalog keeps "3.15.0" of a CVE that
+    # names "3.15.0 beta 2": the final release would inherit it.
+    ranges_only: bool = False
+    # The platforms its CVEs are about; empty = any.
+    platforms: tuple[Platform, ...] = ()
 
     @property
     def key(self) -> str:
@@ -88,6 +96,123 @@ APP_CPES: tuple[tuple[re.Pattern[str], SoftwareIdentity], ...] = tuple(
     )
 )
 
+_VERSION_IN_NAME = re.compile(r"\d+\.\d+(?:\.\d+)*")
+_DISTRIBUTION_PUBLISHER = re.compile(r"ubuntu|debian|@canonical\.com|red hat|rocky enterprise|almalinux|fedora", re.IGNORECASE)
+
+
+def _desktop(title: str, *cpes: str, version_in_name: bool = False, only: Platform | None = None) -> SoftwareIdentity:
+    return SoftwareIdentity(title, _app(title, *cpes).cpes, version_in_name, ranges_only=True, platforms=(only,) if only else ())
+
+
+# Windows and macOS programs. Each CPE has CVEs since 2023 with version ranges
+# comparable with what programs report (checked against NVD, 2026-12-21).
+# Left out, so shown as not checked rather than wrongly clean or vulnerable:
+# - Brave, Opera, Vivaldi: Chromium's CVEs are not filed under their name;
+# - Visual Studio, SQL Server, Ivanti Secure Access, AutoCAD, Lenovo Vantage:
+#   they report another numbering than the one of NVD's ranges;
+# - Teams, OneDrive, GlobalProtect, Zscaler, OpenVPN Connect, Windows App: ranges differ
+#   by platform, which the CVE catalog does not keep;
+# - ScreenConnect, Zabbix, Wazuh: their CVEs are mostly the server's, devices
+#   have the client;
+# - Jenkins: a patched LTS release is inside the range of the weekly ones.
+DESKTOP_APP_CPES: tuple[tuple[re.Pattern[str], SoftwareIdentity], ...] = tuple(
+    (re.compile(pattern), identity)
+    for pattern, identity in (
+        # Languages, runtimes and servers
+        (r"^python \d+\.\d+\.\d+ \(", _desktop("Python", "python:python", version_in_name=True)),
+        (r"^go programming language\b", _desktop("Go", "golang:go")),
+        (r"^microsoft (\.net|windows desktop) runtime - \d", _desktop(".NET", "microsoft:.net", version_in_name=True)),
+        (r"^microsoft asp\.net core \d+\.\d+\.\d+ - shared framework", _desktop("ASP.NET Core", "microsoft:asp.net_core", version_in_name=True)),
+        (r"^apache tomcat \d", _desktop("Apache Tomcat", "apache:tomcat")),
+        (r"^mysql server \d", _desktop("MySQL Server", "oracle:mysql_server", "oracle:mysql")),
+        (r"^mariadb \d", _desktop("MariaDB Server", "mariadb:mariadb")),
+        (r"^postgresql \d+\s*$", _desktop("PostgreSQL", "postgresql:postgresql")),
+        (r"^(microsoft )?sql server management studio\b(?!.*language)", _desktop("SQL Server Management Studio", "microsoft:sql_server_management_studio")),
+        (r"^postman\b(?!.*agent)", _desktop("Postman", "postman:postman")),
+        (r"^cursor( \(user\))?$", _desktop("Cursor", "anysphere:cursor")),
+        # 3 and later: "1.1.1w" loses its letter, the patch level, to the pattern.
+        (r"^openssl ([3-9]|\d\d)\.\d+\.\d+\b.*bit\)", _desktop("OpenSSL", "openssl:openssl", version_in_name=True)),
+        (r"^tortoisegit\b(?!.*language)", _desktop("TortoiseGit", "tortoisegit:tortoisegit")),
+        (r"^jetbrains toolbox\b", _desktop("JetBrains Toolbox", "jetbrains:toolbox")),
+        (r"^powertoys\b", _desktop("Microsoft PowerToys", "microsoft:powertoys")),
+        (r"^ollama\b", _desktop("Ollama", "ollama:ollama")),
+        (r"^nmap \d", _desktop("Nmap", "nmap:nmap")),
+        (r"^xcode$", _desktop("Xcode", "apple:xcode", only=Platform.MACOS)),
+        # Remote access and VPN
+        (r"^tightvnc\b", _desktop("TightVNC", "tightvnc:tightvnc")),
+        (r"^ultravnc\b", _desktop("UltraVNC", "uvnc:ultravnc")),
+        (r"^mremoteng\b", _desktop("mRemoteNG", "mremoteng:mremoteng")),
+        (r"^rustdesk\b", _desktop("RustDesk", "rustdesk:rustdesk")),
+        (r"^splashtop streamer\b", _desktop("Splashtop Streamer", "splashtop:streamer", only=Platform.WINDOWS)),
+        (r"^openvpn \d+\.\d+", _desktop("OpenVPN", "openvpn:openvpn", version_in_name=True)),
+        (r"^(dell )?sonicwall netextender\b", _desktop("SonicWall NetExtender", "sonicwall:netextender", only=Platform.WINDOWS)),
+        (r"^remote desktop$", _desktop("Remote Desktop client", "microsoft:remote_desktop_client", only=Platform.WINDOWS)),
+        (r"^mobaxterm\b", _desktop("MobaXterm", "mobatek:mobaxterm")),
+        # Agents and backup
+        (r"^veeam agent for microsoft windows$", _desktop("Veeam Agent for Windows", "veeam:veeam_agent_for_windows")),
+        (r"^veeam backup & replication$", _desktop("Veeam Backup & Replication", r"veeam:veeam_backup_\&_replication")),
+        (r"^(splunk )?universal ?forwarder$", _desktop("Splunk Universal Forwarder", "splunk:universal_forwarder")),
+        (r"^eset endpoint security$", _desktop("ESET Endpoint Security", "eset:endpoint_security", only=Platform.WINDOWS)),
+        # Documents, images and files
+        (r"^foxit (pdf )?reader\b", _desktop("Foxit PDF Reader", "foxit:pdf_reader")),
+        (r"^foxit pdf editor\b", _desktop("Foxit PDF Editor", "foxit:pdf_editor")),
+        (r"^sumatrapdf\b", _desktop("SumatraPDF", "sumatrapdfreader:sumatrapdf")),
+        (r"^irfanview\b(?!.*plugin)", _desktop("IrfanView", "irfanview:irfanview")),
+        (r"^gimp\b", _desktop("GIMP", "gimp:gimp")),
+        (r"^inkscape\b", _desktop("Inkscape", "inkscape:inkscape")),
+        (r"^blender\b", _desktop("Blender", "blender:blender")),
+        (r"^adobe creative cloud$", _desktop("Adobe Creative Cloud", "adobe:creative_cloud", "adobe:creative_cloud_desktop_application")),
+        (r"^adobe photoshop( cc)?( \d{4})?$", _desktop("Adobe Photoshop", "adobe:photoshop")),
+        (r"^adobe illustrator( cc)?( \d{4})?$", _desktop("Adobe Illustrator", "adobe:illustrator")),
+        (r"^adobe indesign( cc)?( \d{4})?$", _desktop("Adobe InDesign", "adobe:indesign")),
+        (r"^adobe premiere pro( cc)?( \d{4})?$", _desktop("Adobe Premiere Pro", "adobe:premiere_pro")),
+        (r"^adobe after effects( cc)?( \d{4})?$", _desktop("Adobe After Effects", "adobe:after_effects")),
+        (r"^peazip\b", _desktop("PeaZip", "peazip:peazip")),
+        (r"^calibre( 64bit)?$", _desktop("calibre", "calibre-ebook:calibre")),
+        (r"^obsidian$", _desktop("Obsidian", "obsidian:obsidian")),
+        (r"^qbittorrent\b", _desktop("qBittorrent", "qbittorrent:qbittorrent")),
+        (r"^nextcloud( desktop client)?$", _desktop("Nextcloud Desktop", "nextcloud:desktop")),
+        # Browsers, messaging, media, passwords
+        (r"^safari$", _desktop("Safari", "apple:safari", only=Platform.MACOS)),
+        (r"^itunes$", _desktop("iTunes", "apple:itunes", only=Platform.WINDOWS)),
+        (r"^signal( \d[\d.]*)?$", _desktop("Signal Desktop", "signal:signal-desktop")),
+        (r"^keepassxc\b", _desktop("KeePassXC", "keepassxc:keepassxc")),
+        (r"^bitwarden$", _desktop("Bitwarden", "bitwarden:bitwarden")),
+        (r"^1password$", _desktop("1Password", "1password:1password", only=Platform.MACOS)),
+        # Virtual machines
+        (r"^vmware workstation\b", _desktop("VMware Workstation", "vmware:workstation")),
+        (r"^vmware fusion$", _desktop("VMware Fusion", "vmware:fusion", only=Platform.MACOS)),
+        (r"^vmware tools$", _desktop("VMware Tools", "vmware:tools")),
+        # Not "ranges only": Oracle names each affected release exactly.
+        (r"^(oracle (vm )?)?virtualbox\b(?!.*(guest|extension))", _app("Oracle VirtualBox", "oracle:vm_virtualbox")),
+        (r"^parallels desktop$", _desktop("Parallels Desktop", "parallels:parallels_desktop", only=Platform.MACOS)),
+        (r"^vagrant$", _desktop("Vagrant", "hashicorp:vagrant")),
+        # Tools of PC makers
+        (r"^dell supportassist$", _desktop("Dell SupportAssist", "dell:supportassist_for_home_pcs")),
+        (r"^dell supportassist for business pcs$", _desktop("Dell SupportAssist for Business PCs", "dell:supportassist_for_business_pcs")),
+        (r"^dell command \| update\b", _desktop("Dell Command | Update", "dell:command_update")),
+        (r"^hp support assistant$", _desktop("HP Support Assistant", "hp:support_assistant")),
+        (r"^lenovo system update$", _desktop("Lenovo System Update", "lenovo:system_update")),
+        (r"^intel(®|\(r\))? driver &&? support assistant$", _desktop("Intel Driver & Support Assistant", r"intel:driver_\&_support_assistant")),
+    )
+)
+
+# Linux packages of a vendor's own repository, by package name.
+LINUX_APP_CPES: dict[str, SoftwareIdentity] = {
+    "google-chrome-stable": _desktop("Google Chrome", "google:chrome"),
+    "microsoft-edge-stable": _desktop("Microsoft Edge", "microsoft:edge_chromium"),
+    "firefox": _desktop("Mozilla Firefox", "mozilla:firefox"),
+    "thunderbird": _desktop("Mozilla Thunderbird", "mozilla:thunderbird"),
+    "code": _desktop("Visual Studio Code", "microsoft:visual_studio_code"),
+    "zoom": _desktop("Zoom Workplace", "zoom:workplace_desktop", "zoom:zoom"),
+    "teamviewer": _desktop("TeamViewer", "teamviewer:teamviewer"),
+    "anydesk": _desktop("AnyDesk", "anydesk:anydesk"),
+    "nodejs": _desktop("Node.js", "nodejs:node.js"),
+    "nginx": _desktop("nginx", "nginx:nginx"),
+    "mysql-community-server": _desktop("MySQL Server", "oracle:mysql_server", "oracle:mysql"),
+    "mariadb-server": _desktop("MariaDB Server", "mariadb:mariadb"),
+}
+
 # Windows releases are separate NVD products, ranged by full build number
 # ("versionEndExcluding": "10.0.22631.6060").
 WINDOWS_BUILDS: dict[str, tuple[str, str]] = {
@@ -131,15 +256,48 @@ def installed_software(device: Device) -> list[InstalledSoftware]:
     if system is not None:
         found.append(system)
     for app in device.auditable_apps:
-        identity = identify_software(app.name)
-        if identity is not None and app.version:
-            found.append(InstalledSoftware(identity, app.version, app.name))
+        identity = identify_software(app.name, device.platform)
+        version = usable_version(identity, app) if identity else None
+        if version:
+            found.append(InstalledSoftware(identity, version, app.name))
+    if device.platform is Platform.LINUX:
+        for app in device.apps:
+            identity = identify_linux_app(app)
+            if identity is not None and app.version:
+                found.append(InstalledSoftware(identity, _upstream_version(app.version), app.name))
     return list(dict.fromkeys(found))  # same identity and version once
 
 
-def identify_software(name: str) -> SoftwareIdentity | None:
+def identify_software(name: str, platform: Platform | None = None) -> SoftwareIdentity | None:
+    """``platform``: a phone's application may share the name of a desktop
+    one, not its versions."""
     lowered = name.strip().lower()
-    return next((identity for pattern, identity in APP_CPES if pattern.search(lowered)), None)
+    table = APP_CPES if platform in (Platform.IOS, Platform.ANDROID) else (*APP_CPES, *DESKTOP_APP_CPES)
+    return next((
+        identity for pattern, identity in table
+        if pattern.search(lowered) and (not identity.platforms or platform in identity.platforms)
+    ), None)
+
+
+def usable_version(identity: SoftwareIdentity, app: InstalledApp) -> str | None:
+    if identity.version_in_name:
+        found = _VERSION_IN_NAME.search(app.name)
+        return found.group() if found else None
+    return app.version
+
+
+def identify_linux_app(app: InstalledApp) -> SoftwareIdentity | None:
+    """Packages of a vendor's own repository keep its upstream versions, that
+    NVD ranges describe; those of the distribution do not."""
+    identity = LINUX_APP_CPES.get(app.name.lower())
+    if identity is None or _DISTRIBUTION_PUBLISHER.search(app.publisher or ""):
+        return None
+    return identity
+
+
+def _upstream_version(package_version: str) -> str:
+    """"1:131.0.6778.204-1" -> "131.0.6778.204"."""
+    return re.split(r"[-~+]", package_version.split(":")[-1])[0]
 
 
 def _operating_system(device: Device) -> InstalledSoftware | None:
@@ -236,6 +394,8 @@ class VulnerabilityIndex:
     def _match(self, software: InstalledSoftware) -> tuple[KnownVulnerability, ...]:
         by_cve: dict[str, KnownVulnerability] = {}
         for hit in find_vulnerabilities(self._catalog, software.identity.candidates(software.version)):
+            if software.identity.ranges_only and hit.match.versions.is_unbounded:
+                continue
             if _names_a_version(hit.match) and hit.record.cve_id not in by_cve:
                 by_cve[hit.record.cve_id] = KnownVulnerability(hit.record, hit.match, self._kev.get(hit.record.cve_id))
         return tuple(sorted(by_cve.values(), key=lambda v: v.urgency))

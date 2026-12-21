@@ -254,3 +254,17 @@ def test_un_appareil_est_silencieux_passe_le_delai_de_contact():
     assert connectivity(MAINTENANT - collection.ONLINE_WINDOW + timedelta(seconds=1), MAINTENANT) == "online"
     assert connectivity(MAINTENANT - collection.ONLINE_WINDOW, MAINTENANT) == "silent"
     assert connectivity((MAINTENANT - timedelta(minutes=1)).replace(tzinfo=None), MAINTENANT) == "online"
+
+
+@pytest.mark.parametrize("fichier, attendue", [
+    ("openssl-3.0.7-27.el9.src.rpm", "openssl (3.0.7-27.el9)"), ("python3.12-pip-23.2.1-4.el9.src.rpm", "python3.12-pip (23.2.1-4.el9)"),
+    ("(none)", ""), ("", ""), (None, ""),
+])
+def test_le_paquet_source_rpm_est_ecrit_comme_celui_de_dpkg(fichier, attendue):
+    [paquet] = software({"v0_rpm_packages": [{"name": "x", "version": "1", "release": "1", "source": fichier}]})
+
+    assert paquet["source"] == attendue
+
+
+def test_les_cles_de_signature_rpm_ne_sont_pas_des_logiciels():
+    assert software({"v0_rpm_packages": [{"name": "gpg-pubkey", "version": "fd431d51", "release": "4ae0493b"}]}) == []

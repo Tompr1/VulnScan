@@ -220,7 +220,7 @@ def test_la_liste_et_la_fiche_d_un_appareil_sont_disponibles(client, session_fac
     detail = client.get(f"/inventory/devices/{devices[0]['id']}").json()
 
     assert [d["name"] for d in devices] == ["PC-COMPTA-04"]
-    assert detail["apps"] == [{"name": "Google Chrome", "version": "128.0", "publisher": None}]
+    assert detail["apps"] == [{"name": "Google Chrome", "version": "128.0", "publisher": None, "cve_check": "nvd"}]
     assert detail["changes"][0]["kind"] == "device_enrolled"
 
 

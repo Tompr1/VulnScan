@@ -469,6 +469,30 @@ class CveSyncState(Base):
     synced_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class LinuxAdvisoryFeed(Base):
+    """The security advisories of one Linux release ("debian:bookworm"), shared
+    by every client and refreshed by the audits (app.inventory.linux)."""
+
+    __tablename__ = "linux_advisory_feeds"
+    release: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    packages: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)  # why the last refresh failed
+
+
+class LinuxAdvisoryPackage(Base):
+    """The CVEs fixed in one package of a release: [[cve, fixed version, cvss,
+    minor, module stream], …]."""
+
+    __tablename__ = "linux_advisory_packages"
+    __table_args__ = (UniqueConstraint("release", "package", name="uq_linux_advisory_package"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    release: Mapped[str] = mapped_column(String(64))
+    package: Mapped[str] = mapped_column(String(255))
+    fixes_json: Mapped[str] = mapped_column(Text, default="[]")
+
+
 class ThreatIntelCve(Base):
     """One CVE of the Threat Intel page: NVD, CISA KEV, EPSS and vendor
     advisories fused by the datasets worker (app.threat_intel.aggregator),
@@ -559,6 +583,7 @@ class InventoryDevice(Base):
     compliance_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
     is_encrypted: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     security_patch_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    kernel_version: Mapped[str | None] = mapped_column(String(128), nullable=True)  # Linux
     last_check_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -587,6 +612,7 @@ class InventoryDeviceApp(Base):
     name: Mapped[str] = mapped_column(String(512))
     version: Mapped[str | None] = mapped_column(String(255), nullable=True)
     publisher: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(512), nullable=True)  # Linux: source package
 
 
 class InventoryDeviceChange(Base):

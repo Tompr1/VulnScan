@@ -867,9 +867,10 @@ known issues follow it. If the agent goes silent for too long, the Intune
 record takes its place again. Placeholder serial numbers ("To Be Filled By
 O.E.M.") match nothing.
 
-Packages of Linux distributions are listed but not compared with CVEs or newer
-versions: distributions fix their packages without changing the upstream
-version, so the comparison would be wrong. The system's own release is checked.
+Packages of Linux distributions are compared with their distribution's own
+security advisories, not with NVD: distributions fix their packages without
+changing the upstream version, so NVD's ranges would report false CVEs. See
+*Linux packages* below.
 
 ### Entra ID connection
 
@@ -888,7 +889,8 @@ The platform signs in to Microsoft Graph as an **Entra ID application**
 
 The secret is stored encrypted and never returned by the API. The worker
 needs outbound HTTPS to `login.microsoftonline.com`, `graph.microsoft.com`
-and `endoflife.date`. Intune syncs always run on the master, never on a probe.
+and `endoflife.date` (and to the hosts of *Linux packages* below when the fleet
+has Linux machines). Intune syncs always run on the master, never on a probe.
 
 ### Sync and audit
 
@@ -920,13 +922,43 @@ list and page show the issues of the latest completed audit.
 
 Known CVEs come from the NVD catalog (version ranges) and the shared CISA
 KEV dataset. Covered: Windows 10/11 by build, macOS, iOS, iPadOS, and a curated
-list of applications whose NVD entries carry version ranges (Chrome, Edge,
-Firefox, Thunderbird, 7-Zip, Notepad++, VLC, Adobe Acrobat/Reader, Zoom, WinRAR,
-Git, Wireshark, VS Code, FortiClient, PowerShell, PuTTY, WinSCP, FileZilla,
-KeePass, Node.js, TeamViewer, AnyDesk, LibreOffice, Docker Desktop, Cisco Secure
-Client — `backend/app/inventory/audit/cves.py`). Not covered: Microsoft 365 /
-Office, Java and Citrix Workspace (NVD gives no comparable build range), Android
+list of about 90 applications whose NVD entries carry version ranges comparable
+with what devices report (`backend/app/inventory/audit/cves.py`): browsers,
+Adobe and Foxit, archivers, Python, .NET, Node.js, database servers, remote
+access and VPN clients, virtual machines, PC makers' update tools… Not covered:
+Microsoft 365 / Office, Java, Citrix Workspace, Brave, Teams, GlobalProtect,
+Zscaler, Visual Studio, SQL Server (the reasons are in that file), Android
 (fixed by security patch level, see `android_patch_outdated`).
+
+The *Applications* tab of a device says for each application whether it is
+**checked** (against NVD, or the distribution's advisories) or **not checked**,
+and filters on it: no issue on an application nobody checks does not mean it is
+safe. The API gives it as `cve_check` (`nvd`, `distribution`, `none`).
+
+**Linux packages** (`backend/app/inventory/linux/`): each package is compared,
+in dpkg's or rpm's own version order, with the version its distribution fixed
+the CVE in.
+
+| Distribution | Advisories | Host the worker needs (HTTPS) |
+|---|---|---|
+| Debian | Debian security tracker | `security-tracker.debian.org` |
+| Ubuntu | Canonical OVAL, one file per release | `security-metadata.canonical.com` |
+| Red Hat Enterprise Linux, Rocky Linux, AlmaLinux | vendor advisories, OSV format | `osv-vulnerabilities.storage.googleapis.com` |
+
+- The audit downloads the advisories of the releases found in the fleet, at most
+  once a day (2 to 33 MB each). Whole documents are fetched: nothing about the
+  devices is sent. When a download fails the previous ones are kept, and the
+  audit says so once they are 3 days old.
+- One finding per source package, with the command to run. A CVE the
+  distribution rates minor stays `low`, unless it is in CISA KEV.
+- Only the running kernel is judged. When a newer one is already installed, the
+  finding asks for a restart.
+- Fixes only available in Ubuntu Pro make a single finding per machine.
+- Limits: a CVE without a published fix is not reported; packages of
+  third-party repositories are *not checked*, except a few known vendors
+  (Chrome, Edge, VS Code, MariaDB…) compared with NVD; RHEL extended support
+  (EUS) fixes are not known; other distributions (Fedora, CentOS Stream, Oracle
+  Linux, Amazon Linux, openSUSE, Mint) are *not checked*.
 
 **Alerts** (`backend/app/inventory/alerts.py`): after each audit, the client's
 integrations (Slack, Teams, e-mail, webhook) get ONE message listing the

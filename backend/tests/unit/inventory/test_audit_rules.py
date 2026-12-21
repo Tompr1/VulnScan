@@ -2,6 +2,7 @@
 Audit rules, fleet baseline and DeviceAuditor — on plain Device objects,
 with a canned endoflife.date catalog (no network).
 """
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -18,6 +19,8 @@ from app.inventory.audit.rules import (
     default_rules,
 )
 from app.inventory.domain import Device, InstalledApp, Platform
+from app.inventory.linux.advisories import InMemoryLinuxAdvisories
+from app.inventory.linux.feeds import Fix
 from tests.unit.inventory.eol_fixtures import StaticSupportCatalog, reference_data
 
 TODAY = date(2026, 11, 21)
@@ -425,3 +428,32 @@ def test_les_paquets_d_une_distribution_linux_ne_sont_pas_juges_sur_leur_version
 
     assert evaluate(AppUpdateRule(), vieux, *parc) == [] and evaluate(AppSupportRule(), vieux) == []
     assert context(vieux, *parc).fleet.newest_app(ancien) is None
+
+
+# ── Paquets Linux dans l'audit complet ───────────────────────────────────────
+
+SERVEUR = Device("id-linux", "srv", Platform.LINUX, os_name="Ubuntu", os_version="24.04 (Noble)", apps=(InstalledApp("openssl", "3.0-1", "Ubuntu"),))
+
+
+def avec_avis(avis):
+    return replace(reference_data(), linux=avis)
+
+
+def test_l_audit_signale_les_paquets_linux_vulnerables_et_ce_qui_manque():
+    avis = InMemoryLinuxAdvisories({"ubuntu:noble": {"openssl": [Fix("CVE-2026-1001", "3.0-2", 7.7)]}}, notes=["Avis vieux de 4 jours."])
+
+    outcome = auditor().audit([SERVEUR], avec_avis(avis))
+
+    assert "linux:openssl" in {issue.subject for issue in outcome.issues["id-linux"]}
+    assert outcome.notes == ("Avis vieux de 4 jours.",) and not outcome.complete
+
+
+def test_des_avis_linux_illisibles_n_empechent_pas_le_reste_de_l_audit():
+    class AvisEnPanne(InMemoryLinuxAdvisories):
+        def prepare(self, releases):
+            raise ConnectionError("database unreachable")
+
+    outcome = auditor().audit([SERVEUR, windows("10.0.22631.4317")], avec_avis(AvisEnPanne()))
+
+    assert "os_unsupported" in {issue.rule for issues in outcome.issues.values() for issue in issues}
+    assert outcome.notes == ("The Linux security advisories could not be read: Linux packages were not checked against known CVEs.",)

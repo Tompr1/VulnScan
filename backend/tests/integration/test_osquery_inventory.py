@@ -508,3 +508,22 @@ def test_supprimer_intune_laisse_les_appareils_osquery(api, session_factory, cli
 
     [pc] = api.get("/inventory/devices").json()
     assert pc["sources"] == ["osquery"]
+
+
+def test_un_serveur_linux_garde_son_noyau_et_l_origine_de_ses_paquets(session_factory, client_1, db):
+    noeud(db, hostname="srv", platform="ubuntu", os_name="Ubuntu", os_version="24.04 LTS (Noble Numbat)", os_build=None, kernel_version="6.8.0-31-generic",
+          resultats={"v0_deb_packages": [{"name": "libssl3t64", "version": "3.0.13-0ubuntu3", "source": "openssl", "maintainer": "Ubuntu", "status": "install ok installed"}]})
+    synchroniser(session_factory, OSQUERY)
+
+    [audite] = SqlInventoryRepository(session_factory).devices_to_audit(OSQUERY)
+    fiche = SqlInventoryReadModel(session_factory).device_detail(1, liste(session_factory)[0]["id"])
+
+    assert audite.device.kernel_version == fiche["kernel_version"] == "6.8.0-31-generic"
+    assert [(a.name, a.source) for a in audite.device.apps] == [("libssl3t64", "openssl")]
+
+
+def test_un_poste_windows_n_a_pas_de_noyau_affiche(session_factory, client_1, db):
+    noeud(db, kernel_version="10.0.26100.2605")
+    synchroniser(session_factory, OSQUERY)
+
+    assert liste(session_factory)[0].get("kernel_version") is None
