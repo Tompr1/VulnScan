@@ -11,6 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.db import models
+from app.osquery.enrollment import NodeStatus
+from app.osquery.gateway import NodeIdentity
 from app.osquery.gateway_app import create_app
 from app.osquery.limits import SlidingWindow
 from tests.fakes import FakeClock
@@ -294,3 +296,62 @@ def test_le_resume_d_un_appareil_ne_reprend_rien_d_un_autre_appareil_du_client(p
     assert fiches[UUID]["kernel_version"] == "6.8.0-51-generic"
     assert (fiches[UUID]["os_build"], fiches[UUID]["disk_encryption"]) == (None, None)
     assert fiches["autre-uuid"]["os_build"] == "26100.2605"
+
+
+# ── Premier inventaire ───────────────────────────────────────────────────────
+
+def rythmes(appareil):
+    return {nom: e["interval"] for nom, e in appareil.config().json()["schedule"].items()}
+
+
+def vieillir(db, **dates):
+    db.query(models.OsqueryNode).update(dates)
+    db.commit()
+
+
+def test_un_nouvel_appareil_envoie_tout_a_la_minute_puis_ralentit_requete_par_requete(plateforme, admin):
+    appareil, _ = inscrit(plateforme, admin)
+
+    avant = rythmes(appareil)
+    appareil.envoyer(instantane("v0_os_version", [{"name": "Windows 11", "platform": "windows"}]), instantane("v0_programs", []))
+    apres = rythmes(appareil)
+
+    assert set(avant.values()) == {60}
+    # Une réponse vide est une réponse ; les requêtes d'un autre système ne sont pas attendues.
+    assert (apres["v0_programs"], apres["v0_os_version"], apres["v0_deb_packages"]) == (3600, 3600, 3600)
+    assert (apres["v0_disk_windows"], apres["v0_system_info"]) == (60, 60)
+
+
+def test_une_requete_qui_echoue_ne_tourne_pas_chaque_minute_pour_toujours(plateforme, admin, db):
+    appareil, _ = inscrit(plateforme, admin)
+    vieillir(db, last_enrolled_at=datetime.now(timezone.utc) - timedelta(minutes=61))
+
+    assert set(rythmes(appareil).values()) == {3600}
+
+
+def test_un_appareil_approuve_longtemps_apres_son_inscription_envoie_aussi_son_inventaire_vite(plateforme, admin, db):
+    appareil, _ = inscrit(plateforme, admin, require_approval=True)
+    vieillir(db, last_enrolled_at=datetime.now(timezone.utc) - timedelta(days=3))
+
+    admin.post(f"/osquery/nodes/{noeud_id(admin)}/approve")
+
+    assert set(rythmes(appareil).values()) == {60}
+
+
+def test_l_inventaire_d_un_autre_appareil_ne_ralentit_pas_un_nouveau(plateforme, admin):
+    ancien, config = inscrit(plateforme, admin)
+    ancien.envoyer(*WINDOWS)
+    reponse = plateforme.inscrire(config, secret(admin), hote="99999999-0042-3510-8051-b4c04f4a4d32")
+
+    nouveau = Appareil(plateforme, config, reponse.json()["node_key"])
+
+    assert set(rythmes(nouveau).values()) == {60}
+
+
+def test_rien_n_est_attendu_d_un_appareil_non_approuve(plateforme, admin, db):
+    inscrit(plateforme, admin, require_approval=True)
+    row = db.query(models.OsqueryNode).one()
+
+    identite = NodeIdentity(row.id, row.workspace_id, row.settings_id, row.host_identifier, NodeStatus.PENDING)
+
+    assert plateforme.passerelle.awaited_queries(identite) == frozenset()

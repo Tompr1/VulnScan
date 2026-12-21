@@ -9,7 +9,7 @@ import pytest
 from app.osquery import collection
 from app.osquery.collection import (
     ENCRYPTED, MAX_ROWS, MAX_VALUE, NOT_ENCRYPTED, QUERIES, UNKNOWN, agent_config, connectivity, extensions, last_error,
-    latest_snapshots, software, summarize,
+    latest_snapshots, missing_queries, software, summarize,
 )
 
 MAINTENANT = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -54,6 +54,32 @@ def test_les_extensions_de_navigateur_sont_lues_pour_chaque_utilisateur():
 
     for nom in ("v0_chrome_extensions", "v0_firefox_addons", "v0_safari_extensions"):
         assert "CROSS JOIN" in planning[nom]["query"] and "USING (uid)" in planning[nom]["query"]
+
+
+def test_les_requetes_attendues_partent_a_la_minute_les_autres_au_rythme_normal():
+    planning = agent_config(active=True, interval_seconds=3600, awaited={"v0_programs"})["schedule"]
+
+    assert planning.pop("v0_programs")["interval"] == 60
+    assert {e["interval"] for e in planning.values()} == {3600}
+
+
+def test_un_appareil_en_attente_ne_recoit_rien_meme_si_des_requetes_sont_attendues():
+    assert agent_config(active=False, interval_seconds=3600, awaited={"v0_programs"}) == {"schedule": {}}
+
+
+@pytest.mark.parametrize("plateforme, logiciels", [
+    ("windows", {"v0_programs"}), ("darwin", {"v0_apps"}), ("ubuntu", {"v0_deb_packages", "v0_rpm_packages"}),
+    ("rhel", {"v0_deb_packages", "v0_rpm_packages"}),
+    (None, {"v0_programs", "v0_apps", "v0_deb_packages", "v0_rpm_packages"}),
+])
+def test_on_n_attend_d_un_appareil_que_les_requetes_de_son_systeme(plateforme, logiciels):
+    assert {q.name for q in missing_queries(plateforme, (), (collection.SOFTWARE,))} == logiciels
+
+
+def test_une_requete_deja_recue_n_est_plus_attendue():
+    noms = {q.name for q in missing_queries("windows", {"v0_programs"})}
+
+    assert "v0_programs" not in noms and "v0_os_version" in noms
 
 
 # ── Lecture des résultats ────────────────────────────────────────────────────

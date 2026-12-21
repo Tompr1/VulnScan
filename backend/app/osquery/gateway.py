@@ -121,6 +121,27 @@ class OsqueryGateway:
                 db.commit()
             return NodeIdentity(row.id, client.workspace_id, client.settings_id, row.host_identifier, NodeStatus(row.status))
 
+    def awaited_queries(self, identity: NodeIdentity) -> frozenset[str]:
+        """What is still missing from the first inventory of a device that
+        has just enrolled, or was just approved; nothing later on."""
+        if identity.status != NodeStatus.ACTIVE:
+            return frozenset()
+        with self._session_factory() as db:
+            scope_to_client(db, identity.workspace_id)
+            node = db.execute(
+                select(_nodes.c.platform, _nodes.c.last_enrolled_at, _nodes.c.decided_at)
+                .where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
+            ).first()
+            if node is None:
+                return frozenset()
+            since = max(_utc(m) for m in (node.last_enrolled_at, node.decided_at) if m is not None)
+            if self._clock() - since >= collection.FIRST_INVENTORY_WINDOW:
+                return frozenset()
+            received = set(db.execute(
+                select(_results.c.query_name).where(_results.c.node_id == identity.id, _results.c.workspace_id == identity.workspace_id)
+            ).scalars())
+        return frozenset(q.name for q in collection.missing_queries(node.platform, received))
+
     def store_results(self, identity: NodeIdentity, snapshots: dict[str, Snapshot]) -> int:
         """Keep the latest snapshot of each query of an active device, and
         what its system snapshots say about it. Returns the snapshots kept:

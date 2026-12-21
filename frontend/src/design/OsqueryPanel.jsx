@@ -411,7 +411,7 @@ function Tone({ tone, children }) {
 }
 
 // What one device sent: system, disk, software and browser extensions.
-function NodeDrawer({ id, close }) {
+export function NodeDrawer({ id, close }) {
   const [node, setNode] = useState(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("system");

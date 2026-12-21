@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Icons, Sev, Status, Empty } from "./icons.jsx";
-import { inventoryApi, canEdit, isAdmin } from "../api.js";
+import { inventoryApi, osqueryApi, canEdit, isAdmin } from "../api.js";
 import { ContextSummary } from "./BusinessContext.jsx";
 import {
   PLATFORMS, SOURCES, ageText, appsNote, compareDevices, compareIssues, cveCheckLabel, describeChange, evidencePairs,
   filterApps, filterBySeverity, filterBySource, isCveChecked, platformLabel, ruleLabel, severityRank, sourceLabel, summarizeFleet,
 } from "./inventoryModel.js";
+import { NodeDrawer } from "./OsqueryPanel.jsx";
+import { sortedUnlisted, unlistedNeedsAction, unlistedNote, unlistedTitle } from "./osqueryModel.js";
 
 // Device inventory collected from Intune and from the client's osquery agents
 // (one entry per machine, whoever reports it), audited after each sync:
@@ -39,6 +41,8 @@ export function ErrorLine({ error }) {
 function DeviceList({ openDevice }) {
   const [devices, setDevices] = useState([]);
   const [connections, setConnections] = useState([]);
+  const [unlisted, setUnlisted] = useState([]);     // enrolled in osquery, not in the inventory yet
+  const [agentId, setAgentId] = useState(null);     // the one whose card is open
   const [platform, setPlatform] = useState("");
   const [severity, setSeverity] = useState("");
   const [source, setSource] = useState("");
@@ -50,12 +54,14 @@ function DeviceList({ openDevice }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [list, conns] = await Promise.all([
+      const [list, conns, waiting] = await Promise.all([
         inventoryApi.listDevices({ platform, q: search }),
         inventoryApi.listConnections(),
+        osqueryApi.unlisted(),
       ]);
       setDevices(list);
       setConnections(conns);
+      setUnlisted(waiting);
       setError("");
     } catch (e) {
       setError(e.message);
@@ -65,12 +71,16 @@ function DeviceList({ openDevice }) {
   }, [platform, search]);
 
   useEffect(() => { refresh(); }, [refresh]);
-  // A queued sync finishes in the background: refresh until none is pending.
+  // A queued sync, or a new device's first inventory, finishes in the
+  // background: refresh until none is pending.
+  const pending = unlisted.length > 0 || connections.some(c => c.last_sync_status === "queued");
   useEffect(() => {
-    if (!connections.some(c => c.last_sync_status === "queued")) return;
+    if (!pending) return;
     const t = setInterval(refresh, 10000);
     return () => clearInterval(t);
-  }, [connections, refresh]);
+  }, [pending, refresh]);
+
+  const closeAgent = useCallback(() => setAgentId(null), []);
 
   const shown = useMemo(() => filterBySource(filterBySeverity(devices, severity), source).slice().sort(compareDevices), [devices, severity, source]);
   const summary = summarizeFleet(devices);
@@ -91,6 +101,7 @@ function DeviceList({ openDevice }) {
       <ErrorLine error={error}/>
 
       {connections.map(c => <ConnectionBanner key={c.id} connection={c}/>)}
+      <UnlistedBanner devices={unlisted} open={setAgentId}/>
 
       {!loading && connections.length === 0 ? (
         <div className="card">
@@ -135,7 +146,9 @@ function DeviceList({ openDevice }) {
               {loading && devices.length === 0 ? (
                 <div style={{padding: 40, textAlign: "center", color: "var(--text-3)"}}>Loading devices…</div>
               ) : shown.length === 0 ? (
-                <Empty icon={Icons.Search} title="No device matches" body="Change the search or the filters."/>
+                devices.length === 0 && !platform && !search
+                  ? <Empty icon={Icons.Monitor} title="No device yet" body="Devices appear here after the first sync of a source."/>
+                  : <Empty icon={Icons.Search} title="No device matches" body="Change the search or the filters."/>
               ) : (
                 <table className="tbl">
                   <thead><tr>
@@ -172,6 +185,7 @@ function DeviceList({ openDevice }) {
         </>
       )}
 
+      {agentId != null && <NodeDrawer id={agentId} close={closeAgent}/>}
       {showConnections && <ConnectionsModal close={() => { setShowConnections(false); refresh(); }}/>}
     </>
   );
@@ -193,6 +207,33 @@ function ConnectionBanner({ connection: c }) {
       <div>
         <strong>{c.name}</strong>{" — "}
         {failed ? <>last sync failed: {c.last_sync_message}</> : <>sync in progress; the list refreshes when it completes.</>}
+      </div>
+    </div>
+  );
+}
+
+// A device enrolls at once, but joins the list with its software: without this
+// line it looks lost in between.
+const UNLISTED_SHOWN = 5;
+
+function UnlistedBanner({ devices, open }) {
+  if (!devices.length) return null;
+  const shown = sortedUnlisted(devices).slice(0, UNLISTED_SHOWN);
+  return (
+    <div role="status" style={{
+      display: "flex", gap: 10, alignItems: "flex-start", padding: "10px 14px", marginBottom: 12, borderRadius: 8, fontSize: 13,
+      border: "1px solid var(--line)", background: "var(--surface-1)",
+    }}>
+      <span style={{marginTop: 2, color: "var(--brand-text)"}}><Icons.Clock size={14}/></span>
+      <div style={{display: "flex", flexDirection: "column", gap: 4, minWidth: 0}}>
+        <strong>{unlistedTitle(devices)}</strong>
+        {shown.map(d => (
+          <div key={d.node_id} style={{color: unlistedNeedsAction(d) ? "var(--sev-high)" : "var(--text-2)", fontSize: 12.5}}>
+            <button className="btn btn-ghost btn-sm" style={{padding: "0 6px", marginLeft: -6, height: 22, color: "var(--brand-text)"}} onClick={() => open(d.node_id)}>{d.name}</button>
+            {" "}{unlistedNote(d)}
+          </div>
+        ))}
+        {devices.length > shown.length && <div className="muted" style={{fontSize: 12.5}}>and {devices.length - shown.length} more, in Settings &gt; osquery agents</div>}
       </div>
     </div>
   );

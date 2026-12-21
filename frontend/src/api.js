@@ -536,6 +536,8 @@ export const osqueryApi = {
   nodes:        ()     => api("/osquery/nodes"),
   node:         (id)   => api(`/osquery/nodes/${id}`),
   events:       ()     => api("/osquery/events?limit=30"),
+  // Enrolled devices the inventory does not show yet, and why.
+  unlisted:     ()     => api("/osquery/unlisted"),
   approve:      (id)   => api(`/osquery/nodes/${id}/approve`, { method: "POST" }),
   block:        (id)   => api(`/osquery/nodes/${id}/block`, { method: "POST" }),
   forget:       (id)   => api(`/osquery/nodes/${id}`, { method: "DELETE" }),

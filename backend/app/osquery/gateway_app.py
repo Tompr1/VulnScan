@@ -144,7 +144,8 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
         identity, _body, refused = await _identify(public_id, request)
         if refused:
             return refused
-        return collection.agent_config(identity.status == NodeStatus.ACTIVE, settings.OSQUERY_SNAPSHOT_INTERVAL)
+        awaited = await run_in_threadpool(gateway.awaited_queries, identity)
+        return collection.agent_config(identity.status == NodeStatus.ACTIVE, settings.OSQUERY_SNAPSHOT_INTERVAL, awaited)
 
     @app.post("/agent/{public_id}/v1/log")
     async def log(public_id: str, request: Request):
