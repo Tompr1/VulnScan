@@ -117,8 +117,11 @@ They keep their own database passwords, so a freshly generated .env cannot conne
 Then re-run the deployment."
 }
 
+# Value of KEY in .env, empty when the file has no such line: an .env created
+# by an older version lacks the newer keys, and that must not stop the deploy
+# (set -e and pipefail would, without a word).
 env_value() {
-  grep -E "^$1=" "$DEPLOY_DIR/.env" | tail -n1 | cut -d= -f2-
+  { grep -E "^$1=" "$DEPLOY_DIR/.env" || true; } | tail -n1 | cut -d= -f2-
 }
 
 # Sets KEY=VALUE in .env (replacing an existing line, empty or not).
