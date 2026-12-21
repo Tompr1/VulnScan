@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Icons } from "./icons.jsx";
-import { isAdmin, osqueryApi } from "../api.js";
+import { getUser, isAdmin, osqueryApi } from "../api.js";
+import { routeHash } from "./routes.js";
 import { Modal, useSubmit } from "./Access.jsx";
 import { seenText } from "./probesModel.js";
 import {
@@ -440,7 +441,13 @@ function NodeDrawer({ id, close }) {
         <div className="drawer-head">
           <Icons.Monitor size={16}/>
           <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>{node ? deviceName(node) : "Device"}</span>
-          <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: "auto"}} aria-label="Close"><Icons.X size={14}/></button>
+          {node?.status === "active" && (
+            <a className="btn btn-sm" style={{marginLeft: "auto"}}
+               href={routeHash({ clientId: getUser()?.workspace_id, page: "live-queries", deviceId: node.id })}>
+              <Icons.Search size={12}/> Ask this device
+            </a>
+          )}
+          <button className="btn btn-ghost btn-icon btn-sm" onClick={close} style={{marginLeft: node?.status === "active" ? 0 : "auto"}} aria-label="Close"><Icons.X size={14}/></button>
         </div>
         <div className="drawer-body">
           {error && <div style={{color: "var(--err)", fontSize: 13}}><Icons.AlertTriangle size={13}/> {error}</div>}

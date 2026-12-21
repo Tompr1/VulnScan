@@ -29,7 +29,7 @@ from app.api import (
     routes_access, routes_activity, routes_activity_alerts, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_business_context,
     routes_credentials,
     routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_identities, routes_integrations,
-    routes_inventory, routes_leak_sources, routes_osquery, routes_probe_agent, routes_probes, routes_reports, routes_scan,
+    routes_inventory, routes_leak_sources, routes_osquery, routes_osquery_live, routes_probe_agent, routes_probes, routes_reports, routes_scan,
     routes_settings, routes_threat_intel, routes_web_auth,
 )
 from app.api.deps import get_db
@@ -58,6 +58,7 @@ ROUTERS = [
     routes_threat_intel, routes_assets, routes_reports, routes_events, routes_analytics, routes_inventory,
     routes_access, routes_activity, routes_activity_alerts, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources, routes_business_context,
     routes_osquery,
+    routes_osquery_live,
 ]
 
 
@@ -87,6 +88,7 @@ class Ids:
     reglages_osquery: int = 919
     noeud_osquery: int = 920
     lien_osquery: int = 921
+    requete_osquery: int = 922
     asset_client: int = 101
     job_client: int = 102
     fournisseur_ia_client: int = 103
@@ -130,6 +132,7 @@ VALEURS_DE_CHEMIN = {
     "node_id": V.noeud_osquery,
     "platform": "linux-deb-x64",
     "link_id": V.lien_osquery,
+    "query_id": V.requete_osquery,
 }
 
 # Paramètres de requête → objet du voisin visé.
@@ -161,6 +164,8 @@ CORPS = {
     ("PUT", "/business-context/profile"): {"has_cmdb": True, "cmdb_tool": "glpi"},
     ("PUT", "/osquery/settings"): {"enabled": True, "require_approval": True},
     ("POST", "/osquery/links"): {"label": "pirate", "hours": 1},
+    ("POST", "/osquery/live/queries"): {"catalog_id": "uptime", "target": "devices", "node_ids": [V.noeud_osquery]},
+    ("POST", "/osquery/live/sql"): {"sql": "select 1", "target": "devices", "node_ids": [V.noeud_osquery]},
     # Sans session : le jeton désigne le client. Un jeton inconnu ne donne rien.
     ("POST", "/osquery/shared/info"): {"token": "jeton-inconnu"},
     ("POST", "/osquery/shared/installer"): {"token": "jeton-inconnu", "platform": "linux-deb-x64"},
@@ -359,6 +364,9 @@ def donnees(db, workspace, tmp_path):
                             hosts_json=json.dumps([{"ip": "10.10.0.5", "hostname": "nas.voisin.example"}])),
         models.OsqueryResult(workspace_id=VOISIN, node_id=V.noeud_osquery, query_name="v0_programs",
                              rows_json=json.dumps([{"name": "logiciel-osquery-voisin", "version": "1"}]), row_count=1),
+        models.OsqueryLiveQuery(id=V.requete_osquery, workspace_id=VOISIN, catalog_id="uptime", title="question-voisin",
+                                statements_json=json.dumps({"windows": "select 'voisin'"}), target="all",
+                                created_by="admin@voisin.example", expires_at=maintenant + timedelta(days=1)),
         models.OsqueryDownloadLink(id=V.lien_osquery, workspace_id=VOISIN, token_hash="3" * 64, label="lien voisin",
                                    expires_at=maintenant + timedelta(days=1)),
         models.OsqueryNodeEvent(workspace_id=VOISIN, node_id=V.noeud_osquery, kind="enrolled",
@@ -379,6 +387,9 @@ def donnees(db, workspace, tmp_path):
                                        user_external_id="u-1", user_principal_name="compta@voisin.example",
                                        risk_state="atRisk", detected_at=maintenant),
     ])
+    db.flush()
+    db.add(models.OsqueryLiveAnswer(workspace_id=VOISIN, query_id=V.requete_osquery, node_id=V.noeud_osquery, system="windows",
+                                    status="answered", rows_json=json.dumps([{"nom": "reponse-voisin"}]), row_count=1))
     db.commit()
 
 

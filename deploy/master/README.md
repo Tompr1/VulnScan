@@ -95,6 +95,11 @@ silent install script; every download is recorded in the activity log.
   Windows, run `install.ps1` with `-ExecutionPolicy Bypass` as the README in
   the archive says. The osquery packages keep their official signatures.
 
+- Live queries need agents installed with a current installer: it lets them come
+  for questions and turns the sensitive tables off. Run the installer again on
+  the machines that got an earlier one (the *Live queries* page counts them); the
+  device keeps its identity and its history.
+
 ## Firewall
 
 Open 443 (and 80 for Let's Encrypt and the HTTP → HTTPS redirect). Nothing

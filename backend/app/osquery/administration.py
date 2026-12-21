@@ -262,7 +262,8 @@ class OsqueryAdministration:
             {models.OsqueryNodeEvent.node_id: None}, synchronize_session=False
         )
         self._event(node, FORGOTTEN, user_id, node_id=None)
-        self._db.query(models.OsqueryResult).filter(models.OsqueryResult.node_id == node.id).delete(synchronize_session=False)
+        for kept in (models.OsqueryResult, models.OsqueryLiveAnswer):
+            self._db.query(kept).filter(kept.node_id == node.id).delete(synchronize_session=False)
         self._db.delete(node)
         self._db.commit()
         return name

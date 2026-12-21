@@ -36,11 +36,15 @@ READABLE_SETTINGS_COLUMNS = (
     "id", "workspace_id", "public_id", "enabled", "enroll_secret_hash", "previous_secret_hash",
     "previous_secret_expires_at", "require_approval", "max_devices",
 )
-# Tables of the clients' devices: rights, and kept to one client by RLS.
+# Tables of the clients' devices: rights, and kept to one client by RLS. Of a
+# live query the gateway reads what it hands over, and never writes it: a
+# device that takes the gateway over cannot make the others run anything.
 ROW_SCOPED_TABLES = {
     "osquery_nodes": "SELECT, INSERT, UPDATE",
     "osquery_node_events": "SELECT, INSERT",
     "osquery_results": "SELECT, INSERT, UPDATE",
+    "osquery_live_queries": "SELECT (id, workspace_id, statements_json, expires_at, cancelled_at)",
+    "osquery_live_answers": "SELECT, UPDATE (status, attempts, sent_at, answered_at, rows_json, row_count, truncated, error)",
 }
 
 
@@ -79,7 +83,7 @@ def gateway_role_statements() -> list[str]:
     for table, rights in ROW_SCOPED_TABLES.items():
         statements += [
             f"GRANT {rights} ON {table} TO {GATEWAY_ROLE}",
-            f"GRANT USAGE ON SEQUENCE {table}_id_seq TO {GATEWAY_ROLE}",
+            *([f"GRANT USAGE ON SEQUENCE {table}_id_seq TO {GATEWAY_ROLE}"] if "INSERT" in rights else []),
             f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
             f"DROP POLICY IF EXISTS {POLICY} ON {table}",
             f"CREATE POLICY {POLICY} ON {table} TO {GATEWAY_ROLE} "

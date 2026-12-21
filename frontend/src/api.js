@@ -545,6 +545,17 @@ export const osqueryApi = {
   revokeLink:   (id)   => api(`/osquery/links/${id}`, { method: "DELETE" }),
 };
 
+// Live queries: asking the client's osquery devices now (app.osquery.live).
+export const liveQueriesApi = {
+  catalog: ()         => api("/osquery/live/catalog"),
+  list:    ()         => api("/osquery/live/queries"),
+  get:     (id)       => api(`/osquery/live/queries/${id}`),
+  ask:     (body)     => api("/osquery/live/queries", { method: "POST", body }),
+  askSql:  (body)     => api("/osquery/live/sql", { method: "POST", body }),
+  cancel:  (id)       => api(`/osquery/live/queries/${id}/cancel`, { method: "POST" }),
+  export:  (id)       => downloadFile(`/osquery/live/queries/${id}/export`, `v0cday-live-query-${id}.csv`),
+};
+
 // A download link's page: no session, the token in the body.
 export const sharedOsqueryApi = {
   info: async (token) => {

@@ -26,6 +26,7 @@ from importlib import resources
 from pathlib import Path
 from typing import BinaryIO
 
+from app.osquery.live.sensitive import SENSITIVE_TABLES
 from app.osquery.packages import PLATFORM_BY_ID, Asset, Platform
 
 # The agents ask for their configuration every 5 minutes and send their logs
@@ -33,6 +34,8 @@ from app.osquery.packages import PLATFORM_BY_ID, Asset, Platform
 # missed three in a row.
 CONFIG_REFRESH_SECONDS = 300
 LOGGER_PERIOD_SECONDS = 60
+# How often a device asks for live queries.
+LIVE_INTERVAL_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -78,8 +81,15 @@ def agent_flags(platform: Platform, address: AgentAddress, with_ca: bool) -> str
         f"--logger_tls_period={LOGGER_PERIOD_SECONDS}",
         # The hardware UUID: stable across reinstallations and renames.
         "--host_identifier=uuid",
-        # Live queries come later (phase 5).
-        "--disable_distributed=true",
+        # Live queries: the device comes and asks for them.
+        "--disable_distributed=false",
+        "--distributed_plugin=tls",
+        f"--distributed_tls_read_endpoint={address.path_prefix}/distributed/read",
+        f"--distributed_tls_write_endpoint={address.path_prefix}/distributed/write",
+        f"--distributed_interval={LIVE_INTERVAL_SECONDS}",
+        # What no query may read, whoever asks; no file leaves the device.
+        f"--disable_tables={','.join(sorted(SENSITIVE_TABLES))}",
+        "--disable_carver=true",
     ]
     newline = "\r\n" if platform.system == "windows" else "\n"
     return newline.join(lines) + newline

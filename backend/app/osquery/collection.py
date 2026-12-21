@@ -140,7 +140,7 @@ def latest_snapshots(data: Any, now: datetime) -> dict[str, Snapshot]:
         rows = entry.get("snapshot")
         if not isinstance(rows, list):
             continue
-        snapshot = Snapshot(entry["name"], *_rows(rows), _when(entry.get("unixTime"), now))
+        snapshot = Snapshot(entry["name"], *clean_rows(rows, MAX_ROWS), _when(entry.get("unixTime"), now))
         known = latest.get(snapshot.name)
         if known is None or snapshot.collected_at >= known.collected_at:
             latest[snapshot.name] = snapshot
@@ -164,19 +164,20 @@ def last_error(data: Any) -> str | None:
         except (TypeError, ValueError):
             continue
         if severity >= 2 and entry.get("message"):
-            message = _value(entry["message"])[:500]
+            message = clean_value(entry["message"])[:500]
     return message
 
 
-def _rows(rows: list) -> tuple[list[dict[str, str]], bool]:
+def clean_rows(rows: list, limit: int) -> tuple[list[dict[str, str]], bool]:
+    """The first ``limit`` rows, cut to size, and whether some are missing."""
     kept = []
-    for row in rows[:MAX_ROWS]:
+    for row in rows[:limit]:
         if isinstance(row, dict):
-            kept.append({str(k)[:64]: _value(v) for k, v in list(row.items())[:MAX_COLUMNS]})
-    return kept, len(rows) > MAX_ROWS
+            kept.append({str(k)[:64]: clean_value(v) for k, v in list(row.items())[:MAX_COLUMNS]})
+    return kept, len(rows) > limit
 
 
-def _value(value: Any) -> str:
+def clean_value(value: Any) -> str:
     if value is None:
         return ""
     text = value if isinstance(value, str) else json.dumps(value) if isinstance(value, (dict, list)) else str(value)

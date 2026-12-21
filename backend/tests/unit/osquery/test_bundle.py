@@ -11,6 +11,7 @@ import pytest
 
 from app.osquery.bundle import AgentAddress, agent_flags, bundle_name, install_script, safe_label, write_bundle
 from app.osquery.distribution import server_ca
+from app.osquery.live.sensitive import SENSITIVE_TABLES
 from app.osquery.packages import PLATFORM_BY_ID, asset
 
 ADRESSE = AgentAddress("192.168.2.11", "/agent/publicAbc123/v1")
@@ -50,8 +51,23 @@ def test_la_configuration_designe_l_adresse_du_client():
         "--logger_tls_endpoint=/agent/publicAbc123/v1/log",
         "--logger_tls_period=60",
         "--host_identifier=uuid",
-        "--disable_distributed=true",
+        "--disable_distributed=false",
+        "--distributed_plugin=tls",
+        "--distributed_tls_read_endpoint=/agent/publicAbc123/v1/distributed/read",
+        "--distributed_tls_write_endpoint=/agent/publicAbc123/v1/distributed/write",
+        "--distributed_interval=60",
+        f"--disable_tables={','.join(sorted(SENSITIVE_TABLES))}",
+        "--disable_carver=true",
     ]
+
+
+@pytest.mark.parametrize("plateforme", ["windows-x64", "macos", "linux-deb-x64"])
+def test_aucun_appareil_ne_peut_lire_les_tables_sensibles_ni_envoyer_de_fichier(plateforme):
+    flags = agent_flags(PLATFORM_BY_ID[plateforme], ADRESSE, with_ca=True).splitlines()
+
+    (desactivees,) = [f.partition("=")[2].split(",") for f in flags if f.startswith("--disable_tables=")]
+    assert {"curl", "curl_certificate", "carves", "yara", "process_envs", "shell_history", "shadow"} <= set(desactivees)
+    assert "--disable_carver=true" in flags
 
 
 def test_les_chemins_suivent_le_systeme():

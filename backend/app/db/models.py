@@ -1008,6 +1008,8 @@ class OsqueryNode(Base):
     # The last error osquery reported (a query that failed on this device).
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When it first came for live queries; None: installed before they existed.
+    live_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class OsqueryResult(Base):
@@ -1026,6 +1028,50 @@ class OsqueryResult(Base):
     truncated: Mapped[bool] = mapped_column(Boolean, default=False)
     collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class OsqueryLiveQuery(Base):
+    """A question asked to some of a client's devices (app.osquery.live). Its
+    SQL, one statement per system, is written once and never changed. Deleted
+    with its answers after OSQUERY_LIVE_RETENTION_DAYS; the activity log
+    still tells who asked what."""
+
+    __tablename__ = "osquery_live_queries"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    # The validated query it is (app.osquery.live.catalog); None: an administrator's own SQL.
+    catalog_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str] = mapped_column(String(255))
+    value: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    statements_json: Mapped[str] = mapped_column(Text)  # {"windows" | "macos" | "linux": SQL}
+    target: Mapped[str] = mapped_column(String(16))  # all | windows | macos | linux | devices
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OsqueryLiveAnswer(Base):
+    """What one device answers to a live query. Created when the question is
+    asked: the device is handed the question because this row exists."""
+
+    __tablename__ = "osquery_live_answers"
+    __table_args__ = (UniqueConstraint("query_id", "node_id", name="uq_osquery_live_answer"),
+                      Index("ix_osquery_live_answers_node_status", "node_id", "status"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    query_id: Mapped[int] = mapped_column(ForeignKey("osquery_live_queries.id", ondelete="CASCADE"), index=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("osquery_nodes.id", ondelete="CASCADE"))
+    system: Mapped[str] = mapped_column(String(16))  # windows | macos | linux
+    status: Mapped[str] = mapped_column(String(16), default="waiting")  # waiting | sent | answered | failed | unsupported
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rows_json: Mapped[str] = mapped_column(Text, default="[]")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class OsqueryNodeEvent(Base):

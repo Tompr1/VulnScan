@@ -399,6 +399,8 @@ def _node(row: models.OsqueryNode) -> dict[str, Any]:
         "last_result_at": _iso(row.last_result_at),
         "last_error": row.last_error,
         "last_error_at": _iso(row.last_error_at),
+        # None: installed before live queries, its installer must be run again.
+        "live_since": _iso(row.live_since),
     }
 
 

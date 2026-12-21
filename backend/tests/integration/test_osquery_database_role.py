@@ -6,6 +6,8 @@ La base elle-même garde la passerelle dans un client à la fois : même une
 requête fautive ou un code détourné ne lit ni n'écrit les appareils d'un
 autre client, et rien d'autre que les tables osquery n'est accessible.
 """
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -15,7 +17,9 @@ from sqlalchemy.orm import sessionmaker
 from app.db import models
 from app.osquery import keys
 from app.osquery.database import GATEWAY_ROLE, ensure_gateway_role, scope_to_client
-from app.osquery.gateway import OsqueryGateway
+from app.osquery.gateway import NodeIdentity, OsqueryGateway
+from app.osquery.enrollment import NodeStatus
+from app.osquery.live.delivery import Answer, LiveDelivery
 from app.osquery.protocol import HostFacts
 from tests.fakes import FakeClock
 from tests.integration.conftest import POSTGRES_URL
@@ -42,7 +46,11 @@ def base(db, workspace):
         models.OsqueryNode(id=1, workspace_id=1, settings_id=1, host_identifier="pc-a", status="active", hostname="pc-a"),
         models.OsqueryNode(id=2, workspace_id=2, settings_id=2, host_identifier="pc-b", status="active", hostname="pc-b"),
         models.User(id=50, email="admin@corp.local", password_hash="x"),
+        *(models.OsqueryLiveQuery(id=ws, workspace_id=ws, title=f"question {ws}", statements_json='{"windows": "select 1"}',
+                                  target="all", expires_at=datetime.now(timezone.utc) + timedelta(hours=1)) for ws in (1, 2)),
     ])
+    db.flush()
+    db.add_all([models.OsqueryLiveAnswer(id=ws, workspace_id=ws, query_id=ws, node_id=ws, system="windows") for ws in (1, 2)])
     db.commit()
     assert ensure_gateway_role(db, MOT_DE_PASSE)
     return db
@@ -113,6 +121,48 @@ def test_la_passerelle_n_ecrit_pas_d_evenement_chez_un_autre_client(passerelle_d
 
         assert refuse(session, "INSERT INTO osquery_node_events (workspace_id, kind, host_identifier, detail, at) "
                                "VALUES (2, 'enrolled', 'x', '', now())")
+
+
+def test_la_passerelle_remet_les_questions_et_garde_les_reponses_avec_ses_seuls_droits(passerelle_db, base):
+    livraison = LiveDelivery(passerelle_db, lambda: datetime.now(timezone.utc))
+    appareil = NodeIdentity(1, 1, 1, "pc-a", NodeStatus.ACTIVE)
+
+    questions = livraison.questions_for(appareil)
+    gardees = livraison.keep(appareil, [Answer(1, [{"a": "1"}], False, None), Answer(2, [{"a": "1"}], False, None)])
+
+    base.expire_all()
+    assert list(questions) == ["v0live_1"] and gardees == 1
+    assert [(r.id, r.status) for r in base.query(models.OsqueryLiveAnswer).order_by(models.OsqueryLiveAnswer.id)] == [
+        (1, "answered"), (2, "waiting")]
+
+
+@pytest.mark.parametrize("sql", [
+    "INSERT INTO osquery_live_queries (workspace_id, title, statements_json, target, created_by, created_at, expires_at) "
+    "VALUES (1, 'x', '{}', 'all', '', now(), now())",
+    "UPDATE osquery_live_queries SET statements_json = '{}'",
+    "UPDATE osquery_live_queries SET expires_at = now()",
+    "DELETE FROM osquery_live_queries",
+    "SELECT created_by FROM osquery_live_queries",
+    "INSERT INTO osquery_live_answers (workspace_id, query_id, node_id, system, status, attempts, rows_json, row_count, truncated) "
+    "VALUES (1, 1, 1, 'windows', 'waiting', 0, '[]', 0, false)",
+    "UPDATE osquery_live_answers SET query_id = 1",
+    "UPDATE osquery_live_answers SET node_id = 1",
+    "DELETE FROM osquery_live_answers",
+])
+def test_un_appareil_qui_prendrait_la_passerelle_ne_peut_rien_faire_executer_aux_autres(passerelle_db, sql):
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+
+        assert refuse(session, sql)
+
+
+def test_la_passerelle_ne_voit_ni_question_ni_reponse_d_un_autre_client(passerelle_db):
+    with passerelle_db() as session:
+        scope_to_client(session, 1)
+
+        assert session.execute(text("SELECT id FROM osquery_live_queries")).scalars().all() == [1]
+        assert session.execute(text("SELECT id FROM osquery_live_answers")).scalars().all() == [1]
+        assert session.execute(text("UPDATE osquery_live_answers SET status = 'answered' WHERE id = 2")).rowcount == 0
 
 
 def test_la_passerelle_ne_supprime_aucun_appareil(passerelle_db):

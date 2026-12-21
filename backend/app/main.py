@@ -38,6 +38,7 @@ from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
 from app.api.routes_osquery import router as osquery_router
+from app.api.routes_osquery_live import router as osquery_live_router
 from app.api.validation import install_validation_error_handler
 from app.core.production import check_production_settings
 
@@ -669,10 +670,12 @@ def _schedule_loop():
 
     logger.info("Scheduler started")
     from app.activity.retention import ActivityRetention
+    from app.osquery.live.service import LiveQueryRetention
 
     probe_watch = _build_probe_watch()
     activity_watch = _build_activity_watch()
     activity_retention = ActivityRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.ACTIVITY_RETENTION_DAYS)
+    live_query_retention = LiveQueryRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.OSQUERY_LIVE_RETENTION_DAYS)
 
     # Counters for time-gated features
     _sla_check_counter = 0       # run every 60 ticks  (60 min)
@@ -701,6 +704,11 @@ def _schedule_loop():
                     run()
                 except Exception as e_activity:
                     logger.warning("Activity %s failed: %s", watch_name, e_activity)
+            # ── Answers to osquery live queries: their retention ─────────
+            try:
+                live_query_retention.run_if_due()
+            except Exception as e_live:
+                logger.warning("Live query retention failed: %s", e_live)
             # ── Probe updates asked in Root that nobody finished ────────
             try:
                 from app.probes.updates import close_stale_updates
@@ -1230,4 +1238,5 @@ app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)
 app.include_router(osquery_router)
+app.include_router(osquery_live_router)
 

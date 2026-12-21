@@ -205,6 +205,7 @@ client and no Root goes straight in). URLs carry the context:
 | **Overview** | Dashboard | Posture overview, recent activity, Threat Intel band |
 | **Scanning** | Assets | Folders, sub-folders and hosts (named targets), scan history rollups, *Scan* on a target |
 |  | Devices | Device inventory (Intune, osquery agents): fleet most exposed first, sources, device pages |
+|  | Live queries | Ask one, some or all of the client's osquery devices a question now, and read the answers as they come |
 |  | Scan Jobs | Live + historical jobs with progress tracking — shows which probe ran a job |
 |  | Profiles | Reusable scanner configurations (plugins + SSH credentials) |
 |  | Reports | Generated reports + report templates |
@@ -985,6 +986,45 @@ alert threshold are under *Settings → Notifications*. Frontend logic tests:
 
 ---
 
+## Live queries (osquery)
+
+*Live queries* asks the client's osquery devices a question now: one device,
+chosen ones, every Windows, macOS or Linux machine, or the whole fleet. Nothing
+connects to a device: each one comes for its questions every minute (every 5
+seconds for a minute after one), so an answer takes about a minute. A question
+stays open from 5 minutes to 7 days; a device that is off answers if it is back
+in time. Devices enrolled after the question was asked are not included.
+
+| Role | Validated queries | Own SQL |
+|---|---|---|
+| Viewer | reads the answers | — |
+| Analyst | asks, cancels, reads, exports | — |
+| Admin | asks, cancels, reads, exports | writes it and reads its answers |
+
+- **Validated queries** (`backend/app/osquery/live/catalog.py`): 20 questions —
+  find an application, a running program, a file, a browser extension; open
+  ports, connections to an address, remote access tools; administrators, SSH
+  keys; encryption, firewall, start-up items, disk space… A value typed in one is
+  always sent as a text, never as SQL.
+- **Own SQL**: one `SELECT`, prepared (not run) against osquery's published
+  schema before any device sees it. It only goes to the systems that have its
+  tables. Its text is kept in the activity log, refused or not.
+- **Sensitive tables are turned off in the agent itself** by the installer
+  (`--disable_tables`, `--disable_carver`), so not even the platform can read
+  them: those reaching the network (`curl`, cloud metadata…), reading files
+  (`carves`, `yara`, `plist`…) or holding secrets (`process_envs`,
+  `shell_history`, `shadow`…). The list is `backend/app/osquery/live/sensitive.py`.
+- **Limits**: 1,000 rows and 1 MB per device and question, 10 open questions per
+  client. Questions and answers are deleted after `OSQUERY_LIVE_RETENTION_DAYS`.
+- The agent gateway can read the questions of the client it serves, never write
+  one: a device that took it over could not make the others run anything.
+- **Agents installed before this feature** do not come for questions and still
+  have the sensitive tables: run the client's current installer on them again. The
+  page says how many are concerned; their inventory keeps working meanwhile.
+
+API: `GET /osquery/live/catalog`, `GET|POST /osquery/live/queries`,
+`POST /osquery/live/sql`, `GET /osquery/live/queries/{id}`, `…/export`, `…/cancel`.
+
 ## Risk Scoring
 
 ```
@@ -1084,6 +1124,7 @@ Platform update notices are no longer broadcast to clients' integrations.
 | `PROBE_ONLINE_SECONDS` | A probe not heard from for longer shows offline | `120` |
 | `PROBE_OFFLINE_ALERT_MINUTES` | Silence before the client's integrations are told | `10` |
 | `ACTIVITY_RETENTION_DAYS` | The activity log and past sessions are deleted after this many days (`0`: never) | `365` |
+| `OSQUERY_LIVE_RETENTION_DAYS` | osquery live queries and their answers are deleted after this many days (`0`: never) | `30` |
 | `PROBE_IMAGE` | Digest-pinned, signed probe image every appliance should run | (empty: appliances keep their image) |
 | `PLATFORM_BUILD` | Platform commit probes are updated to (normally `data/platform-build`, written by `scripts/deploy.sh`) | (empty) |
 | `PROBE_UPDATE_PICKUP_SECONDS` / `PROBE_UPDATE_RUN_SECONDS` | An update request no updater takes / does not finish in this time fails | `600` / `3600` |

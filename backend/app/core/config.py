@@ -124,6 +124,8 @@ class Settings(BaseModel):
     OSQUERY_SNAPSHOT_INTERVAL: int = int(os.getenv("OSQUERY_SNAPSHOT_INTERVAL", "3600"))
     # Config and log requests of one device per minute, and failed ones per address.
     OSQUERY_REQUESTS_PER_MINUTE: int = int(os.getenv("OSQUERY_REQUESTS_PER_MINUTE", "120"))
+    # Live queries and their answers are deleted after this many days. 0: never.
+    OSQUERY_LIVE_RETENTION_DAYS: int = int(os.getenv("OSQUERY_LIVE_RETENTION_DAYS", "30"))
     # Official osquery packages, downloaded once and checked (app.osquery.packages).
     OSQUERY_PACKAGE_DIR: str = os.getenv("OSQUERY_PACKAGE_DIR", "/data/osquery/packages")
     # A mirror of https://github.com/osquery/osquery/releases/download (same layout).

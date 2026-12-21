@@ -14,6 +14,8 @@ client, and the client is never read from the body.
     enroll   the client's secret → the device's node key
     config   the queries the device runs (none while it waits for approval)
     log      the snapshots ("result") and errors ("status") it sends back
+    distributed/read, distributed/write
+             the live queries it must run now, and its answers
 
 A node key unknown at this address, or of a blocked device, is answered
 with node_invalid: osquery then enrolls again, and a blocked device is
@@ -40,6 +42,7 @@ from app.osquery import collection
 from app.osquery.enrollment import NodeStatus, Refusal
 from app.osquery.gateway import NodeIdentity, OsqueryGateway
 from app.osquery.limits import BodyLimit, SlidingWindow
+from app.osquery.live.delivery import ACCELERATE_SECONDS, LiveDelivery, read_answers
 from app.osquery.protocol import HostFacts, invalid
 
 logger = logging.getLogger("v0cday.osquery.gateway")
@@ -74,9 +77,11 @@ def build_gateway() -> OsqueryGateway:
 
 
 def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindow | None = None,
-               node_limit: SlidingWindow | None = None, failure_limit: SlidingWindow | None = None) -> FastAPI:
+               node_limit: SlidingWindow | None = None, failure_limit: SlidingWindow | None = None,
+               live: LiveDelivery | None = None) -> FastAPI:
     check_gateway_settings()
     gateway = gateway or build_gateway()
+    live = live or LiveDelivery(SessionLocal, lambda: datetime.now(timezone.utc))
     enroll_limit = enroll_limit or SlidingWindow(settings.OSQUERY_ENROLLMENTS_PER_MINUTE, 60, time.monotonic)
     # Requests of one device, and requests with a wrong node key from one address.
     node_limit = node_limit or SlidingWindow(settings.OSQUERY_REQUESTS_PER_MINUTE, 60, time.monotonic)
@@ -155,6 +160,22 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
             message = collection.last_error(data)
             if message:
                 await run_in_threadpool(gateway.record_error, identity, message)
+        return {"node_invalid": False}
+
+    @app.post("/agent/{public_id}/v1/distributed/read")
+    async def distributed_read(public_id: str, request: Request):
+        identity, _body, refused = await _identify(public_id, request)
+        if refused:
+            return refused
+        questions = await run_in_threadpool(live.questions_for, identity)
+        return {"queries": questions, "node_invalid": False, **({"accelerate": ACCELERATE_SECONDS} if questions else {})}
+
+    @app.post("/agent/{public_id}/v1/distributed/write")
+    async def distributed_write(public_id: str, request: Request):
+        identity, body, refused = await _identify(public_id, request)
+        if refused:
+            return refused
+        await run_in_threadpool(lambda: live.keep(identity, read_answers(body)))
         return {"node_invalid": False}
 
     return app
