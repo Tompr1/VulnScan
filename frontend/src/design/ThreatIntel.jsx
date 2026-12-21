@@ -194,7 +194,7 @@ export function ThreatIntel({ client = false, openDevice, openJob } = {}) {
           {client && (
             <button className={`btn btn-sm ${filters.on_fleet ? "btn-primary" : ""}`}
                     onClick={() => updateFilter({on_fleet: !filters.on_fleet})}
-                    title="Only the CVEs named by a current finding of this client (latest scan of each target, Intune audits)"
+                    title="Only the CVEs named by a current finding of this client (latest scan of each target, device audits)"
                     style={{fontSize: 11.5, padding: "3px 10px"}}>
               {filters.on_fleet ? <Icons.Check size={10}/> : <Icons.Server size={10}/>} On my fleet
             </button>
@@ -568,7 +568,7 @@ function CVEDrawer({ cveId, close, client, openDevice, openJob }) {
   );
 }
 
-// Devices (Intune audit) and scan targets of the open client whose current
+// Devices (inventory audit) and scan targets of the open client whose current
 // findings name the CVE; a row opens the device page or the scan.
 function AffectedAssets({ cveId, openDevice, openJob, close }) {
   const [data, setData] = useState(null);
@@ -598,7 +598,7 @@ function AffectedAssets({ cveId, openDevice, openJob, close }) {
       {error && <div style={{fontSize: 12, color: "var(--err)"}}><Icons.AlertTriangle size={11}/> {error}</div>}
       {data && places.length === 0 && (
         <div style={{padding: "10px 14px", background: "var(--surface-1)", border: "1px solid var(--line)", borderRadius: 6, fontSize: 12, color: "var(--text-3)"}}>
-          <Icons.Check size={11}/> Not found on this client's fleet: no current finding (latest scan of each target, latest Intune audit) names this CVE.
+          <Icons.Check size={11}/> Not found on this client's fleet: no current finding (latest scan of each target, latest device audit) names this CVE.
         </div>
       )}
       {places.length > 0 && (
@@ -607,7 +607,7 @@ function AffectedAssets({ cveId, openDevice, openJob, close }) {
             const device = p.kind === "device";
             const name = device ? (p.device_name || `Device #${p.device_id}`) : (p.asset_name || p.target);
             const detail = device
-              ? [p.platform, "Intune audit"].filter(Boolean).join(" · ")
+              ? [p.platform, "device audit"].filter(Boolean).join(" · ")
               : [p.asset_name ? p.target : null, p.scan_type ? `${p.scan_type} scan #${p.job_id}` : `scan #${p.job_id}`].filter(Boolean).join(" · ");
             const titles = (p.findings || []).map(f => f.title);
             return (

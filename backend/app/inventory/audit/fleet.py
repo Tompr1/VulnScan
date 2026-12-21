@@ -87,7 +87,7 @@ class FleetBaseline:
         app_versions: dict[str, Counter[str]] = defaultdict(Counter)
         os_versions: dict[OsKey, Counter[str]] = defaultdict(Counter)
         for device in devices:
-            for app in newest_apps(device.apps):
+            for app in newest_apps(device.auditable_apps):
                 app_versions[app_family(app.name)][app.version] += 1
             line = os_line(device)
             if line is not None:

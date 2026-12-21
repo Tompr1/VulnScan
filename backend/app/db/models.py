@@ -1,5 +1,5 @@
 from datetime import date, datetime, timezone
-from sqlalchemy import String, Integer, Text, Boolean, Date, DateTime, ForeignKey, Float, Index, UniqueConstraint, CheckConstraint
+from sqlalchemy import and_, String, Integer, Text, Boolean, Date, DateTime, ForeignKey, Float, Index, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.session import Base
 
@@ -469,6 +469,30 @@ class CveSyncState(Base):
     synced_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class LinuxAdvisoryFeed(Base):
+    """The security advisories of one Linux release ("debian:bookworm"), shared
+    by every client and refreshed by the audits (app.inventory.linux)."""
+
+    __tablename__ = "linux_advisory_feeds"
+    release: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    packages: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)  # why the last refresh failed
+
+
+class LinuxAdvisoryPackage(Base):
+    """The CVEs fixed in one package of a release: [[cve, fixed version, cvss,
+    minor, module stream], …]."""
+
+    __tablename__ = "linux_advisory_packages"
+    __table_args__ = (UniqueConstraint("release", "package", name="uq_linux_advisory_package"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    release: Mapped[str] = mapped_column(String(64))
+    package: Mapped[str] = mapped_column(String(255))
+    fixes_json: Mapped[str] = mapped_column(Text, default="[]")
+
+
 class ThreatIntelCve(Base):
     """One CVE of the Threat Intel page: NVD, CISA KEV, EPSS and vendor
     advisories fused by the datasets worker (app.threat_intel.aggregator),
@@ -494,11 +518,13 @@ class ThreatIntelCve(Base):
     details_json: Mapped[str] = mapped_column(Text, default="{}")
 
 
-# ── Device inventory (fleet managers: Intune, later GLPI / Fleet) ───────────
+# ── Device inventory (Intune, osquery) ──────────────────────────────────────
 
 class InventoryConnection(Base):
-    """A fleet manager tenant to collect devices from. The secret is stored
-    encrypted (app.core.crypto) and never returned by the API."""
+    """Where devices are collected from: an Intune tenant, whose secret is
+    stored encrypted (app.core.crypto) and never returned by the API, or the
+    client's osquery agents (provider "osquery": created with the osquery
+    settings, no tenant and no secret)."""
 
     __tablename__ = "inventory_connections"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -557,11 +583,26 @@ class InventoryDevice(Base):
     compliance_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
     is_encrypted: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     security_patch_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    kernel_version: Mapped[str | None] = mapped_column(String(128), nullable=True)  # Linux
     last_check_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    # Set when the device disappears from the fleet manager; history is kept.
+    # Set when the device disappears from its source; history is kept.
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The same machine as reported by another source, shown instead of this
+    # row (app.inventory.merging).
+    merged_into_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_devices.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # What its findings are fingerprinted with, shared by the rows of one
+    # machine; NULL: external_id.
+    identity: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    @classmethod
+    def listed(cls):
+        """The condition for a device to count: present in its source, and not
+        shown through another one."""
+        return and_(cls.removed_at.is_(None), cls.merged_into_id.is_(None))
 
 
 class InventoryDeviceApp(Base):
@@ -571,6 +612,7 @@ class InventoryDeviceApp(Base):
     name: Mapped[str] = mapped_column(String(512))
     version: Mapped[str | None] = mapped_column(String(255), nullable=True)
     publisher: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(512), nullable=True)  # Linux: source package
 
 
 class InventoryDeviceChange(Base):
@@ -867,3 +909,181 @@ class BusinessContext(Base):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+# ── osquery agents on the clients' devices (app.osquery) ─────────────────────
+
+class OsquerySettings(Base):
+    """A client's osquery set-up: the address its devices enroll at and the
+    secret they enroll with. At most one per client.
+
+    ``public_id`` names the client in the agents' URL (/agent/<public_id>/…)
+    without giving away its id. The enrollment secret is kept twice: as a
+    SHA-256 digest, the only form the agent gateway may read, and encrypted
+    (app.core.crypto), for the installers the platform builds. After a
+    rotation the previous secret is still accepted until
+    ``previous_secret_expires_at``."""
+
+    __tablename__ = "osquery_settings"
+    __table_args__ = (UniqueConstraint("workspace_id", name="uq_osquery_settings_workspace"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    public_id: Mapped[str] = mapped_column(String(64), unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    enroll_secret_hash: Mapped[str] = mapped_column(String(64))
+    enroll_secret_enc: Mapped[str] = mapped_column(Text)
+    previous_secret_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    previous_secret_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    secret_rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # New devices wait for an administrator before their data is collected.
+    require_approval: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Devices pending or active at most; None: OSQUERY_MAX_DEVICES_PER_CLIENT.
+    max_devices: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The osquery version of the client's installers; None: the newest
+    # (app.osquery.packages.DEFAULT_VERSION).
+    osquery_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # A device not heard from for this long leaves the inventory (app.inventory.osquery).
+    inventory_silent_days: Mapped[int] = mapped_column(Integer, default=30)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class OsqueryDownloadLink(Base):
+    """A temporary link to a client's osquery installers, for the person who
+    deploys them (the client's IT provider), who has no account. The token
+    is shown once and stored as a SHA-256 digest; the link lasts a week at
+    most and can be revoked. The installers it gives hold the enrollment
+    secret current at the time of each download."""
+
+    __tablename__ = "osquery_download_links"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    label: Mapped[str] = mapped_column(String(120), default="")
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    download_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OsqueryNode(Base):
+    """A device running osquery, enrolled by one client. Its node key (the
+    secret it signs every request with) is stored as a SHA-256 digest.
+
+    Rows are only ever reached through their client: the agent gateway
+    resolves the client from the URL first, and PostgreSQL row-level
+    security keeps its database role inside that client."""
+
+    __tablename__ = "osquery_nodes"
+    __table_args__ = (UniqueConstraint("settings_id", "host_identifier", name="uq_osquery_node_host"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    settings_id: Mapped[int] = mapped_column(ForeignKey("osquery_settings.id", ondelete="CASCADE"), index=True)
+    host_identifier: Mapped[str] = mapped_column(String(255))
+    node_key_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | active | blocked
+    hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    hardware_uuid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hardware_serial: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    platform: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    os_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    os_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    osquery_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    first_enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    enroll_count: Mapped[int] = mapped_column(Integer, default=1)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Kept up to date from the device's system snapshots (app.osquery.collection).
+    hardware_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    os_build: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    os_release: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kernel_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    arch: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    disk_encryption: Mapped[str | None] = mapped_column(String(16), nullable=True)  # encrypted | not_encrypted | unknown
+    last_result_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The last error osquery reported (a query that failed on this device).
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When it first came for live queries; None: installed before they existed.
+    live_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OsqueryResult(Base):
+    """The latest snapshot of one query on one device: the rows osquery
+    sent, as JSON, cut to size (app.osquery.collection). Replaced by the
+    next snapshot; gone with the device."""
+
+    __tablename__ = "osquery_results"
+    __table_args__ = (UniqueConstraint("node_id", "query_name", name="uq_osquery_result_query"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("osquery_nodes.id", ondelete="CASCADE"), index=True)
+    query_name: Mapped[str] = mapped_column(String(64))
+    rows_json: Mapped[str] = mapped_column(Text, default="[]")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class OsqueryLiveQuery(Base):
+    """A question asked to some of a client's devices (app.osquery.live). Its
+    SQL, one statement per system, is written once and never changed. Deleted
+    with its answers after OSQUERY_LIVE_RETENTION_DAYS; the activity log
+    still tells who asked what."""
+
+    __tablename__ = "osquery_live_queries"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    # The validated query it is (app.osquery.live.catalog); None: an administrator's own SQL.
+    catalog_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str] = mapped_column(String(255))
+    value: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    statements_json: Mapped[str] = mapped_column(Text)  # {"windows" | "macos" | "linux": SQL}
+    target: Mapped[str] = mapped_column(String(16))  # all | windows | macos | linux | devices
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OsqueryLiveAnswer(Base):
+    """What one device answers to a live query. Created when the question is
+    asked: the device is handed the question because this row exists."""
+
+    __tablename__ = "osquery_live_answers"
+    __table_args__ = (UniqueConstraint("query_id", "node_id", name="uq_osquery_live_answer"),
+                      Index("ix_osquery_live_answers_node_status", "node_id", "status"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    query_id: Mapped[int] = mapped_column(ForeignKey("osquery_live_queries.id", ondelete="CASCADE"), index=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("osquery_nodes.id", ondelete="CASCADE"))
+    system: Mapped[str] = mapped_column(String(16))  # windows | macos | linux
+    status: Mapped[str] = mapped_column(String(16), default="waiting")  # waiting | sent | answered | failed | unsupported
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rows_json: Mapped[str] = mapped_column(Text, default="[]")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class OsqueryNodeEvent(Base):
+    """What happened to a client's osquery devices: enrollments, refusals,
+    approvals, blocks. Append-only."""
+
+    __tablename__ = "osquery_node_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    node_id: Mapped[int | None] = mapped_column(ForeignKey("osquery_nodes.id", ondelete="SET NULL"), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    host_identifier: Mapped[str] = mapped_column(String(255), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)

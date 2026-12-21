@@ -60,7 +60,7 @@ class ContextStatus(StrEnum):
 class SubjectKind(StrEnum):
     ASSET = "asset"      # an asset or a folder of assets
     TARGET = "target"    # a scan target registered on an asset
-    DEVICE = "device"    # an Intune device
+    DEVICE = "device"    # a device of the inventory (Intune, osquery)
     ACCOUNT = "account"  # a directory (Entra) account
     ZONE = "zone"        # a network range: what scan targets in it inherit
 

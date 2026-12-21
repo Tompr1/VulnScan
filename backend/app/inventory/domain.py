@@ -1,8 +1,7 @@
 """
 Inventory domain — what a fleet manager tells us about a device.
 
-Source-independent: Intune today, GLPI or Fleet tomorrow all produce these
-objects, so the sync, the audit rules and the API never depend on a vendor's
+Source-independent: Intune and osquery produce these same objects, so the sync, the audit rules and the API never depend on a vendor's
 data model. Objects validate themselves: an invalid one cannot be built.
 """
 from __future__ import annotations
@@ -45,6 +44,9 @@ class InstalledApp:
     name: str
     version: str | None = None
     publisher: str | None = None
+    # Linux: the source package it is built from, as dpkg writes it ("glibc",
+    # "util-linux (2.39.3-9)"); None when it bears the same name and version.
+    source: str | None = None
 
     def __post_init__(self) -> None:
         name = (self.name or "").strip()
@@ -53,6 +55,7 @@ class InstalledApp:
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "version", (self.version or "").strip() or None)
         object.__setattr__(self, "publisher", (self.publisher or "").strip() or None)
+        object.__setattr__(self, "source", (self.source or "").strip() or None)
 
     @property
     def key(self) -> str:
@@ -77,6 +80,7 @@ class Device:
     compliance_state: str | None = None
     is_encrypted: bool | None = None
     security_patch_level: str | None = None  # Android
+    kernel_version: str | None = None  # Linux: the kernel running (uname -r)
     last_check_in_at: datetime | None = None
     apps: tuple[InstalledApp, ...] = field(default=(), compare=False)
 
@@ -87,6 +91,20 @@ class Device:
             raise ValueError(f"device {self.external_id} has no name")
         if self.last_check_in_at is not None and self.last_check_in_at.tzinfo is None:
             raise ValueError("last_check_in_at must be timezone-aware")
+
+    @property
+    def is_windows_server(self) -> bool:
+        """Servers share build numbers with Windows 10 and 11 (17763 is both
+        Server 2019 and Windows 10 1809) but not their support dates."""
+        return self.platform is Platform.WINDOWS and "server" in self.os_name.lower()
+
+    @property
+    def auditable_apps(self) -> tuple[InstalledApp, ...]:
+        """Applications whose version says whether they are up to date. Not a
+        Linux distribution's packages: it backports fixes without changing
+        the upstream version, so comparing them would report false CVEs (its
+        own advisories are used instead: app.inventory.linux)."""
+        return () if self.platform is Platform.LINUX else self.apps
 
 
 @dataclass(frozen=True)

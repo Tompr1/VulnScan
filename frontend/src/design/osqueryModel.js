@@ -1,0 +1,186 @@
+// osquery agents of a client — pure helpers (no React, no fetch), tested under `node --test`.
+
+// Device status from the API → label and the .status pill colour.
+const STATUS = {
+  active:  { label: "active",               pill: "done" },
+  pending: { label: "waiting for approval", pill: "queued" },
+  blocked: { label: "blocked",              pill: "cancelled" },
+};
+const STATUS_ORDER = ["pending", "active", "blocked"];
+
+export function nodeStatus(status) {
+  return STATUS[status] || { label: status || "unknown", pill: "queued" };
+}
+
+/** What an administrator may do with a device in this status. Forgetting
+ * only applies to a blocked device: it may then enroll again as a new one. */
+export function nodeActions(status) {
+  if (status === "pending") return ["approve", "block"];
+  if (status === "active") return ["block"];
+  if (status === "blocked") return ["forget"];
+  return [];
+}
+
+/** Waiting devices first (they need someone), then active, then blocked; by name. */
+export function sortedNodes(nodes) {
+  const rank = s => { const i = STATUS_ORDER.indexOf(s); return i < 0 ? STATUS_ORDER.length : i; };
+  return [...(nodes || [])].sort((a, b) =>
+    rank(a.status) - rank(b.status) || deviceName(a).localeCompare(deviceName(b), undefined, { sensitivity: "base" }));
+}
+
+export function deviceName(node) {
+  return (node && (node.hostname || node.host_identifier)) || "unnamed device";
+}
+
+/** "Microsoft Windows 11 Pro 10.0.26100", or the platform when the OS was not reported. */
+export function osLabel(node) {
+  const name = [node?.os_name, node?.os_version].filter(Boolean).join(" ");
+  return name || node?.platform || "—";
+}
+
+const REFUSALS = {
+  wrong_secret: "wrong enrollment secret",
+  no_identifier: "no host identifier",
+  blocked: "device is blocked",
+  too_many_devices: "device limit reached",
+  retry: "busy, retried",
+};
+
+/** One line of the devices' history. */
+export function eventLabel(event) {
+  const status = (event?.detail || "").match(/^status=(\w+)/)?.[1];
+  switch (event?.kind) {
+    case "enrolled":    return status === "pending" ? "Enrolled, waiting for approval" : "Enrolled";
+    case "re_enrolled": return status === "pending" ? "Enrolled again, waiting for approval" : "Enrolled again";
+    case "refused":     return `Refused: ${REFUSALS[event.detail] || event.detail || "unknown reason"}`;
+    case "approved":    return "Approved";
+    case "blocked":     return "Blocked";
+    case "forgotten":   return "Forgotten (may enroll again)";
+    default:            return event?.kind || "—";
+  }
+}
+
+export function isAlarmEvent(event) {
+  return event?.kind === "refused" || event?.kind === "blocked";
+}
+
+// How long the replaced secret is still accepted, for installers not yet redeployed.
+export const GRACE_OPTIONS = [
+  { hours: 0,   label: "Stop it now" },
+  { hours: 24,  label: "1 day" },
+  { hours: 72,  label: "3 days" },
+  { hours: 168, label: "7 days" },
+];
+
+export function deviceCounts(settings) {
+  const d = settings?.devices || {};
+  return { active: d.active || 0, pending: d.pending || 0, blocked: d.blocked || 0 };
+}
+
+/** The secret as shown before an administrator reveals it. */
+export function maskedSecret(secret) {
+  if (!secret) return "••••••••••••••••";
+  return secret.length <= 8 ? "•".repeat(secret.length) : `${secret.slice(0, 4)}${"•".repeat(12)}${secret.slice(-4)}`;
+}
+
+// ── Collected data (phase 1) ────────────────────────────────────────────────
+
+const CONNECTIVITY = {
+  online: { label: "online", pill: "done" },
+  silent: { label: "silent", pill: "failed" },
+  never:  { label: "never seen", pill: "queued" },
+};
+
+/** Online or silent, for an active device; the approval status says the rest. */
+export function connectivityPill(node) {
+  if (node?.status !== "active") return null;
+  return CONNECTIVITY[node.connectivity] || CONNECTIVITY.never;
+}
+
+const ENCRYPTION = {
+  encrypted:     { label: "Encrypted",     tone: "ok" },
+  not_encrypted: { label: "Not encrypted", tone: "bad" },
+  unknown:       { label: "Unknown",       tone: "muted" },
+};
+
+export function encryptionLabel(value) {
+  return ENCRYPTION[value] || { label: "—", tone: "muted" };
+}
+
+/** "Windows 11 Pro · build 26100.2605 (24H2)", "Ubuntu 24.04.1 LTS (noble)". */
+export function buildLabel(node) {
+  const parts = [];
+  if (node?.os_build) parts.push(`build ${node.os_build}`);
+  if (node?.os_release) parts.push(`(${node.os_release})`);
+  return parts.join(" ");
+}
+
+/** Software whose name, version or vendor contains every word typed. */
+export function filterItems(items, query) {
+  const words = (query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return items || [];
+  return (items || []).filter(item => {
+    const text = Object.values(item).join(" ").toLowerCase();
+    return words.every(w => text.includes(w));
+  });
+}
+
+/** "93 deb packages", "212 Windows programs · 4 macOS apps". */
+export function softwareSummary(items) {
+  const counts = new Map();
+  for (const item of items || []) counts.set(item.kind, (counts.get(item.kind) || 0) + 1);
+  if (!counts.size) return "nothing collected yet";
+  return [...counts].map(([kind, n]) => `${n} ${kind}${n > 1 ? "s" : ""}`).join(" · ");
+}
+
+// ── Installers (phase 2) ────────────────────────────────────────────────────
+
+const SHARE_ROUTE = /^#\/osquery-download\/([A-Za-z0-9_-]{16,256})$/;
+
+/** The token of a download link page ("#/osquery-download/<token>"), else null.
+ * The token stays in the fragment: browsers never send it to a server. */
+export function shareTokenFromHash(hash) {
+  return (hash || "").match(SHARE_ROUTE)?.[1] || null;
+}
+
+export function formatSize(bytes) {
+  if (!bytes) return "";
+  return bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+const SYSTEMS = [["windows", "Windows"], ["macos", "macOS"], ["linux", "Linux"]];
+
+/** The platforms by system, in a stable order, for the download buttons. */
+export function platformGroups(platforms) {
+  return SYSTEMS.map(([id, label]) => ({ id, label, platforms: (platforms || []).filter(p => p.system === id) }))
+    .filter(group => group.platforms.length);
+}
+
+/** A platform's label inside its system's group: "Linux .deb (ARM64)" → ".deb ARM64". */
+export function shortPlatformLabel(label) {
+  const short = (label || "").replace(/^(Windows|macOS|Linux) ?/, "").replace(/[()]/g, "").trim();
+  return short || label || "";
+}
+
+const LINK_STATES = {
+  active:  { label: "active",  pill: "done" },
+  expired: { label: "expired", pill: "cancelled" },
+  revoked: { label: "revoked", pill: "failed" },
+};
+
+export function linkState(state) {
+  return LINK_STATES[state] || { label: state || "unknown", pill: "queued" };
+}
+
+// How long a download link lasts (the API accepts 1 to 168 hours).
+export const LINK_DURATIONS = [
+  { hours: 24, label: "1 day" },
+  { hours: 72, label: "3 days" },
+  { hours: 168, label: "7 days" },
+];
+
+/** How to run the installer on each system. */
+export function installCommand(system) {
+  if (system === "windows") return "powershell -ExecutionPolicy Bypass -File .\\install.ps1";
+  return "sudo sh install.sh";
+}

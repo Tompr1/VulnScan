@@ -8,14 +8,18 @@ from datetime import date
 
 import pytest
 
+from app.cve.cpe import CpeMatch
 from app.cve.kev import InMemoryKevCatalog, KevEntry
-from app.cve.matcher import InMemoryCveCatalog
+from app.cve.matcher import CveRecord, InMemoryCveCatalog
 from app.cve.nvd import parse_vulnerability
 from app.inventory.audit.base import AuditContext, LifecycleLookup
-from app.inventory.audit.cves import VulnerabilityIndex, identify_software, installed_software
+from app.inventory.audit.cves import VulnerabilityIndex, identify_software, installed_software, usable_version
 from app.inventory.audit.fleet import FleetBaseline
-from app.inventory.audit.rules import VulnerableSoftwareRule
+from app.inventory.audit.rules import VulnerablePackageRule, VulnerableSoftwareRule
 from app.inventory.domain import Device, InstalledApp, Platform
+from app.inventory.linux.advisories import InMemoryLinuxAdvisories
+from app.inventory.linux.feeds import Fix
+from app.inventory.linux.packages import LinuxPackageIndex
 from tests.unit.cve.nvd_fixtures import nvd_entry
 from tests.unit.inventory.eol_fixtures import StaticSupportCatalog
 
@@ -365,3 +369,181 @@ def test_l_usage_par_des_rancongiciels_n_est_retenu_que_s_il_est_connu(value, ra
     entry = KevEntry.from_row({"cve": "CVE-2025-1001", "knownRansomwareCampaignUse": value})
 
     assert entry.ransomware is ransomware
+
+
+# ── Appareils osquery ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    ("os_name", "build", "title"),
+    [
+        ("Windows Server 2019 Standard", "10.0.17763.7136", "Windows Server 2019"),
+        ("Windows Server 2025 Datacenter", "10.0.26100.3775", "Windows Server 2025"),
+        ("Windows 11 Pro", "10.0.26100.3775", "Windows 11 24H2"),
+    ],
+)
+def test_un_serveur_et_un_poste_de_meme_build_sont_deux_produits_nvd(os_name, build, title):
+    [software] = installed_software(pc(build, os_name=os_name))
+
+    assert (software.identity.title, software.version) == (title, build)
+
+
+def test_un_build_sans_mise_a_jour_mensuelle_n_est_pas_compare():
+    assert installed_software(pc("10.0.22631")) == []
+
+
+def test_les_paquets_linux_ne_sont_pas_compares_aux_versions_amont():
+    git = InstalledApp("git", "1:2.43.0-1ubuntu7")
+
+    assert installed_software(pc("24.04.1", git, platform=Platform.LINUX, os_name="Ubuntu")) == []
+
+
+# ── Paquets Linux : ce que la règle rapporte ─────────────────────────────────
+
+UBUNTU = "Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>"
+
+
+def constats_linux(*paquets, noyau=None, kev=(), distribution=("Ubuntu", "24.04 (Noble)"), fixes=None, records=()):
+    appareil = Device("d", "srv-web-01", Platform.LINUX, os_name=distribution[0], os_version=distribution[1], kernel_version=noyau, apps=paquets)
+    avis = InMemoryLinuxAdvisories(fixes or {"ubuntu:noble": {
+        "openssl": [Fix("CVE-2026-1001", "3.0-2", 7.7), Fix("CVE-2026-1002", "3.0-3", 9.8, minor=True)],
+        "zlib": [Fix("CVE-2026-1003", "2", 9.1, minor=True)],
+        "7zip": [Fix("CVE-2026-1004", "2~esm1", 9.8)], "vlc": [Fix("CVE-2026-1005", "2~esm1", 5.0)],
+        "linux": [Fix("CVE-2026-1006", "6.8.0-99.99", 7.8)],
+    }}, records)
+    index, _ = LinuxPackageIndex.build([appareil], avis, InMemoryKevCatalog(kev))
+    contexte = AuditContext(today=TODAY, lifecycle=LifecycleLookup(StaticSupportCatalog()), fleet=FleetBaseline.of([], 2), linux_packages=index)
+    return VulnerablePackageRule().evaluate(appareil, contexte)
+
+
+def test_un_paquet_vulnerable_dit_quoi_installer():
+    [constat] = constats_linux(InstalledApp("libssl3", "3.0-1", UBUNTU, "openssl"), records=[CveRecord("CVE-2026-1001", "Overflow.")])
+
+    assert (constat.rule, constat.subject, constat.severity, constat.cvss) == ("app_vulnerable", "linux:openssl", "high", 9.8)
+    assert constat.title == "openssl 3.0-1 has 2 known vulnerabilities"
+    assert "apt install --only-upgrade libssl3" in constat.remediation and "3.0-3" in constat.remediation
+    assert "- CVE-2026-1001 (CVSS 7.7): Overflow." in constat.description
+    assert constat.references[0] == "https://ubuntu.com/security/CVE-2026-1001"
+
+
+def test_une_cve_jugee_mineure_par_la_distribution_reste_basse_sauf_si_elle_est_exploitee():
+    zlib = InstalledApp("zlib", "1", UBUNTU)
+
+    [mineure] = constats_linux(zlib)
+    [exploitee] = constats_linux(zlib, kev=[KevEntry("CVE-2026-1003")])
+
+    assert (mineure.severity, exploitee.severity) == ("low", "critical")
+    assert exploitee.subject == "linux:zlib:kev" and exploitee.is_kev and "actively exploited" in exploitee.title
+
+
+def test_les_correctifs_ubuntu_pro_font_un_seul_constat_moyen():
+    [constat] = constats_linux(InstalledApp("7zip", "1", UBUNTU), InstalledApp("vlc", "1", UBUNTU))
+
+    assert (constat.subject, constat.severity) == ("linux:ubuntu-pro", "medium")
+    assert constat.title.startswith("2 packages have security fixes only available in Ubuntu Pro")
+    assert set(constat.cves) == {"CVE-2026-1004", "CVE-2026-1005"}
+
+
+def test_un_noyau_a_jour_mais_pas_redemarre_demande_un_redemarrage():
+    def image(n):
+        return InstalledApp(f"linux-image-6.8.0-{n}-generic", f"6.8.0-{n}.{n}", UBUNTU, "linux-signed")
+
+    [a_redemarrer] = constats_linux(image(31), image(99), noyau="6.8.0-31-generic")
+    [a_mettre_a_jour] = constats_linux(image(31), noyau="6.8.0-31-generic")
+
+    assert (a_redemarrer.rule, a_redemarrer.subject) == ("os_vulnerable", "linux:kernel")
+    assert a_redemarrer.remediation.startswith("Restart the device: kernel 6.8.0-99.99 is installed")
+    assert a_mettre_a_jour.remediation.startswith("Update the kernel to 6.8.0-99.99")
+
+
+def test_les_cve_liees_a_un_constat_sont_plafonnees_mais_toutes_comptees():
+    nombreuses = [Fix(f"CVE-2026-{n}", "2", 5.0) for n in range(1000, 1500)]
+
+    [constat] = constats_linux(InstalledApp("gros", "1", UBUNTU), fixes={"ubuntu:noble": {"gros": nombreuses}})
+
+    assert "500 known vulnerabilities" in constat.title and len(constat.cves) == 300
+
+
+def test_un_paquet_rhel_renvoie_a_dnf_et_a_red_hat():
+    [constat] = constats_linux(InstalledApp("openssl-libs", "1:3.0-1.el9", "Red Hat, Inc."), distribution=("Red Hat Enterprise Linux", "9.4"),
+                               fixes={"redhat:9": {"openssl-libs": [Fix("CVE-2026-1001", "1:3.0-2.el9")]}})
+
+    assert constat.severity == "medium"  # pas encore notée
+    assert "`dnf upgrade openssl-libs`" in constat.remediation
+    assert constat.references == ("https://access.redhat.com/security/cve/CVE-2026-1001",)
+
+
+# ── Applications ajoutées, sous le nom que donnent les machines ──────────────
+
+@pytest.mark.parametrize("nom, version, cle, comparee", [
+    ("Python 3.12.4 (64-bit)", "3.12.4150.0", "python:python", "3.12.4"),
+    ("Microsoft .NET Runtime - 8.0.11 (x64)", "64.44.23253", "microsoft:.net", "8.0.11"),
+    ("Microsoft Windows Desktop Runtime - 8.0.11 (x64)", "8.0.11.34221", "microsoft:.net", "8.0.11"),
+    ("Microsoft ASP.NET Core 8.0.11 - Shared Framework (x64)", "8.0.11.24521", "microsoft:asp.net_core", "8.0.11"),
+    ("OpenVPN 2.6.12-I001 amd64", "2.6.1201", "openvpn:openvpn", "2.6.12"),
+    ("PostgreSQL 16 ", "16.4-1", "postgresql:postgresql", "16.4-1"),
+    ("Dell Command | Update for Windows Universal", "5.4.0", "dell:command_update", "5.4.0"),
+    ("Intel® Driver & Support Assistant", "24.1.13.10", r"intel:driver_\&_support_assistant", "24.1.13.10"),
+    ("IrfanView 4.67 (64-bit)", "4.67", "irfanview:irfanview", "4.67"),
+    ("Adobe Photoshop 2025", "26.0", "adobe:photoshop", "26.0"),
+    ("Oracle VirtualBox 7.1.4", "7.1.4", "oracle:vm_virtualbox", "7.1.4"),
+    ("OpenSSL 3.4.0 Light (64-bit)", "3.4.0", "openssl:openssl", "3.4.0"),
+    ("Veeam Backup & Replication", "12.3.0.310", r"veeam:veeam_backup_\&_replication", "12.3.0.310"),
+    ("SQL Server Management Studio", "20.2.30.0", "microsoft:sql_server_management_studio", "20.2.30.0"),
+])
+def test_les_programmes_windows_sont_reconnus_avec_la_version_que_nvd_compare(nom, version, cle, comparee):
+    identite = identify_software(nom, Platform.WINDOWS)
+
+    assert (identite.key, usable_version(identite, InstalledApp(nom, version))) == (cle, comparee)
+
+
+@pytest.mark.parametrize("nom", [
+    "Python Launcher", "Python 3.12.4 Core Interpreter (64-bit)", "Microsoft .NET SDK 8.0.404 (x64)", "Brave", "Visual Studio Professional 2022",
+    "Adobe Photoshop Elements 2025", "Oracle VM VirtualBox Guest Additions 7.0.20", "ScreenConnect Client (0123456789abcdef)", "Microsoft Teams",
+    "SQL Server Management Studio Language Pack - English", "OpenVPN Connect", "Postman Agent",
+    "OpenSSL 1.1.1w (64-bit)", "Zabbix Agent 2 (64-bit)", "Remote Desktop Services Tools",
+])
+def test_un_programme_voisin_ou_incomparable_n_est_pas_confondu(nom):
+    assert identify_software(nom, Platform.WINDOWS) is None
+
+
+@pytest.mark.parametrize("nom, connu_sur, inconnu_sur", [
+    ("Safari", Platform.MACOS, Platform.WINDOWS), ("iTunes", Platform.WINDOWS, Platform.MACOS), ("1Password", Platform.MACOS, Platform.WINDOWS),
+    ("Signal", Platform.WINDOWS, Platform.IOS), ("Bitwarden", Platform.MACOS, Platform.ANDROID), ("Nextcloud", Platform.WINDOWS, Platform.ANDROID),
+])
+def test_une_application_n_est_reconnue_que_la_ou_ses_cve_s_appliquent(nom, connu_sur, inconnu_sur):
+    assert identify_software(nom, connu_sur) is not None
+    assert identify_software(nom, inconnu_sur) is None
+
+
+def cve_python(version="*", **bornes):
+    return CveRecord("CVE-2026-15308", matches=(CpeMatch.from_nvd({"cpe23": f"cpe:2.3:a:python:python:{version}:*:*:*:*:*:*:*", **bornes}),))
+
+
+@pytest.mark.parametrize("nom, cve, touche", [
+    ("Python 3.12.4 (64-bit)", cve_python(versionStartIncluding="3.12.0", versionEndExcluding="3.12.8"), True),
+    ("Python 3.12.8 (64-bit)", cve_python(versionStartIncluding="3.12.0", versionEndExcluding="3.12.8"), False),
+    # NVD vise 3.15.0 bêta 2, que le catalogue garde comme « 3.15.0 ».
+    ("Python 3.15.0 (64-bit)", cve_python("3.15.0"), False),
+])
+def test_une_version_finale_n_herite_pas_des_cve_de_ses_betas(nom, cve, touche):
+    pc = Device("d", "PC", Platform.WINDOWS, os_name="Windows 11", apps=(InstalledApp(nom, "3.12.4150.0"),))
+
+    index = VulnerabilityIndex.build([pc], InMemoryCveCatalog([cve]), InMemoryKevCatalog())
+
+    assert bool(index.for_device(pc)) is touche
+
+
+# ── Paquets Linux venus du dépôt d'un éditeur ────────────────────────────────
+
+@pytest.mark.parametrize("paquet, version, editeur, comparee", [
+    ("google-chrome-stable", "131.0.6778.204-1", "Chrome Linux Team <chromium-dev@chromium.org>", "131.0.6778.204"),
+    ("firefox", "133.0.3~build1", "Mozilla Team <release@mozilla.com>", "133.0.3"),
+    ("mariadb-server", "1:11.4.4+maria~ubu2404", "MariaDB Developers <developers@lists.mariadb.org>", "11.4.4"),
+    ("firefox", "1:1snap1-0ubuntu5", "Ubuntu Mozilla Team <ubuntu-mozillateam@lists.ubuntu.com>", None),
+    ("nginx", "1.22.1-9", "Debian Nginx Maintainers <x@alioth-lists.debian.net>", None),
+    ("nodejs", "1:18.20.4-1.el9", "Red Hat, Inc.", None),
+])
+def test_seul_un_paquet_de_l_editeur_est_compare_a_nvd(paquet, version, editeur, comparee):
+    serveur = Device("d", "srv", Platform.LINUX, os_name="Ubuntu", os_version="24.04", apps=(InstalledApp(paquet, version, editeur),))
+
+    assert [s.version for s in installed_software(serveur)] == ([comparee] if comparee else [])

@@ -5,8 +5,8 @@
 #   (CADDY_TLS = internal; probes then trust it with --ca-bundle, see
 #   deploy/master/README.md).
 # - The web UI is the built single-page app (hash routes: only "/" and the
-#   built assets are files); every other path goes to the API, so a new API
-#   route needs no change here.
+#   built assets are files); /agent/* goes to the osquery agent gateway and
+#   every other path to the API, so a new API route needs no change here.
 {
 	http_port {$HTTP_PORT:80}
 	https_port {$HTTPS_PORT:443}
@@ -42,6 +42,15 @@
 		header /index.html Cache-Control "no-cache"
 		header / Cache-Control "no-cache"
 		file_server
+	}
+
+	# The clients' osquery agents: their own process (app.osquery.gateway_app),
+	# which refuses larger bodies itself too.
+	handle /agent/* {
+		request_body {
+			max_size 8MB
+		}
+		reverse_proxy {$AGENT_GATEWAY_UPSTREAM:agent-gateway:8890}
 	}
 
 	handle {

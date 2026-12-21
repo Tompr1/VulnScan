@@ -107,6 +107,33 @@ class Settings(BaseModel):
     PROBE_UPDATE_PICKUP_SECONDS: int = int(os.getenv("PROBE_UPDATE_PICKUP_SECONDS", "600"))
     PROBE_UPDATE_RUN_SECONDS: int = int(os.getenv("PROBE_UPDATE_RUN_SECONDS", "3600"))
 
+    # osquery agents on the clients' devices (app.osquery). They reach the
+    # agent gateway, a process of its own, at /agent/<client public id>/….
+    # Its API is refused over plain HTTP unless this is turned off.
+    OSQUERY_REQUIRE_HTTPS: bool = os.getenv("OSQUERY_REQUIRE_HTTPS", "true").lower() in ("true", "1", "yes")
+    # Password of the gateway's own database role (v0cday_gateway), created
+    # by the backend at start. scripts/deploy.sh generates it.
+    OSQUERY_GATEWAY_DB_PASSWORD: str = os.getenv("OSQUERY_GATEWAY_DB_PASSWORD", "")
+    # Devices pending or active per client, unless set for the client.
+    OSQUERY_MAX_DEVICES_PER_CLIENT: int = int(os.getenv("OSQUERY_MAX_DEVICES_PER_CLIENT", "5000"))
+    # Enrollment attempts per minute from one address (a whole office behind
+    # one NAT address enrolls at once after a mass deployment: osquery
+    # retries, so a burst is only spread out).
+    OSQUERY_ENROLLMENTS_PER_MINUTE: int = int(os.getenv("OSQUERY_ENROLLMENTS_PER_MINUTE", "120"))
+    # How often devices send their inventory snapshots (seconds, at least 60).
+    OSQUERY_SNAPSHOT_INTERVAL: int = int(os.getenv("OSQUERY_SNAPSHOT_INTERVAL", "3600"))
+    # Config and log requests of one device per minute, and failed ones per address.
+    OSQUERY_REQUESTS_PER_MINUTE: int = int(os.getenv("OSQUERY_REQUESTS_PER_MINUTE", "120"))
+    # Live queries and their answers are deleted after this many days. 0: never.
+    OSQUERY_LIVE_RETENTION_DAYS: int = int(os.getenv("OSQUERY_LIVE_RETENTION_DAYS", "30"))
+    # Official osquery packages, downloaded once and checked (app.osquery.packages).
+    OSQUERY_PACKAGE_DIR: str = os.getenv("OSQUERY_PACKAGE_DIR", "/data/osquery/packages")
+    # A mirror of https://github.com/osquery/osquery/releases/download (same layout).
+    OSQUERY_PACKAGE_BASE_URL: str = os.getenv("OSQUERY_PACKAGE_BASE_URL", "https://github.com/osquery/osquery/releases/download")
+    # The root of the CA of the platform's HTTPS certificate when it is not a
+    # public one (Caddy internal): installers carry it. scripts/deploy.sh writes it.
+    OSQUERY_SERVER_CA_FILE: str = os.getenv("OSQUERY_SERVER_CA_FILE", "/data/osquery/server-ca.pem")
+
     NEO4J_URI: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
     NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")
     NEO4J_PASSWORD: str = os.getenv("NEO4J_PASSWORD", "password")

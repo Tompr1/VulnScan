@@ -198,6 +198,22 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("PUT", "/probes/clients/{workspace_id}/execution"): Action("probe.client_execution_updated", "Changed where a client's scans run", _B, "client", ("workspace_id",)),
     ("PUT", "/probes/clients/{workspace_id}/allowlist"): Action("probe.client_networks_updated", "Changed the networks a client's scans may reach", _B, "client", ("workspace_id",)),
     ("POST", "/probe/v1/enroll"): Action("probe.enrolled", "A probe enrolled", _B, "probe"),
+
+    # osquery agents (the devices enroll through the agent gateway, a process of its own)
+    ("PUT", "/osquery/settings"): Action("osquery.settings_updated", "Changed the osquery settings", _P),
+    ("GET", "/osquery/settings/enroll-secret"): Action("osquery.secret_read", "Read the osquery enrollment secret", _P),
+    ("POST", "/osquery/settings/rotate-secret"): Action("osquery.secret_rotated", "Replaced the osquery enrollment secret", _P),
+    ("POST", "/osquery/nodes/{node_id}/approve"): Action("osquery.device_approved", "Approved an osquery device", _D, "osquery_device", ("node_id",)),
+    ("POST", "/osquery/nodes/{node_id}/block"): Action("osquery.device_blocked", "Blocked an osquery device", _D, "osquery_device", ("node_id",)),
+    ("DELETE", "/osquery/nodes/{node_id}"): Action("osquery.device_forgotten", "Forgot a blocked osquery device", _D, "osquery_device", ("node_id",)),
+    ("GET", "/osquery/installers/{platform}"): Action("osquery.installer_downloaded", "Downloaded an osquery installer", _E, "osquery_installer", ("platform",)),
+    ("POST", "/osquery/links"): Action("osquery.link_created", "Created an osquery download link", _P, "osquery_link"),
+    ("DELETE", "/osquery/links/{link_id}"): Action("osquery.link_revoked", "Revoked an osquery download link", _P, "osquery_link", ("link_id",)),
+    ("POST", "/osquery/live/queries"): Action("osquery.query_asked", "Asked devices a live query", _D, "osquery_query"),
+    ("POST", "/osquery/live/sql"): Action("osquery.sql_asked", "Ran their own SQL on devices", _D, "osquery_query"),
+    ("POST", "/osquery/live/queries/{query_id}/cancel"): Action("osquery.query_cancelled", "Cancelled a live query", _D, "osquery_query", ("query_id",)),
+    ("GET", "/osquery/live/queries/{query_id}/export"): Action("osquery.answers_exported", "Exported the answers to a live query", _E, "osquery_query", ("query_id",)),
+    ("POST", "/osquery/shared/installer"): Action("osquery.installer_downloaded_by_link", "Downloaded an osquery installer through a link", _E, "osquery_installer"),
     ("POST", "/probe/v1/jobs/{job_id}/report"): Action("probe.scan_reported", "A probe reported a scan", _B, "scan", ("job_id",)),
     ("POST", "/probe/v1/discoveries/{discovery_id}/report"): Action("probe.discovery_reported", "A probe reported a discovery", _B, "discovery", ("discovery_id",)),
 }
@@ -215,6 +231,8 @@ ACTIONS_BY_CODE: dict[str, Action] = {a.code: a for a in (*ACTIONS.values(), *BA
 
 # The routine calls of the scan probes, every few seconds: no one's action.
 UNRECORDED: frozenset[tuple[str, str]] = frozenset({
+    # Opening a download link's page: its downloads are recorded.
+    ("POST", "/osquery/shared/info"),
     ("POST", "/probe/v1/heartbeat"),
     ("POST", "/probe/v1/update-report"),
     ("POST", "/probe/v1/jobs/{job_id}/progress"),

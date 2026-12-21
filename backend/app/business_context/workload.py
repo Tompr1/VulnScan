@@ -84,8 +84,11 @@ def open_findings(db: Session, workspace_id: int, now: datetime | None = None) -
     rows = db.execute(
         select(models.Finding, models.ScanJob.asset_id, models.ScanJob.target, models.ScanJob.scan_type)
         .join(models.ScanJob, models.ScanJob.id == models.Finding.job_id)
+        .outerjoin(models.InventoryDevice, models.InventoryDevice.id == models.Finding.device_id)
         .where(
             models.Finding.workspace_id == workspace_id,
+            # A machine now shown through another source: that one's audit counts.
+            models.InventoryDevice.merged_into_id.is_(None),
             models.Finding.closed_at.is_(None),
             or_(models.Finding.status.is_(None), models.Finding.status != "closed"),
         )

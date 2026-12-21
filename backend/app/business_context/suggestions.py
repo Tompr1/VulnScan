@@ -223,7 +223,7 @@ def _device_suggestions(db: Session, workspace_id: int) -> dict[Subject, Suggest
     admins = _roles_by_user(db, workspace_id)
     suggestions = {}
     for device in db.scalars(select(models.InventoryDevice).where(
-        models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.removed_at.is_(None),
+        models.InventoryDevice.workspace_id == workspace_id, models.InventoryDevice.listed(),
     )):
         user = (device.user_principal_name or "").strip()
         suggestion = suggest_for_device(DeviceFacts(

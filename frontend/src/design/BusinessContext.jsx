@@ -1319,7 +1319,7 @@ function SuggestionsCard({ editable, onChanged }) {
       <div className="card-body flush">
         {shown.length === 0
           ? <div className="empty" style={{padding: 22}}>{
-              tab === "pending" ? (items.length ? "Nothing to review." : "No suggestion yet: scans with open ports, an Intune inventory or an Entra directory bring them.")
+              tab === "pending" ? (items.length ? "Nothing to review." : "No suggestion yet: scans with open ports, a device inventory or an Entra directory bring them.")
                                 : "None."}</div>
           : (
             <table className="tbl">

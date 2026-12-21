@@ -2,6 +2,7 @@
 Audit rules, fleet baseline and DeviceAuditor — on plain Device objects,
 with a canned endoflife.date catalog (no network).
 """
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -18,6 +19,8 @@ from app.inventory.audit.rules import (
     default_rules,
 )
 from app.inventory.domain import Device, InstalledApp, Platform
+from app.inventory.linux.advisories import InMemoryLinuxAdvisories
+from app.inventory.linux.feeds import Fix
 from tests.unit.inventory.eol_fixtures import StaticSupportCatalog, reference_data
 
 TODAY = date(2026, 11, 21)
@@ -371,3 +374,86 @@ def test_un_catalogue_cve_illisible_n_empeche_pas_l_audit_du_cycle_de_vie():
 
     assert [issue.rule for issues in outcome.issues.values() for issue in issues] == ["os_unsupported"]
     assert outcome.notes == ("The CVE catalog could not be read: known vulnerabilities were not checked.",)
+
+
+# ── Ce qu'osquery dit de plus : édition, serveurs, distributions ──────────────
+
+def systeme(plateforme: Platform, nom: str, version: str, *apps: InstalledApp) -> Device:
+    numero = next(_ids)
+    return Device(f"id-{numero}", f"PC-{numero:02d}", plateforme, os_name=nom, os_version=version, apps=apps)
+
+
+def test_l_edition_de_windows_decide_de_la_fin_de_support():
+    # 23H2 : Home/Pro finie le 2025-11-11, Enterprise le 2026-11-10 (TODAY : 2026-11-21).
+    [pro] = evaluate(OsSupportRule(), systeme(Platform.WINDOWS, "Windows 11 Pro", "10.0.22631.6060"))
+    [entreprise] = evaluate(OsSupportRule(), systeme(Platform.WINDOWS, "Windows 11 Enterprise", "10.0.22631.6060"))
+    [inconnue] = evaluate(OsSupportRule(), systeme(Platform.WINDOWS, "Windows", "10.0.22631.6060"))
+
+    assert "2025-11-11" in pro.description and "edition was not reported" not in pro.description
+    assert "2026-11-10" in entreprise.description
+    assert "2025-11-11" in inconnue.description and "edition was not reported" in inconnue.description
+
+
+def test_une_edition_ltsc_a_son_propre_calendrier():
+    ltsc = systeme(Platform.WINDOWS, "Windows 11 Enterprise LTSC", "10.0.26100.2605")
+    sans_ligne = systeme(Platform.WINDOWS, "Windows 11 Enterprise LTSC", "10.0.22631.2605")
+
+    assert evaluate(OsSupportRule(), ltsc) == [] and evaluate(OsSupportRule(), sans_ligne) == []
+
+
+def test_un_windows_server_n_est_pas_juge_comme_un_windows_10_de_meme_build():
+    assert evaluate(OsSupportRule(), systeme(Platform.WINDOWS, "Windows Server 2019 Standard", "10.0.17763.7136")) == []
+
+
+def test_un_windows_server_du_canal_annuel_perime_est_signale():
+    [probleme] = evaluate(OsSupportRule(), systeme(Platform.WINDOWS, "Windows Server 2022 Datacenter", "10.0.25398.1000"))
+
+    assert probleme.rule == "os_unsupported" and "23H2 AC" in probleme.title
+
+
+def test_une_version_debian_sans_mise_a_jour_mineure_n_est_pas_dite_en_retard():
+    assert evaluate(OsUpdateRule(), systeme(Platform.LINUX, "Debian GNU/Linux", "12 (bookworm)")) == []
+
+
+def test_rocky_linux_en_retard_d_une_version_mineure_est_signale():
+    [probleme] = evaluate(OsUpdateRule(), systeme(Platform.LINUX, "Rocky Linux", "9.5 (Blue Onyx)"))
+
+    assert (probleme.rule, "9.9" in probleme.title) == ("os_outdated", True)
+
+
+def test_les_paquets_d_une_distribution_linux_ne_sont_pas_juges_sur_leur_version():
+    ancien, recent = InstalledApp("git", "2.30.2"), InstalledApp("git", "2.43.0")
+    parc = [systeme(Platform.LINUX, "Ubuntu", "24.04.3 LTS", recent) for _ in range(6)]
+    vieux = systeme(Platform.LINUX, "Ubuntu", "24.04.3 LTS", ancien)
+
+    assert evaluate(AppUpdateRule(), vieux, *parc) == [] and evaluate(AppSupportRule(), vieux) == []
+    assert context(vieux, *parc).fleet.newest_app(ancien) is None
+
+
+# ── Paquets Linux dans l'audit complet ───────────────────────────────────────
+
+SERVEUR = Device("id-linux", "srv", Platform.LINUX, os_name="Ubuntu", os_version="24.04 (Noble)", apps=(InstalledApp("openssl", "3.0-1", "Ubuntu"),))
+
+
+def avec_avis(avis):
+    return replace(reference_data(), linux=avis)
+
+
+def test_l_audit_signale_les_paquets_linux_vulnerables_et_ce_qui_manque():
+    avis = InMemoryLinuxAdvisories({"ubuntu:noble": {"openssl": [Fix("CVE-2026-1001", "3.0-2", 7.7)]}}, notes=["Avis vieux de 4 jours."])
+
+    outcome = auditor().audit([SERVEUR], avec_avis(avis))
+
+    assert "linux:openssl" in {issue.subject for issue in outcome.issues["id-linux"]}
+    assert outcome.notes == ("Avis vieux de 4 jours.",) and not outcome.complete
+
+
+def test_des_avis_linux_illisibles_n_empechent_pas_le_reste_de_l_audit():
+    class AvisEnPanne(InMemoryLinuxAdvisories):
+        def prepare(self, releases):
+            raise ConnectionError("database unreachable")
+
+    outcome = auditor().audit([SERVEUR, windows("10.0.22631.4317")], avec_avis(AvisEnPanne()))
+
+    assert "os_unsupported" in {issue.rule for issues in outcome.issues.values() for issue in issues}
+    assert outcome.notes == ("The Linux security advisories could not be read: Linux packages were not checked against known CVEs.",)

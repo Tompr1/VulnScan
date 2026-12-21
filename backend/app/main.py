@@ -37,6 +37,8 @@ from app.api.routes_activity_alerts import router as activity_alerts_router
 from app.api.routes_business_context import router as business_context_router
 from app.api.routes_probes import router as probes_router
 from app.api.routes_probe_agent import router as probe_agent_router
+from app.api.routes_osquery import router as osquery_router
+from app.api.routes_osquery_live import router as osquery_live_router
 from app.api.validation import install_validation_error_handler
 from app.core.production import check_production_settings
 
@@ -350,6 +352,22 @@ def _run_migrations(db: Session) -> None:
             ADD COLUMN IF NOT EXISTS update_requested_at TIMESTAMPTZ,
             ADD COLUMN IF NOT EXISTS update_finished_at TIMESTAMPTZ;
         """,
+        # The same machine seen by two sources (app.inventory.merging).
+        """
+        ALTER TABLE inventory_devices
+            ADD COLUMN IF NOT EXISTS merged_into_id INTEGER REFERENCES inventory_devices(id) ON DELETE SET NULL,
+            ADD COLUMN IF NOT EXISTS identity VARCHAR(128);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_inventory_devices_merged_into_id ON inventory_devices (merged_into_id);
+        """,
+        # Linux packages checked against their distribution's advisories (app.inventory.linux).
+        """
+        ALTER TABLE inventory_devices ADD COLUMN IF NOT EXISTS kernel_version VARCHAR(128);
+        """,
+        """
+        ALTER TABLE inventory_device_apps ADD COLUMN IF NOT EXISTS source VARCHAR(512);
+        """,
         # Directory accounts of an Entra tenant (app.identity; the account
         # tables themselves come from create_all).
         """
@@ -468,6 +486,18 @@ def _run_migrations(db: Session) -> None:
             logger.warning("Migration skipped (%s): %.120s", type(exc).__name__, sql.strip())
 
 
+def _ensure_osquery_gateway_role(db: Session) -> None:
+    """The osquery agent gateway's own database role, with its rights and
+    the row-level security keeping it inside one client (app.osquery.database)."""
+    from app.osquery.database import ensure_gateway_role
+
+    try:
+        ensure_gateway_role(db, settings.OSQUERY_GATEWAY_DB_PASSWORD)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("osquery gateway role not set up (%s): %s", type(exc).__name__, exc)
+
+
 def _ensure_first_client(db: Session) -> None:
     """A first client so that a fresh platform can be used at once. Clients
     are then managed from Access: one renamed or deleted is not re-created."""
@@ -494,6 +524,7 @@ def startup() -> None:
             db.rollback()
 
         _run_migrations(db)
+        _ensure_osquery_gateway_role(db)
 
         # Add scan_schedules table migration
         try:
@@ -639,10 +670,12 @@ def _schedule_loop():
 
     logger.info("Scheduler started")
     from app.activity.retention import ActivityRetention
+    from app.osquery.live.service import LiveQueryRetention
 
     probe_watch = _build_probe_watch()
     activity_watch = _build_activity_watch()
     activity_retention = ActivityRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.ACTIVITY_RETENTION_DAYS)
+    live_query_retention = LiveQueryRetention(SessionLocal, lambda: datetime.now(timezone.utc), settings.OSQUERY_LIVE_RETENTION_DAYS)
 
     # Counters for time-gated features
     _sla_check_counter = 0       # run every 60 ticks  (60 min)
@@ -671,6 +704,11 @@ def _schedule_loop():
                     run()
                 except Exception as e_activity:
                     logger.warning("Activity %s failed: %s", watch_name, e_activity)
+            # ── Answers to osquery live queries: their retention ─────────
+            try:
+                live_query_retention.run_if_due()
+            except Exception as e_live:
+                logger.warning("Live query retention failed: %s", e_live)
             # ── Probe updates asked in Root that nobody finished ────────
             try:
                 from app.probes.updates import close_stale_updates
@@ -1199,4 +1237,6 @@ app.include_router(activity_alerts_router)
 app.include_router(business_context_router)
 app.include_router(probes_router)
 app.include_router(probe_agent_router)
+app.include_router(osquery_router)
+app.include_router(osquery_live_router)
 

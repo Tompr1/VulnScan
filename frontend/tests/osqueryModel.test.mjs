@@ -1,0 +1,142 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  GRACE_OPTIONS, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel,
+  sortedNodes,
+} from "../src/design/osqueryModel.js";
+
+test("chaque statut d'appareil a son libellé et sa couleur", () => {
+  assert.deepEqual(nodeStatus("pending"), { label: "waiting for approval", pill: "queued" });
+  assert.deepEqual(nodeStatus("active"), { label: "active", pill: "done" });
+  assert.deepEqual(nodeStatus("blocked"), { label: "blocked", pill: "cancelled" });
+  assert.equal(nodeStatus("bizarre").label, "bizarre");
+});
+
+test("les actions proposées suivent le statut de l'appareil", () => {
+  assert.deepEqual(nodeActions("pending"), ["approve", "block"]);
+  assert.deepEqual(nodeActions("active"), ["block"]);
+  assert.deepEqual(nodeActions("blocked"), ["forget"]);
+  assert.deepEqual(nodeActions("inconnu"), []);
+});
+
+test("les appareils en attente passent devant, puis par nom", () => {
+  const tries = sortedNodes([
+    { status: "blocked", hostname: "a" }, { status: "active", hostname: "zeta" }, { status: "active", hostname: "Alpha" },
+    { status: "pending", hostname: "m" },
+  ]);
+  assert.deepEqual(tries.map(n => n.hostname), ["m", "Alpha", "zeta", "a"]);
+  assert.deepEqual(sortedNodes(undefined), []);
+});
+
+test("un appareil sans nom est désigné par son identifiant", () => {
+  assert.equal(deviceName({ hostname: "PC-01", host_identifier: "uuid" }), "PC-01");
+  assert.equal(deviceName({ hostname: null, host_identifier: "uuid" }), "uuid");
+  assert.equal(deviceName(null), "unnamed device");
+});
+
+test("le système affiché est le nom et la version, sinon la plateforme", () => {
+  assert.equal(osLabel({ os_name: "Ubuntu", os_version: "24.04.1", platform: "ubuntu" }), "Ubuntu 24.04.1");
+  assert.equal(osLabel({ platform: "darwin" }), "darwin");
+  assert.equal(osLabel({}), "—");
+});
+
+test("l'historique se lit en clair, refus compris", () => {
+  assert.equal(eventLabel({ kind: "enrolled", detail: "status=pending" }), "Enrolled, waiting for approval");
+  assert.equal(eventLabel({ kind: "enrolled", detail: "status=active" }), "Enrolled");
+  assert.equal(eventLabel({ kind: "re_enrolled", detail: "status=active" }), "Enrolled again");
+  assert.equal(eventLabel({ kind: "refused", detail: "wrong_secret" }), "Refused: wrong enrollment secret");
+  assert.equal(eventLabel({ kind: "refused", detail: "too_many_devices" }), "Refused: device limit reached");
+  assert.equal(eventLabel({ kind: "forgotten", detail: "" }), "Forgotten (may enroll again)");
+  assert.ok(isAlarmEvent({ kind: "refused" }) && !isAlarmEvent({ kind: "approved" }));
+});
+
+test("les compteurs valent zéro quand osquery n'est pas configuré", () => {
+  assert.deepEqual(deviceCounts(undefined), { active: 0, pending: 0, blocked: 0 });
+  assert.deepEqual(deviceCounts({ devices: { active: 3, pending: 1 } }), { active: 3, pending: 1, blocked: 0 });
+});
+
+test("le secret masqué n'en montre que les bords", () => {
+  assert.equal(maskedSecret("abcdefghijklmnop"), "abcd••••••••••••mnop");
+  assert.equal(maskedSecret("court"), "•••••");
+  assert.equal(maskedSecret(null), "••••••••••••••••");
+});
+
+test("les délais de grâce restent dans ce que l'API accepte", () => {
+  assert.ok(GRACE_OPTIONS.every(o => o.hours >= 0 && o.hours <= 168));
+});
+
+import { buildLabel, connectivityPill, encryptionLabel, filterItems, softwareSummary } from "../src/design/osqueryModel.js";
+
+test("en ligne ou silencieux ne concerne que les appareils actifs", () => {
+  assert.deepEqual(connectivityPill({ status: "active", connectivity: "online" }), { label: "online", pill: "done" });
+  assert.deepEqual(connectivityPill({ status: "active", connectivity: "silent" }), { label: "silent", pill: "failed" });
+  assert.equal(connectivityPill({ status: "pending", connectivity: "online" }), null);
+  assert.equal(connectivityPill({ status: "active" }).label, "never seen");
+});
+
+test("le chiffrement du disque se lit en clair", () => {
+  assert.equal(encryptionLabel("encrypted").label, "Encrypted");
+  assert.equal(encryptionLabel("not_encrypted").tone, "bad");
+  assert.equal(encryptionLabel(null).label, "—");
+});
+
+test("le build et la version de diffusion du système", () => {
+  assert.equal(buildLabel({ os_build: "26100.2605", os_release: "24H2" }), "build 26100.2605 (24H2)");
+  assert.equal(buildLabel({ os_release: "noble" }), "(noble)");
+  assert.equal(buildLabel({}), "");
+});
+
+test("la recherche de logiciels demande chaque mot tapé", () => {
+  const liste = [
+    { kind: "deb package", name: "openssl", version: "3.0.13", vendor: "Ubuntu" },
+    { kind: "deb package", name: "libssl3", version: "3.0.13", vendor: "Ubuntu" },
+    { kind: "Windows program", name: "7-Zip", version: "24.08", vendor: "Igor Pavlov" },
+  ];
+  assert.deepEqual(filterItems(liste, "ssl 3.0").map(i => i.name), ["openssl", "libssl3"]);
+  assert.deepEqual(filterItems(liste, "  PAVLOV ").map(i => i.name), ["7-Zip"]);
+  assert.equal(filterItems(liste, "").length, 3);
+  assert.deepEqual(filterItems(undefined, "x"), []);
+});
+
+test("le résumé des logiciels compte par sorte", () => {
+  assert.equal(softwareSummary([{ kind: "deb package" }, { kind: "deb package" }, { kind: "macOS app" }]),
+               "2 deb packages · 1 macOS app");
+  assert.equal(softwareSummary([]), "nothing collected yet");
+});
+
+import { LINK_DURATIONS, formatSize, installCommand, linkState, platformGroups, shareTokenFromHash, shortPlatformLabel } from "../src/design/osqueryModel.js";
+
+test("le jeton d'un lien se lit dans le fragment de l'adresse", () => {
+  const jeton = "Ab-_0123456789abcdefXYZ";
+  assert.equal(shareTokenFromHash(`#/osquery-download/${jeton}`), jeton);
+  assert.equal(shareTokenFromHash("#/osquery-download/court"), null);
+  assert.equal(shareTokenFromHash(`#/osquery-download/${jeton}/../x`), null);
+  assert.equal(shareTokenFromHash("#/c/1/settings"), null);
+  assert.equal(shareTokenFromHash(undefined), null);
+});
+
+test("les plateformes se regroupent par système", () => {
+  const groupes = platformGroups([
+    { id: "linux-deb-x64", system: "linux" }, { id: "macos", system: "macos" }, { id: "windows-x64", system: "windows" },
+    { id: "linux-rpm-x64", system: "linux" },
+  ]);
+  assert.deepEqual(groupes.map(g => [g.label, g.platforms.map(p => p.id)]), [
+    ["Windows", ["windows-x64"]], ["macOS", ["macos"]], ["Linux", ["linux-deb-x64", "linux-rpm-x64"]]]);
+  assert.deepEqual(platformGroups(undefined), []);
+});
+
+test("tailles, états des liens et commandes d'installation", () => {
+  assert.equal(formatSize(20844544), "20 MB");
+  assert.equal(formatSize(1500), "1 KB");
+  assert.deepEqual(linkState("revoked"), { label: "revoked", pill: "failed" });
+  assert.equal(installCommand("linux"), "sudo sh install.sh");
+  assert.match(installCommand("windows"), /install\.ps1$/);
+  assert.ok(LINK_DURATIONS.every(d => d.hours >= 1 && d.hours <= 168));
+});
+
+test("dans son groupe, une plateforme ne répète pas son système", () => {
+  assert.equal(shortPlatformLabel("Linux .deb (ARM64)"), ".deb ARM64");
+  assert.equal(shortPlatformLabel("macOS (Apple silicon and Intel)"), "Apple silicon and Intel");
+  assert.equal(shortPlatformLabel("Windows"), "Windows");
+});

@@ -213,3 +213,11 @@ test("un ancien lien de machine sans client s'ouvre dans le client courant", () 
   const decision = resolveRoute(parseRoute("#/assets/60/t/10.0.0.5"), TECH);
   assert.deepEqual(decision, { action: "redirect", hash: "#/c/2/assets/60/t/10.0.0.5" });
 });
+
+test("les requêtes en direct s'ouvrent seules ou prêtes à interroger un appareil", () => {
+  const hash = routeHash({ clientId: 4, page: "live-queries", deviceId: 12 });
+
+  assert.equal(hash, "#/c/4/live-queries/devices/12");
+  assert.deepEqual(parseRoute(hash), client(4, "live-queries", 12));
+  assert.deepEqual(parseRoute("#/c/4/live-queries"), client(4, "live-queries"));
+});

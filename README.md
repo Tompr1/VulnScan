@@ -204,7 +204,8 @@ client and no Root goes straight in). URLs carry the context:
 |---------|------|---------|
 | **Overview** | Dashboard | Posture overview, recent activity, Threat Intel band |
 | **Scanning** | Assets | Folders, sub-folders and hosts (named targets), scan history rollups, *Scan* on a target |
-|  | Devices | Intune device inventory: fleet most exposed first, Intune connections, device pages |
+|  | Devices | Device inventory (Intune, osquery agents): fleet most exposed first, sources, device pages |
+|  | Live queries | Ask one, some or all of the client's osquery devices a question now, and read the answers as they come |
 |  | Scan Jobs | Live + historical jobs with progress tracking — shows which probe ran a job |
 |  | Profiles | Reusable scanner configurations (plugins + SSH credentials) |
 |  | Reports | Generated reports + report templates |
@@ -235,7 +236,7 @@ tenant; the CVE reference data is the only thing they share.
 | Isolated per client | Shared by every client |
 |---|---|
 | Assets, targets, scan jobs, findings, reports, attack graph | NVD (full history), CVE.org, CISA KEV, EPSS, CMS-CVE, Compliance datasets |
-| Devices and Intune connections | Threat Intel cache |
+| Devices and inventory sources | Threat Intel cache |
 | Credentials, profiles, schedules | Platform settings (dataset refresh schedule, updates) |
 | Settings: scan allowlist, SLA, notifications, integrations, automation | Scan probes registry (managed in Root, each probe bound to one client) |
 
@@ -846,11 +847,31 @@ API: `POST /analytics/discover`, `GET /analytics/discover/jobs[/{id}]`,
 
 ---
 
-## Device inventory (Microsoft Intune via Entra ID)
+## Device inventory (Microsoft Intune, osquery agents)
 
-`/inventory` collects managed devices (Windows, macOS, iOS/iPadOS, Android,
-Linux) and their installed applications from Intune through Microsoft Graph,
-read-only. Each client has its own Intune connections.
+`/inventory` collects devices (Windows, macOS, iOS/iPadOS, Android, Linux) and
+their installed applications from two sources, per client:
+
+- **Microsoft Intune**, read-only through Microsoft Graph (below);
+- the client's **osquery agents** (*Settings › osquery agents*, see
+  `deploy/master/README.md`), for PCs, Macs and Linux machines. This source
+  appears when osquery is turned on; its data is what the agents already sent,
+  so a machine that is switched off keeps its last known state. It leaves the
+  inventory after 30 days without news (1 to 365, per client). A newly enrolled
+  machine joins within the hour.
+
+A machine reported by both is shown and audited once, matched by serial number
+within the client: osquery wins on computers (exact Windows build and edition,
+every program), Intune on phones. The user, ownership and compliance only
+Intune knows are added to it, and its business context, accepted risks and
+known issues follow it. If the agent goes silent for too long, the Intune
+record takes its place again. Placeholder serial numbers ("To Be Filled By
+O.E.M.") match nothing.
+
+Packages of Linux distributions are compared with their distribution's own
+security advisories, not with NVD: distributions fix their packages without
+changing the upstream version, so NVD's ranges would report false CVEs. See
+*Linux packages* below.
 
 ### Entra ID connection
 
@@ -869,7 +890,8 @@ The platform signs in to Microsoft Graph as an **Entra ID application**
 
 The secret is stored encrypted and never returned by the API. The worker
 needs outbound HTTPS to `login.microsoftonline.com`, `graph.microsoft.com`
-and `endoflife.date`. Intune syncs always run on the master, never on a probe.
+and `endoflife.date` (and to the hosts of *Linux packages* below when the fleet
+has Linux machines). Intune syncs always run on the master, never on a probe.
 
 ### Sync and audit
 
@@ -901,13 +923,43 @@ list and page show the issues of the latest completed audit.
 
 Known CVEs come from the NVD catalog (version ranges) and the shared CISA
 KEV dataset. Covered: Windows 10/11 by build, macOS, iOS, iPadOS, and a curated
-list of applications whose NVD entries carry version ranges (Chrome, Edge,
-Firefox, Thunderbird, 7-Zip, Notepad++, VLC, Adobe Acrobat/Reader, Zoom, WinRAR,
-Git, Wireshark, VS Code, FortiClient, PowerShell, PuTTY, WinSCP, FileZilla,
-KeePass, Node.js, TeamViewer, AnyDesk, LibreOffice, Docker Desktop, Cisco Secure
-Client — `backend/app/inventory/audit/cves.py`). Not covered: Microsoft 365 /
-Office, Java and Citrix Workspace (NVD gives no comparable build range), Android
+list of about 90 applications whose NVD entries carry version ranges comparable
+with what devices report (`backend/app/inventory/audit/cves.py`): browsers,
+Adobe and Foxit, archivers, Python, .NET, Node.js, database servers, remote
+access and VPN clients, virtual machines, PC makers' update tools… Not covered:
+Microsoft 365 / Office, Java, Citrix Workspace, Brave, Teams, GlobalProtect,
+Zscaler, Visual Studio, SQL Server (the reasons are in that file), Android
 (fixed by security patch level, see `android_patch_outdated`).
+
+The *Applications* tab of a device says for each application whether it is
+**checked** (against NVD, or the distribution's advisories) or **not checked**,
+and filters on it: no issue on an application nobody checks does not mean it is
+safe. The API gives it as `cve_check` (`nvd`, `distribution`, `none`).
+
+**Linux packages** (`backend/app/inventory/linux/`): each package is compared,
+in dpkg's or rpm's own version order, with the version its distribution fixed
+the CVE in.
+
+| Distribution | Advisories | Host the worker needs (HTTPS) |
+|---|---|---|
+| Debian | Debian security tracker | `security-tracker.debian.org` |
+| Ubuntu | Canonical OVAL, one file per release | `security-metadata.canonical.com` |
+| Red Hat Enterprise Linux, Rocky Linux, AlmaLinux | vendor advisories, OSV format | `osv-vulnerabilities.storage.googleapis.com` |
+
+- The audit downloads the advisories of the releases found in the fleet, at most
+  once a day (2 to 33 MB each). Whole documents are fetched: nothing about the
+  devices is sent. When a download fails the previous ones are kept, and the
+  audit says so once they are 3 days old.
+- One finding per source package, with the command to run. A CVE the
+  distribution rates minor stays `low`, unless it is in CISA KEV.
+- Only the running kernel is judged. When a newer one is already installed, the
+  finding asks for a restart.
+- Fixes only available in Ubuntu Pro make a single finding per machine.
+- Limits: a CVE without a published fix is not reported; packages of
+  third-party repositories are *not checked*, except a few known vendors
+  (Chrome, Edge, VS Code, MariaDB…) compared with NVD; RHEL extended support
+  (EUS) fixes are not known; other distributions (Fedora, CentOS Stream, Oracle
+  Linux, Amazon Linux, openSUSE, Mint) are *not checked*.
 
 **Alerts** (`backend/app/inventory/alerts.py`): after each audit, the client's
 integrations (Slack, Teams, e-mail, webhook) get ONE message listing the
@@ -923,7 +975,8 @@ do not send the generic "scan completed" message.
 
 **Web UI**: *Devices* in the navigation lists the fleet, most exposed first
 (issue count and worst severity, platform and severity filters, search), and
-manages the Intune connections (add, test, sync now, frequency, delete). A device
+manages the sources (Intune connections: add, test, sync now, frequency, delete;
+osquery agents: sync now, frequency). A device
 page shows the issues of the latest audit (CVEs, KEV, remediation, evidence), the
 installed applications, the device properties and the change history. Alert links
 and the "Open device page" button of a finding open it directly
@@ -932,6 +985,45 @@ alert threshold are under *Settings → Notifications*. Frontend logic tests:
 `cd frontend && npm test` (Node 24, no dependency).
 
 ---
+
+## Live queries (osquery)
+
+*Live queries* asks the client's osquery devices a question now: one device,
+chosen ones, every Windows, macOS or Linux machine, or the whole fleet. Nothing
+connects to a device: each one comes for its questions every minute (every 5
+seconds for a minute after one), so an answer takes about a minute. A question
+stays open from 5 minutes to 7 days; a device that is off answers if it is back
+in time. Devices enrolled after the question was asked are not included.
+
+| Role | Validated queries | Own SQL |
+|---|---|---|
+| Viewer | reads the answers | — |
+| Analyst | asks, cancels, reads, exports | — |
+| Admin | asks, cancels, reads, exports | writes it and reads its answers |
+
+- **Validated queries** (`backend/app/osquery/live/catalog.py`): 20 questions —
+  find an application, a running program, a file, a browser extension; open
+  ports, connections to an address, remote access tools; administrators, SSH
+  keys; encryption, firewall, start-up items, disk space… A value typed in one is
+  always sent as a text, never as SQL.
+- **Own SQL**: one `SELECT`, prepared (not run) against osquery's published
+  schema before any device sees it. It only goes to the systems that have its
+  tables. Its text is kept in the activity log, refused or not.
+- **Sensitive tables are turned off in the agent itself** by the installer
+  (`--disable_tables`, `--disable_carver`), so not even the platform can read
+  them: those reaching the network (`curl`, cloud metadata…), reading files
+  (`carves`, `yara`, `plist`…) or holding secrets (`process_envs`,
+  `shell_history`, `shadow`…). The list is `backend/app/osquery/live/sensitive.py`.
+- **Limits**: 1,000 rows and 1 MB per device and question, 10 open questions per
+  client. Questions and answers are deleted after `OSQUERY_LIVE_RETENTION_DAYS`.
+- The agent gateway can read the questions of the client it serves, never write
+  one: a device that took it over could not make the others run anything.
+- **Agents installed before this feature** do not come for questions and still
+  have the sensitive tables: run the client's current installer on them again. The
+  page says how many are concerned; their inventory keeps working meanwhile.
+
+API: `GET /osquery/live/catalog`, `GET|POST /osquery/live/queries`,
+`POST /osquery/live/sql`, `GET /osquery/live/queries/{id}`, `…/export`, `…/cancel`.
 
 ## Risk Scoring
 
@@ -1032,6 +1124,7 @@ Platform update notices are no longer broadcast to clients' integrations.
 | `PROBE_ONLINE_SECONDS` | A probe not heard from for longer shows offline | `120` |
 | `PROBE_OFFLINE_ALERT_MINUTES` | Silence before the client's integrations are told | `10` |
 | `ACTIVITY_RETENTION_DAYS` | The activity log and past sessions are deleted after this many days (`0`: never) | `365` |
+| `OSQUERY_LIVE_RETENTION_DAYS` | osquery live queries and their answers are deleted after this many days (`0`: never) | `30` |
 | `PROBE_IMAGE` | Digest-pinned, signed probe image every appliance should run | (empty: appliances keep their image) |
 | `PLATFORM_BUILD` | Platform commit probes are updated to (normally `data/platform-build`, written by `scripts/deploy.sh`) | (empty) |
 | `PROBE_UPDATE_PICKUP_SECONDS` / `PROBE_UPDATE_RUN_SECONDS` | An update request no updater takes / does not finish in this time fails | `600` / `3600` |

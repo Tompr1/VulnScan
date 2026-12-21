@@ -50,7 +50,7 @@ def _current_links(workspace_id: int, *columns) -> Select:
             F.workspace_id == workspace_id,
             F.job_id.in_(_latest_jobs(workspace_id)),
             F.fingerprint.not_in(suppressed),
-            D.removed_at.is_(None),
+            D.listed(),
         )
     )
 

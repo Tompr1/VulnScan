@@ -2,7 +2,8 @@
 DeviceAuditor — runs every rule on every device of a fleet.
 
 Reference data is resolved once per audit: the fleet baseline from all the
-devices, the CVEs of every product found in the fleet (one catalog query),
+devices, the CVEs of every product found in the fleet (one catalog query), the
+advisories of its Linux distributions,
 the support lifecycle as rules ask for it. Then each rule sees one device at
 a time. A rule failing on one odd device is logged and counted: it must not
 cost the audit of the 299 others.
@@ -18,10 +19,12 @@ from app.inventory.audit.base import AuditContext, AuditIssue, AuditPolicy, Devi
 from app.inventory.audit.cves import VulnerabilityIndex
 from app.inventory.audit.fleet import FleetBaseline
 from app.inventory.domain import Device
+from app.inventory.linux.packages import LinuxPackageIndex
 
 logger = logging.getLogger(__name__)
 
 CVE_CATALOG_FAILED = "The CVE catalog could not be read: known vulnerabilities were not checked."
+LINUX_ADVISORIES_FAILED = "The Linux security advisories could not be read: Linux packages were not checked against known CVEs."
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,7 @@ class DeviceAuditor:
             fleet=FleetBaseline.of(devices, self._policy.fleet_min_devices),
             policy=self._policy,
             vulnerabilities=vulnerabilities,
+            linux_packages=self._linux_packages(devices, reference, notes),
         )
         issues: dict[str, list[AuditIssue]] = {}
         errors = 0
@@ -84,3 +88,14 @@ class DeviceAuditor:
             logger.exception("CVE catalog lookup failed during the inventory audit")
             notes.append(CVE_CATALOG_FAILED)
             return VulnerabilityIndex.empty()
+
+    @staticmethod
+    def _linux_packages(devices: Sequence[Device], reference: ReferenceData, notes: list[str]) -> LinuxPackageIndex:
+        try:
+            index, gaps = LinuxPackageIndex.build(devices, reference.linux, reference.kev)
+        except Exception:
+            logger.exception("Linux advisories lookup failed during the inventory audit")
+            notes.append(LINUX_ADVISORIES_FAILED)
+            return LinuxPackageIndex.empty()
+        notes += gaps
+        return index

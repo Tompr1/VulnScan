@@ -349,10 +349,14 @@ export const businessContextApi = {
   exportCmdb:      (fmt)            => downloadFile(`/business-context/cmdb/export?format=${fmt}`, `cmdb.${fmt}`),
 };
 
-/** Download a file the API makes (it needs the session's token). */
-async function downloadFile(path, fallbackName) {
-  const token = getToken();
-  const res = await fetch(`${API}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+/** Download a file the API makes (it needs the session's token, unless
+ * ``init.anonymous``: a download link carries its own token in the body). */
+async function downloadFile(path, fallbackName, init = {}) {
+  const token = init.anonymous ? null : getToken();
+  const headers = { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(init.body ? { "Content-Type": "application/json" } : {}) };
+  const res = await fetch(`${API}${path}`, {
+    method: init.method || "GET", headers, body: init.body ? JSON.stringify(init.body) : undefined,
+  });
   if (!res.ok) {
     let msg = res.statusText;
     try { const body = await res.json(); msg = typeof body.detail === "string" ? body.detail : msg; } catch {}
@@ -501,7 +505,7 @@ export const analyticsApi = {
 };
 
 // ── Scan ─────────────────────────────────────────────────────────────
-// ── Device inventory (Intune) ────────────────────────────────────────
+// ── Device inventory (Intune, osquery) ───────────────────────────────
 export const inventoryApi = {
   listConnections:  ()         => api("/inventory/connections"),
   createConnection: (body)     => api("/inventory/connections", { method: "POST", body }),
@@ -521,6 +525,49 @@ export const inventoryApi = {
 
   getAlertSettings:  ()     => api("/inventory/alert-settings"),
   saveAlertSettings: (body) => api("/inventory/alert-settings", { method: "PUT", body }),
+};
+
+// osquery agents of the client's devices (app.osquery).
+export const osqueryApi = {
+  settings:     ()     => api("/osquery/settings"),
+  saveSettings: (body) => api("/osquery/settings", { method: "PUT", body }),
+  enrollSecret: ()     => api("/osquery/settings/enroll-secret"),
+  rotateSecret: (graceHours) => api("/osquery/settings/rotate-secret", { method: "POST", body: { grace_hours: graceHours } }),
+  nodes:        ()     => api("/osquery/nodes"),
+  node:         (id)   => api(`/osquery/nodes/${id}`),
+  events:       ()     => api("/osquery/events?limit=30"),
+  approve:      (id)   => api(`/osquery/nodes/${id}/approve`, { method: "POST" }),
+  block:        (id)   => api(`/osquery/nodes/${id}/block`, { method: "POST" }),
+  forget:       (id)   => api(`/osquery/nodes/${id}`, { method: "DELETE" }),
+  installer:    (platform) => downloadFile(`/osquery/installers/${encodeURIComponent(platform)}`, `osquery-${platform}`),
+  links:        ()     => api("/osquery/links"),
+  createLink:   (body) => api("/osquery/links", { method: "POST", body }),
+  revokeLink:   (id)   => api(`/osquery/links/${id}`, { method: "DELETE" }),
+};
+
+// Live queries: asking the client's osquery devices now (app.osquery.live).
+export const liveQueriesApi = {
+  catalog: ()         => api("/osquery/live/catalog"),
+  list:    ()         => api("/osquery/live/queries"),
+  get:     (id)       => api(`/osquery/live/queries/${id}`),
+  ask:     (body)     => api("/osquery/live/queries", { method: "POST", body }),
+  askSql:  (body)     => api("/osquery/live/sql", { method: "POST", body }),
+  cancel:  (id)       => api(`/osquery/live/queries/${id}/cancel`, { method: "POST" }),
+  export:  (id)       => downloadFile(`/osquery/live/queries/${id}/export`, `v0cday-live-query-${id}.csv`),
+};
+
+// A download link's page: no session, the token in the body.
+export const sharedOsqueryApi = {
+  info: async (token) => {
+    const res = await fetch(`${API}/osquery/shared/info`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : res.statusText);
+    return body;
+  },
+  installer: (token, platform) => downloadFile("/osquery/shared/installer", `osquery-${platform}`,
+                                               { method: "POST", body: { token, platform }, anonymous: true }),
 };
 
 // Directory accounts of the client's Entra tenants (app.identity).

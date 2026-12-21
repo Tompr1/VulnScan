@@ -3,7 +3,8 @@
 //
 // Like the ADOMs of FortiManager, the app works in one context at a time:
 // - a client: "#/c/<client id>/<page>", a device page under
-//   "#/c/<client id>/inventory/devices/<device id>", a directory account page
+//   "#/c/<client id>/inventory/devices/<device id>", the live queries ready to
+//   ask one osquery device under "…/live-queries/devices/<agent id>", a directory account page
 //   under "#/c/<client id>/identities/<account id>", a folder of assets under
 //   "#/c/<client id>/assets/<folder id>" and one of its machines (a scan
 //   target) under "…/assets/<folder id>/t/<target, URI-encoded>". Alert links use the same
@@ -16,7 +17,7 @@
 
 export const CLIENT_PAGES = [
   "dashboard", "assets", "inventory", "identities", "jobs", "profiles", "reports",
-  "credentials", "threat-intel", "attack-graph", "analytics", "settings", "business-context", "workload",
+  "credentials", "threat-intel", "attack-graph", "analytics", "settings", "business-context", "workload", "live-queries",
 ];
 export const ROOT_PAGES = ["overview", "access", "activity", "probes", "datasets", "threat-intel", "leak-sources", "platform"];
 export const DEFAULT_PAGE = "dashboard";
@@ -38,7 +39,7 @@ export function canOpenPage(user, page) {
 export function routeHash({ root = false, clientId = null, page, deviceId = null, accountId = null, assetId = null, target = null }) {
   if (root) return `#/root/${ROOT_PAGES.includes(page) ? page : ROOT_DEFAULT_PAGE}`;
   const base = `#/c/${clientId}/${page || DEFAULT_PAGE}`;
-  if (page === "inventory" && deviceId != null) return `${base}/devices/${deviceId}`;
+  if ((page === "inventory" || page === "live-queries") && deviceId != null) return `${base}/devices/${deviceId}`;
   if (page === "identities" && accountId != null) return `${base}/${accountId}`;
   if (page === "assets" && assetId != null) {
     return target ? `${base}/${assetId}/t/${encodeURIComponent(target)}` : `${base}/${assetId}`;
@@ -81,7 +82,7 @@ function clientRoute(clientId, parts, lenient) {
   const page = CLIENT_PAGES.includes(parts[0]) ? parts[0] : null;
   if (!page) return lenient ? { root: false, clientId, page: DEFAULT_PAGE, ...NO_SUBJECT } : null;
   const id = (text) => (/^\d+$/.test(text || "") ? Number(text) : null);
-  const device = page === "inventory" && parts[1] === "devices" ? id(parts[2]) : null;
+  const device = (page === "inventory" || page === "live-queries") && parts[1] === "devices" ? id(parts[2]) : null;
   const account = page === "identities" ? id(parts[1]) : null;
   const asset = page === "assets" ? id(parts[1]) : null;
   const target = asset != null && parts[2] === "t" ? decoded(parts.slice(3).join("/")) : null;

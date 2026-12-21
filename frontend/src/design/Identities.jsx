@@ -71,7 +71,7 @@ function IdentityOverview({ openAccount, openDevices }) {
       {!loading && summary && connections.length === 0 ? (
         <div className="card">
           <Empty icon={Icons.Users} title="No directory collected"
-                 body={'Tick "Directory accounts" on an Intune connection (Devices > Intune connections), then run a sync: the accounts of the same Entra tenant are collected and audited with the devices.'}
+                 body={'Tick "Directory accounts" on an Intune connection (Devices > Sources), then run a sync: the accounts of the same Entra tenant are collected and audited with the devices.'}
                  action={<button className="btn btn-primary" onClick={openDevices}><Icons.Monitor size={14}/> Open Devices</button>}/>
         </div>
       ) : (
@@ -459,7 +459,7 @@ function AccountLeaks({ leaks, detections }) {
 
 function AccountDevices({ devices, openDevice }) {
   if (devices.length === 0) {
-    return <div className="card"><Empty icon={Icons.Monitor} title="No Intune device" body="No managed device names this account as its user."/></div>;
+    return <div className="card"><Empty icon={Icons.Monitor} title="No device" body="No managed device names this account as its user."/></div>;
   }
   return (
     <div className="card"><div className="card-body flush">

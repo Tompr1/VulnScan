@@ -20,6 +20,7 @@ import { RootOverview, RootPlatform } from "./design/Root.jsx";
 import { Probes } from "./design/Probes.jsx";
 import { BusinessContextPage } from "./design/BusinessContext.jsx";
 import { WorkloadPage } from "./design/Workload.jsx";
+import { LiveQueriesPage } from "./design/LiveQueries.jsx";
 import { Icons } from "./design/icons.jsx";
 import { CLIENT_PAGES, DEFAULT_PAGE, isRootSession, parseRoute, resolveRoute, routeHash } from "./design/routes.js";
 import {
@@ -339,6 +340,7 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
     if (p === "settings")     return ["Settings"];
     if (p === "business-context") return ["Business context"];
     if (p === "workload")     return ["To handle first"];
+    if (p === "live-queries") return ["Live queries"];
     return [];
   })(page);
 
@@ -374,6 +376,7 @@ function ClientWorkspace({ user, route, navigate, onOpenSelector, onSignOut, ver
           {page === "settings"    && <Settings initialTab={settingsTab}/>}
           {page === "business-context" && <BusinessContextPage/>}
           {page === "workload"    && <WorkloadPage openDrawer={setDrawerFinding}/>}
+          {page === "live-queries" && <LiveQueriesPage key={openedDevice ?? "all"} deviceId={openedDevice}/>}
         </div>
       </div>
       {drawerFinding && <FindingDrawer finding={drawerFinding} close={() => setDrawerFinding(null)}

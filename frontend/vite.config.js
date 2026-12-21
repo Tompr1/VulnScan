@@ -13,6 +13,8 @@ const apiTarget =
 // request as coming from this container, so all users share one rate-limit
 // bucket and last_login_ip is always the proxy's address.
 const proxyOpts = { target: apiTarget, changeOrigin: true, xfwd: true };
+// The osquery agents' own process (production: Caddy routes /agent to it).
+const agentGatewayTarget = process.env.VITE_AGENT_GATEWAY_TARGET || "http://agent-gateway:8890";
 
 export default defineConfig({
   plugins: [react()],
@@ -43,6 +45,9 @@ export default defineConfig({
       // "/probes" (Root administration) and "/probe/v1" (the probes' own API).
       "/probes":        proxyOpts,
       "/probe":         proxyOpts,
+      // "/osquery" (a client's settings and devices) and "/agent" (the agents themselves).
+      "/osquery":       proxyOpts,
+      "/agent":         { ...proxyOpts, target: agentGatewayTarget },
     },
   },
   build: {

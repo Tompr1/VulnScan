@@ -13,6 +13,7 @@ const CLIENT_NAV = (counts) => [
   { section: "Scanning", items: [
     { id: "assets", label: "Assets", icon: Icons.Folder, count: counts.assets },
     { id: "inventory", label: "Devices", icon: Icons.Monitor },
+    { id: "live-queries", label: "Live queries", icon: Icons.Search },
     { id: "identities", label: "Identities", icon: Icons.Users },
     { id: "jobs", label: "Scan Jobs", icon: Icons.Scan, count: counts.jobs },
     { id: "profiles", label: "Profiles", icon: Icons.Layers, count: counts.profiles },
