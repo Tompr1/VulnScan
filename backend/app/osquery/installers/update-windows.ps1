@@ -1,4 +1,4 @@
-# Keeps osquery up to date for @@CLIENT@@ (v0cday). Run every hour as SYSTEM by
+# Keeps osquery up to date for @@CLIENT@@ (v0cday). Run every 5 minutes as SYSTEM by
 # the scheduled task the installer creates; does nothing unless this client's
 # administrators chose automatic updates and a newer version.
 #

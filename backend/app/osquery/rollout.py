@@ -15,8 +15,8 @@ changes. Its stages:
 
 A device fails in two ways. Its update program reports it, through osquery's
 inventory. Or osquery never comes back after the update and so reports
-nothing: the program itself still calls the gateway, and a program that calls
-while its osquery stays silent is what gives it away. A device that is simply
+nothing: the program itself still calls the gateway, and a program that keeps
+calling while its osquery stays silent is what gives it away. A device that is simply
 switched off is silent on both sides and counts for nothing.
 
 As a failure takes a while to be known, only MAX_AT_ONCE devices (or a tenth
@@ -61,9 +61,10 @@ PILOT_PERIOD = timedelta(days=1)
 _PILOT_ABSENT = timedelta(days=1)
 # A device sent a package and never heard from again was switched off.
 IN_PROGRESS_FOR = timedelta(hours=6)
-# osquery calls every minute, its update program every hour.
+# osquery calls every minute, its update program every 5 minutes (every hour
+# on devices whose installer is older).
 _SILENCE = timedelta(minutes=30)
-_SILENCE_CONFIRMED = timedelta(minutes=10)
+_VISITS_ALONE = 2
 # The update program does not try a version that failed before that.
 RETRY_AFTER = timedelta(hours=23)
 
@@ -85,6 +86,7 @@ class Device:
     has_program: bool = True
     last_seen_at: datetime | None = None
     program_seen_at: datetime | None = None
+    visits_alone: int = 0  # of the program, see visits_alone()
     sent_version: str | None = None
     sent_at: datetime | None = None
     result: str | None = None
@@ -97,6 +99,7 @@ class Device:
             id=row.id, name=row.hostname or row.host_identifier, osquery_version=row.osquery_version,
             pilot=bool(row.update_pilot), has_program=row.updater_key_hash is not None,
             last_seen_at=utc(row.last_seen_at), program_seen_at=utc(row.updater_seen_at),
+            visits_alone=row.updater_visits_alone or 0,
             sent_version=row.update_sent_version, sent_at=utc(row.update_sent_at),
             result=row.update_result, result_version=row.update_version, result_at=utc(row.update_reported_at),
         )
@@ -116,10 +119,10 @@ class Failure:
     at: datetime
 
 
-def failure(device: Device, version: str, now: datetime) -> Failure | None:
+def failure(device: Device, version: str) -> Failure | None:
     """What went wrong with ``version`` on this device. A package that could
     not be downloaded changed nothing there: not a failure of the version."""
-    if _went_silent(device, version, now):
+    if _went_silent(device, version):
         return Failure(device.id, device.name, SILENT, device.sent_at)
     if (device.result_version == version and device.result not in (None, UPDATED, DOWNLOAD)
             and device.result_at is not None and not device.runs(version)):
@@ -127,13 +130,23 @@ def failure(device: Device, version: str, now: datetime) -> Failure | None:
     return None
 
 
-def _went_silent(device: Device, version: str, now: datetime) -> bool:
-    """The update program called after the update, osquery did not. The program
-    may be the first to call when a computer wakes up: osquery gets a moment."""
+def visits_alone(row: Any) -> int:
+    """How many visits in a row, the one being made included, the update
+    program made without osquery calling since the visit before."""
+    before, heard = utc(row.updater_seen_at), utc(row.last_seen_at)
+    if before is None or (heard is not None and heard >= before):
+        return 0
+    return (row.updater_visits_alone or 0) + 1
+
+
+def _went_silent(device: Device, version: str) -> bool:
+    """The update program goes on calling after the update, osquery does not.
+    One visit proves nothing: when a computer wakes up, the program may be the
+    first to call."""
     if device.sent_version != version or device.sent_at is None or device.program_seen_at is None:
         return False
     heard = max(device.last_seen_at or device.sent_at, device.sent_at)
-    return device.program_seen_at - heard >= _SILENCE and now - device.program_seen_at >= _SILENCE_CONFIRMED
+    return device.program_seen_at - heard >= _SILENCE and device.visits_alone >= _VISITS_ALONE
 
 
 def failed_recently(device: Device, version: str, now: datetime) -> bool:
@@ -158,14 +171,14 @@ def failures_to_stop(devices: int) -> int:
     return max(1, min(MAX_FAILURES, math.ceil(devices * _SHARE_OF_FAILURES)))
 
 
-def failures_since(devices: Iterable[Device], version: str, since: datetime, now: datetime) -> list[Failure]:
+def failures_since(devices: Iterable[Device], version: str, since: datetime) -> list[Failure]:
     """Those an administrator has not already looked at by resuming."""
-    found = (failure(device, version, now) for device in devices)
+    found = (failure(device, version) for device in devices)
     return sorted((f for f in found if f is not None and f.at > since), key=lambda f: f.at)
 
 
-def must_stop(devices: Sequence[Device], version: str, opened: bool, since: datetime, now: datetime) -> bool:
-    failures = failures_since(devices, version, since, now)
+def must_stop(devices: Sequence[Device], version: str, opened: bool, since: datetime) -> bool:
+    failures = failures_since(devices, version, since)
     pilots = {device.id for device in devices if device.pilot}
     return (len(failures) >= failures_to_stop(len(devices))
             or (not opened and any(f.device_id in pilots for f in failures)))
@@ -238,7 +251,7 @@ class Rollout:
             return False
         if row.rollout_stopped_at is not None:
             return False
-        if must_stop(devices, self.version, row.rollout_open, utc(row.rollout_since), self._now):
+        if must_stop(devices, self.version, row.rollout_open, utc(row.rollout_since)):
             row.rollout_stopped_at = self._now
             self._record(STOPPED_EVENT)
             return True
@@ -262,7 +275,7 @@ class Rollout:
         self._record(OPENED_EVENT, user_id)
 
     def failures(self) -> list[Failure]:
-        return failures_since(self.devices(), self.version, utc(self._row.rollout_since), self._now)
+        return failures_since(self.devices(), self.version, utc(self._row.rollout_since))
 
     def view(self) -> dict[str, Any] | None:
         """For the interface; None while devices are updated by hand."""
@@ -284,7 +297,7 @@ class Rollout:
             "pilots_updated": sum(pilot.runs(self.version) for pilot in pilots),
             "opens_at": min(proofs).isoformat() if proofs and stage is Stage.PILOTS else None,
             "failures": [{"node_id": f.device_id, "name": f.name, "reason": f.reason, "at": f.at.isoformat()}
-                         for f in failures_since(devices, self.version, utc(self._row.rollout_since), self._now)],
+                         for f in failures_since(devices, self.version, utc(self._row.rollout_since))],
         }
 
     def _record(self, kind: str, user_id: int | None = None) -> None:

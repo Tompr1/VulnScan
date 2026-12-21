@@ -189,7 +189,7 @@ def readme(platform: Platform, asset: Asset, version: str, client: str, with_ca:
     ]
     lines += [
         "",
-        f"{layout.updater} is installed too and run every hour with administrator",
+        f"{layout.updater} is installed too and run every 5 minutes with administrator",
         "rights. It updates osquery, and nothing else, when the client's",
         "administrators choose automatic updates on the platform: it installs only",
         "official packages, checked first, and never an older version.",

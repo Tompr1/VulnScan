@@ -2,7 +2,7 @@
 Automatic updates of osquery on the devices.
 
 osquery cannot update itself. The installer adds a small program next to it
-(installers/update-unix.sh, update-windows.ps1), run every hour with
+(installers/update-unix.sh, update-windows.ps1), run every 5 minutes with
 administrator rights, which asks the gateway whether its device should move
 to another version, downloads the official package from the platform, checks
 its SHA-256 and its publisher's signature, and installs it.
@@ -50,7 +50,7 @@ from app.osquery import keys
 from app.osquery.database import lock_client, scope_to_client
 from app.osquery.enrollment import NodeStatus
 from app.osquery.packages import PLATFORM_BY_ID, Asset, PackageStore, PackageUnavailable, UnknownPackage, asset, chosen_version
-from app.osquery.rollout import UPDATED, Device, Stage, at_once, failed_recently, in_progress, stage_of
+from app.osquery.rollout import UPDATED, Device, Stage, at_once, failed_recently, in_progress, stage_of, visits_alone
 from app.osquery.updates import AgentState, agent_state
 
 logger = logging.getLogger("v0cday.osquery.updater")
@@ -173,7 +173,7 @@ class UpdateDelivery:
                 return Visit(False)
             client, node = found
             now = self._clock()
-            noted: dict[str, object] = {"updater_seen_at": now}
+            noted: dict[str, object] = {"updater_seen_at": now, "updater_visits_alone": visits_alone(node)}
             offer = self._package(client, node, platform, installed)
             if offer is not None and (offer.asked or self._has_a_place(db, client, node, now)):
                 noted |= {"update_sent_version": offer.version, "update_sent_at": now}

@@ -7,7 +7,7 @@
 # osqueryd service is enabled and (re)started. Running it again upgrades or
 # repairs the installation.
 #
-# osquery-update.sh is installed next to it and run every hour: it only updates
+# osquery-update.sh is installed next to it and run every 5 minutes: it only updates
 # osquery, and only if the client's administrators choose automatic updates.
 # To do without it: systemctl disable --now v0cday-osquery-update.timer
 #
@@ -70,16 +70,20 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/bin/sh $UPDATER_DIR/osquery-update.sh
 TimeoutStartSec=2700
+# The journal keeps what the program says, not each of its visits.
+SyslogLevel=notice
+LogLevelMax=notice
 UNIT
   cat > /etc/systemd/system/v0cday-osquery-update.timer <<UNIT
 [Unit]
-Description=Hourly check for an update of the osquery agent (v0cday)
+Description=Regular check for an update of the osquery agent (v0cday)
 
 [Timer]
-OnActiveSec=10min
-OnBootSec=10min
-OnUnitActiveSec=1h
-RandomizedDelaySec=15min
+OnActiveSec=2min
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=1min
+AccuracySec=15s
 
 [Install]
 WantedBy=timers.target
@@ -91,7 +95,13 @@ UNIT
   systemctl restart osqueryd
 elif [ -x /etc/init.d/osqueryd ]; then
   /etc/init.d/osqueryd restart
-  if [ -d /etc/cron.hourly ]; then
+  rm -f /etc/cron.d/v0cday-osquery-update /etc/cron.hourly/v0cday-osquery-update
+  # Unlike systemd, cron starts a visit even when the one before is still
+  # installing something: flock prevents it. Without flock, once an hour.
+  if [ -d /etc/cron.d ] && lock=$(command -v flock); then
+    printf '*/5 * * * * root %s -n %s /bin/sh %s/osquery-update.sh >/dev/null 2>&1\n' "$lock" "$UPDATER_DIR" "$UPDATER_DIR" > /etc/cron.d/v0cday-osquery-update
+    chmod 0644 /etc/cron.d/v0cday-osquery-update
+  elif [ -d /etc/cron.hourly ]; then
     printf '#!/bin/sh\nexec /bin/sh %s/osquery-update.sh >/dev/null 2>&1\n' "$UPDATER_DIR" > /etc/cron.hourly/v0cday-osquery-update
     chmod 0755 /etc/cron.hourly/v0cday-osquery-update
   fi

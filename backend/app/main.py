@@ -497,6 +497,7 @@ def _run_migrations(db: Session) -> None:
         ALTER TABLE osquery_nodes
             ADD COLUMN IF NOT EXISTS update_reported_at TIMESTAMPTZ,
             ADD COLUMN IF NOT EXISTS updater_seen_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS updater_visits_alone INTEGER,
             ADD COLUMN IF NOT EXISTS update_sent_version VARCHAR(16),
             ADD COLUMN IF NOT EXISTS update_sent_at TIMESTAMPTZ,
             ADD COLUMN IF NOT EXISTS update_pilot BOOLEAN NOT NULL DEFAULT FALSE,

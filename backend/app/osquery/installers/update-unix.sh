@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keeps osquery up to date for @@CLIENT@@ (v0cday). Run every hour as root by
+# Keeps osquery up to date for @@CLIENT@@ (v0cday). Run every 5 minutes as root by
 # the timer the installer creates; does nothing unless this client's
 # administrators chose automatic updates and a newer version.
 #

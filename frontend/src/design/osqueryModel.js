@@ -338,14 +338,14 @@ export function updaterLabel(node) {
   const updater = node?.updater;
   if (!updater) return { text: "not installed: run the current installer once", tone: "muted" };
   if (node.updating) return { text: `updating to ${node.osquery_target}…`, tone: "ok" };
-  if (node.update_asked) return { text: `asked to update to ${node.osquery_target}: at its next visit, within about an hour while it is on`, tone: "ok" };
+  if (node.update_asked) return { text: `asked to update to ${node.osquery_target}: at its next visit, within about 5 minutes while it is on`, tone: "ok" };
   if (updater.result && updater.result !== "updated")
     return { text: `update to ${updater.version} failed: ${UPDATE_FAILURES[updater.result] || updater.result}. Tried again once a day`, tone: "bad", at: updater.at };
   if (updater.check === "no-contact") return { text: "could not reach the platform", tone: "bad", at: updater.checked_at };
   if (updater.check === "no-downloader") return { text: "needs curl or wget on this machine", tone: "bad", at: updater.checked_at };
   if (updater.check === "bad-answer") return { text: "did not understand the platform's answer", tone: "bad", at: updater.checked_at };
   if (updater.result === "updated") return { text: `updated to ${updater.version}`, tone: "ok", at: updater.at };
-  return { text: updater.checked_at ? "ready" : "installed, first check within half an hour", tone: "ok", at: updater.checked_at };
+  return { text: updater.checked_at ? "ready" : "installed, first check within a few minutes", tone: "ok", at: updater.checked_at };
 }
 
 /** What stands in the way of automatic updates for this client, one line each. */
@@ -377,7 +377,7 @@ export function rolloutStatus(settings) {
                             : " The others follow a day after the first one succeeds.";
     return { tone: "ok", action: "everyone", text: `Pilots first: ${r.pilots_updated} of ${r.pilots} updated.${updating}${next}` };
   }
-  return { tone: "ok", action: null, text: `${count(r.behind)} left to update, at most ${r.at_once} at a time.${updating} Each one updates within a few hours while it is on.` };
+  return { tone: "ok", action: null, text: `${count(r.behind)} left to update, at most ${r.at_once} at a time.${updating} Each one updates at its next visit, while it is on.` };
 }
 
 const count = n => `${n} device${n === 1 ? "" : "s"}`;

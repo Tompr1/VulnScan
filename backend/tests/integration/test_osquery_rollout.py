@@ -228,13 +228,43 @@ def test_un_osquery_qui_ne_revient_pas_arrete_tout(banc, admin):
     banc.passer(minutes=1)
     assert muet.invite
     muet.finir(annonce=False)
-    banc.passer(minutes=65)
-    muet.demander()          # le programme appelle, osquery non
-    aussitot = banc.surveillance.run()
-    banc.passer(minutes=10)
+    arrets = []
+    for _ in range(7):       # le programme appelle toutes les 5 minutes, osquery non
+        banc.passer(minutes=5)
+        muet.demander()
+        arrets.append(banc.surveillance.run())
 
-    assert (aussitot, banc.surveillance.run()) == (0, 1)
+    assert arrets == [0, 0, 0, 0, 0, 1, 0]
     assert deploiement(admin)["failures"][0]["reason"] == "silent" and not autre.invite
+
+
+def test_un_ancien_programme_qui_ne_passe_que_toutes_les_heures_le_revele_aussi(banc, admin):
+    muet, _autre = parc(banc, admin, 2)
+    banc.passer(minutes=1)
+    assert muet.invite
+    muet.finir(annonce=False)
+
+    for _ in range(3):
+        banc.passer(minutes=65)
+        muet.demander()
+
+    assert banc.surveillance.run() == 1
+
+
+def test_un_portable_souvent_en_veille_n_arrete_rien(banc, admin):
+    """Au réveil, le programme peut appeler avant osquery."""
+    portable, _autre = parc(banc, admin, 2)
+    assert portable.invite
+    portable.finir()
+
+    for _ in range(6):
+        banc.passer(hours=3)
+        portable.demander()
+        assert banc.surveillance.run() == 0
+        banc.passer(seconds=40)
+        portable.battre()
+        banc.passer(minutes=4)
+        portable.demander()
 
 
 def test_un_appareil_eteint_pendant_sa_mise_a_jour_n_arrete_rien(banc, admin):
