@@ -22,6 +22,7 @@ from app.osquery import keys
 from app.osquery.collection import ONLINE_WINDOW
 from app.osquery.packages import DEFAULT_VERSION, VERSIONS
 from app.osquery.enrollment import NodeStatus
+from app.osquery.updates import count_states
 
 APPROVED, BLOCKED, FORGOTTEN = "approved", "blocked", "forgotten"
 MAX_GRACE = timedelta(days=7)
@@ -125,6 +126,16 @@ class OsqueryAdministration:
         )
         found = dict(rows.all())
         return {status.value: found.get(status.value, 0) for status in NodeStatus}
+
+    def agent_counts(self, workspace_id: int, target: str) -> dict[str, int]:
+        """The client's active devices, by the state of their osquery."""
+        N = models.OsqueryNode
+        versions = (
+            self._db.query(N.osquery_version, func.count(N.id))
+            .filter(N.workspace_id == workspace_id, N.status == NodeStatus.ACTIVE.value)
+            .group_by(N.osquery_version)
+        )
+        return count_states(versions.all(), target)
 
     @staticmethod
     def version_of(row: models.OsquerySettings) -> str:

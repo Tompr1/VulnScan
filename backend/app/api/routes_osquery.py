@@ -38,8 +38,9 @@ from app.osquery.administration import (
 from app.osquery.bundle import AgentAddress
 from app.osquery.distribution import NoPublicAddress, build_installer, server_ca
 from app.osquery.limits import SlidingWindow
-from app.osquery.packages import PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
+from app.osquery.packages import DEFAULT_VERSION, PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
 from app.osquery.enrollment import NodeStatus
+from app.osquery.updates import agent_state, new_release
 
 router = APIRouter(prefix="/osquery", tags=["osquery"])
 
@@ -91,7 +92,7 @@ def _administration(db: Session) -> OsqueryAdministration:
 @router.get("/settings")
 def get_settings(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
     administration = _administration(db)
-    return _settings(administration.settings_of(user["ws"]), _counts(administration, user["ws"]))
+    return _settings(administration, user["ws"], administration.settings_of(user["ws"]))
 
 
 @router.put("/settings")
@@ -107,7 +108,7 @@ def put_settings(request: Request, body: SettingsBody, user=Depends(require_role
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     describe(request, changes=changed(before, _said(row)))
-    return _settings(row, _counts(administration, user["ws"]))
+    return _settings(administration, user["ws"], row)
 
 
 @router.get("/settings/enroll-secret")
@@ -129,7 +130,7 @@ def rotate_secret(request: Request, body: RotateBody, user=Depends(require_role(
     except OsqueryNotEnabled as exc:
         raise HTTPException(404, str(exc)) from None
     describe(request, grace_hours=body.grace_hours, replaced=["enroll_secret"])
-    return _settings(row, _counts(administration, user["ws"]))
+    return _settings(administration, user["ws"], row)
 
 
 # ─── Installers ───────────────────────────────────────────────────────────────
@@ -243,7 +244,9 @@ def list_nodes(
     user=Depends(require_role("admin", "analyst", "viewer")),
     db: Session = Depends(get_db),
 ):
-    return [_node(n) for n in _administration(db).nodes(user["ws"], status)]
+    administration = _administration(db)
+    target = _target(administration, user["ws"])
+    return [_node(n, target) for n in administration.nodes(user["ws"], status)]
 
 
 @router.get("/unlisted")
@@ -269,7 +272,7 @@ def get_node(node_id: int, user=Depends(require_role("admin", "analyst", "viewer
     rows = {name: json.loads(r.rows_json or "[]") for name, r in results.items()}
     encryption = next((name for name in rows if collection.query_kind(name) == collection.ENCRYPTION), None)
     return {
-        **_node(node),
+        **_node(node, _target(administration, user["ws"])),
         "encryption_rows": rows.get(encryption, []) if encryption else [],
         "software": collection.software(rows),
         "extensions": collection.extensions(rows),
@@ -314,14 +317,15 @@ def forget_node(request: Request, node_id: int, user=Depends(require_role("admin
 
 
 def _decision(request: Request, decide, db: Session) -> dict[str, Any]:
+    administration = _administration(db)
     try:
-        node = decide(_administration(db))
+        node = decide(administration)
     except NodeNotFound:
         raise HTTPException(404, "device not found") from None
     except DecisionNotAllowed as exc:
         raise HTTPException(409, str(exc)) from None
     describe(request, resource=node.hostname or node.host_identifier)
-    return _node(node)
+    return _node(node, _target(administration, node.workspace_id))
 
 
 # ─── Views ────────────────────────────────────────────────────────────────────
@@ -348,11 +352,18 @@ def _link(link: models.OsqueryDownloadLink, now: datetime) -> dict[str, Any]:
             "download_count": link.download_count or 0, "last_used_at": _iso(link.last_used_at)}
 
 
+def _target(administration: OsqueryAdministration, workspace_id: int) -> str:
+    """The version the client chose for its agents."""
+    row = administration.settings_of(workspace_id)
+    return OsqueryAdministration.version_of(row) if row else DEFAULT_VERSION
+
+
 def _counts(administration: OsqueryAdministration, workspace_id: int) -> dict[str, int]:
     return {**administration.counts(workspace_id), **administration.connectivity_counts(workspace_id)}
 
 
-def _settings(row: models.OsquerySettings | None, counts: dict[str, int]) -> dict[str, Any]:
+def _settings(administration: OsqueryAdministration, workspace_id: int, row: models.OsquerySettings | None) -> dict[str, Any]:
+    counts = _counts(administration, workspace_id)
     if row is None:
         return {"configured": False, "enabled": False, "devices": counts}
     previous_valid = _iso(row.previous_secret_expires_at) if row.previous_secret_hash else None
@@ -370,6 +381,9 @@ def _settings(row: models.OsquerySettings | None, counts: dict[str, int]) -> dic
         "silent_days": row.inventory_silent_days,
         "osquery_version": OsqueryAdministration.version_of(row),
         "versions": list(VERSIONS),
+        # Active devices by the state of their osquery, and a release the platform does not offer yet.
+        "agents": administration.agent_counts(workspace_id, OsqueryAdministration.version_of(row)),
+        "new_release": new_release(administration._db),
         "platforms": _platforms(OsqueryAdministration.version_of(row)),
         "server_ca": server_ca(settings.OSQUERY_SERVER_CA_FILE) is not None,
     }
@@ -383,7 +397,7 @@ def _said(row: models.OsquerySettings | None) -> dict[str, Any]:
             "osquery_version": OsqueryAdministration.version_of(row), "silent_days": row.inventory_silent_days}
 
 
-def _node(row: models.OsqueryNode) -> dict[str, Any]:
+def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
     return {
         "id": row.id,
         "host_identifier": row.host_identifier,
@@ -394,6 +408,8 @@ def _node(row: models.OsqueryNode) -> dict[str, Any]:
         "os_name": row.os_name,
         "os_version": row.os_version,
         "osquery_version": row.osquery_version,
+        "osquery_target": target,  # the version the client chose
+        "agent_state": agent_state(row.osquery_version, target).value,
         "first_enrolled_at": _iso(row.first_enrolled_at),
         "last_enrolled_at": _iso(row.last_enrolled_at),
         "enroll_count": row.enroll_count,

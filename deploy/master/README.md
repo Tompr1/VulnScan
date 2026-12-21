@@ -95,6 +95,12 @@ silent install script; every download is recorded in the activity log.
   Windows, run `install.ps1` with `-ExecutionPolicy Bypass` as the README in
   the archive says. The osquery packages keep their official signatures.
 
+- osquery does not update itself. **Agent versions** in the same panel tells
+  which devices are behind the version chosen for the client; run the new
+  installer on them (identity and history are kept). Once a day the platform
+  asks GitHub for osquery's latest stable release and announces one it does not
+  offer yet: it comes with a platform update, which pins its SHA-256. With a
+  mirror in `OSQUERY_PACKAGE_BASE_URL`, GitHub is not asked.
 - Live queries need agents installed with a current installer: it lets them come
   for questions and turns the sensitive tables off. Run the installer again on
   the machines that got an earlier one (the *Live queries* page counts them); the

@@ -5,9 +5,9 @@ import { routeHash } from "./routes.js";
 import { Modal, useSubmit } from "./Access.jsx";
 import { seenText } from "./probesModel.js";
 import {
-  GRACE_OPTIONS, LINK_DURATIONS, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel,
-  filterItems, formatSize, installCommand, isAlarmEvent, linkState, maskedSecret, nodeActions, nodeStatus, osLabel,
-  platformGroups, shortPlatformLabel, softwareSummary, sortedNodes,
+  GRACE_OPTIONS, LINK_DURATIONS, agentLabel, agentsSummary, buildLabel, connectivityPill, deviceCounts, deviceName, encryptionLabel, eventLabel,
+  filterItems, formatSize, installCommand, isAlarmEvent, linkState, maskedSecret, newerOffered, nodeActions, nodeStatus, osLabel,
+  outdatedNodes, platformGroups, shortPlatformLabel, softwareSummary, sortedNodes,
 } from "./osqueryModel.js";
 
 // Settings > osquery: the client's PCs, Macs and Linux machines report to the
@@ -24,6 +24,7 @@ export function OsqueryPanel() {
   const [copied, setCopied] = useState("");
   const [modal, setModal] = useState(null);         // {kind: "rotate"} | {kind: "block"|"forget", node}
   const [opened, setOpened] = useState(null);       // id of the device shown in the drawer
+  const [behindOnly, setBehindOnly] = useState(false);
   const admin = isAdmin();
 
   const refresh = useCallback(async () => {
@@ -67,6 +68,9 @@ export function OsqueryPanel() {
   };
 
   const counts = deviceCounts(settings);
+  const behind = outdatedNodes(nodes);
+  // The last one was updated while the filter was on: back to every device.
+  const filtered = behindOnly && behind.length > 0;
 
   return (
     <>
@@ -158,18 +162,29 @@ export function OsqueryPanel() {
 
             {admin && <InstallersSection settings={settings} busy={busy} save={save} setError={setError}/>}
 
+            <AgentVersions settings={settings} admin={admin}/>
+
             <section style={{display: "flex", flexDirection: "column", gap: 8}}>
-              <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-0)"}}>Devices</div>
+              <div style={{display: "flex", alignItems: "center", gap: 12}}>
+                <div style={{fontSize: 13, fontWeight: 600, color: "var(--text-0)"}}>Devices</div>
+                {behind.length > 0 && (
+                  <label style={{display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-2)"}}>
+                    <input type="checkbox" checked={behindOnly} style={{accentColor: "var(--brand)"}} onChange={e => setBehindOnly(e.target.checked)}/>
+                    Only agents to update ({behind.length})
+                  </label>
+                )}
+              </div>
               {nodes.length === 0
                 ? <div style={{fontSize: 13, color: "var(--text-3)"}}>No device has enrolled yet.</div>
                 : (
                   <table className="tbl">
-                    <thead><tr><th>Device</th><th>System</th><th>Disk</th><th>Status</th><th>Last seen</th>{admin && <th style={{width: 150}}/>}</tr></thead>
+                    <thead><tr><th>Device</th><th>System</th><th>Disk</th><th>Agent</th><th>Status</th><th>Last seen</th>{admin && <th style={{width: 150}}/>}</tr></thead>
                     <tbody>
-                      {sortedNodes(nodes).map(node => {
+                      {sortedNodes(filtered ? behind : nodes).map(node => {
                         const status = nodeStatus(node.status);
                         const link = connectivityPill(node);
                         const disk = encryptionLabel(node.disk_encryption);
+                        const agent = agentLabel(node);
                         return (
                           <tr key={node.id} onClick={() => setOpened(node.id)} style={{cursor: "pointer"}} title="Show what this device sent">
                             <td>
@@ -183,6 +198,7 @@ export function OsqueryPanel() {
                               {buildLabel(node) && <div style={{fontSize: 11, color: "var(--text-3)"}}>{buildLabel(node)}</div>}
                             </td>
                             <td style={{fontSize: 12.5}}><Tone tone={disk.tone}>{disk.label}</Tone></td>
+                            <td className="mono" style={{fontSize: 12, whiteSpace: "nowrap"}} title={agent.hint}><Tone tone={agent.tone}>{agent.label}</Tone></td>
                             <td>
                               {link ? <span className={`status ${link.pill}`}>{link.label}</span>
                                     : <span className={`status ${status.pill}`}>{status.label}</span>}
@@ -237,6 +253,39 @@ export function OsqueryPanel() {
                        onSaved={async () => { setModal(null); await refresh(); }}/>
       )}
     </>
+  );
+}
+
+// Which agents run the version chosen for the client. osquery does not update
+// itself: the installer is run again on the machine.
+function AgentVersions({ settings, admin }) {
+  const { behind, text } = agentsSummary(settings);
+  const offered = newerOffered(settings);
+  const release = settings.new_release;
+  return (
+    <section style={{display: "flex", flexDirection: "column", gap: 6, fontSize: 13}}>
+      <div style={{fontWeight: 600, color: "var(--text-0)"}}>Agent versions</div>
+      <div style={{color: behind ? "var(--sev-high)" : "var(--text-2)"}}>
+        {behind > 0 && <Icons.AlertTriangle size={12}/>} {text}
+      </div>
+      {behind > 0 && (
+        <div style={{fontSize: 12, color: "var(--text-3)"}}>
+          {admin ? "Download the installer above and run it on them" : "An administrator can download the installer to run on them"}: they
+          keep their identity and history, and show their new version within about an hour.
+        </div>
+      )}
+      {offered && (
+        <div style={{fontSize: 12.5, color: "var(--text-2)"}}>
+          osquery {offered} is available; this client is set to {settings.osquery_version}.{admin ? " Change it under Installers." : ""}
+        </div>
+      )}
+      {release && (
+        <div style={{fontSize: 12.5, color: "var(--text-2)"}}>
+          osquery {release.version} was released{release.published_at ? ` on ${new Date(release.published_at).toLocaleDateString()}` : ""} (<a href={release.url} target="_blank" rel="noreferrer" style={{color: "var(--brand-text)"}}>release notes</a>).
+          {" "}It will be offered here after a platform update that includes it.
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -296,7 +345,7 @@ function InstallersSection({ settings, busy, save, setError }) {
         <span style={{color: "var(--text-3)", width: 70}}>Version</span>
         <select className="form-input" style={{width: 200}} value={settings.osquery_version} disabled={busy}
                 onChange={e => save({ osquery_version: e.target.value })} aria-label="osquery version">
-          {settings.versions.map((v, i) => <option key={v} value={v}>osquery {v}{i === 0 ? " (latest)" : ""}</option>)}
+          {settings.versions.map((v, i) => <option key={v} value={v}>osquery {v}{i === 0 ? " (newest)" : ""}</option>)}
         </select>
         <span style={{fontSize: 12, color: "var(--text-3)"}}>Devices keep their version until the new installer is run on them.</span>
       </div>
@@ -426,6 +475,7 @@ export function NodeDrawer({ id, close }) {
   }, [id, close]);
 
   const disk = encryptionLabel(node?.disk_encryption);
+  const agent = agentLabel(node);
   const software = filterItems(node?.software, query);
   const extensions = filterItems(node?.extensions, query);
   const tabs = [
@@ -470,7 +520,7 @@ export function NodeDrawer({ id, close }) {
                     <dt>Model</dt><dd>{node.hardware_model || "—"}</dd>
                     <dt>Serial number</dt><dd className="mono">{node.hardware_serial || "—"}</dd>
                     <dt>Disk encryption</dt><dd><Tone tone={disk.tone}>{disk.label}</Tone></dd>
-                    <dt>osquery</dt><dd>{node.osquery_version || "—"}</dd>
+                    <dt>osquery</dt><dd><Tone tone={agent.tone}>{agent.label}</Tone> <span style={{color: "var(--text-3)", fontSize: 12}}>{agent.hint}</span></dd>
                     <dt>Last seen</dt><dd>{seenText(node.last_seen_at)}{node.last_seen_ip ? ` from ${node.last_seen_ip}` : ""}</dd>
                     <dt>Last inventory</dt><dd>{node.last_result_at ? seenText(node.last_result_at) : "not received yet"}</dd>
                     <dt>Host identifier</dt><dd className="mono" style={{fontSize: 11.5}}>{node.host_identifier}</dd>

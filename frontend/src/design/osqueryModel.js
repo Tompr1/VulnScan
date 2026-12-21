@@ -219,3 +219,39 @@ export function unlistedNeedsAction(device) {
 export function sortedUnlisted(devices) {
   return [...(devices || [])].sort((a, b) => unlistedNeedsAction(b) - unlistedNeedsAction(a));
 }
+
+// ── Agent versions ──────────────────────────────────────────────────────────
+
+/** A device's osquery against the version its client chose: "5.23.1 → 5.24.1". */
+export function agentLabel(node) {
+  const version = node?.osquery_version;
+  switch (node?.agent_state) {
+    case "up_to_date": return { label: version, tone: "ok", hint: "up to date" };
+    case "outdated":   return { label: `${version} → ${node.osquery_target}`, tone: "bad", hint: `behind: run the osquery ${node.osquery_target} installer on it` };
+    case "ahead":      return { label: version, tone: "muted", hint: `newer than ${node.osquery_target}, the version chosen for this client` };
+    default:           return { label: version || "unknown", tone: "muted", hint: "version not reported yet" };
+  }
+}
+
+/** Where the client's active agents stand, in one sentence, and whether some are behind. */
+export function agentsSummary(settings) {
+  const { up_to_date = 0, outdated = 0, ahead = 0, unknown = 0 } = settings?.agents || {};
+  const total = up_to_date + outdated + ahead + unknown;
+  const target = settings?.osquery_version;
+  if (!total) return { behind: 0, text: "No active device yet." };
+  const agents = `${total} agent${total === 1 ? "" : "s"}`;
+  const unread = unknown ? ` ${unknown} did not report a version yet.` : "";
+  if (outdated) return { behind: outdated, text: `${outdated} of ${agents} ${outdated === 1 ? "is" : "are"} behind osquery ${target}.${unread}` };
+  if (unknown === total) return { behind: 0, text: `No version reported yet by ${agents}.` };
+  return { behind: 0, text: unknown || ahead ? `No agent known to be behind osquery ${target}.${unread}` : `${total === 1 ? "The agent is" : `All ${agents} are`} up to date with osquery ${target}.` };
+}
+
+/** A newer version the platform offers and this client did not choose, or null. */
+export function newerOffered(settings) {
+  const newest = settings?.versions?.[0];
+  return newest && settings.osquery_version && newest !== settings.osquery_version ? newest : null;
+}
+
+export function outdatedNodes(nodes) {
+  return (nodes || []).filter(n => n.status === "active" && n.agent_state === "outdated");
+}
