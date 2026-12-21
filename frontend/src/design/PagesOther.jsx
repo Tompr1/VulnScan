@@ -1774,6 +1774,8 @@ const NOTIF_EVENTS = [
   { key: "account_leak",            label: "Accounts — data leaks and infostealers" },
   // The client's scan probe stopped answering, or came back
   { key: "probe_status",          label: "Scan probe offline / back online" },
+  // Automatic osquery updates failed and were stopped
+  { key: "agent_updates_stopped", label: "osquery updates stopped after failures" },
 ];
 const NOTIF_CHANNELS = ["email", "slack", "webhook"];
 

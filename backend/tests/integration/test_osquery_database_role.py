@@ -20,7 +20,10 @@ from app.osquery.database import GATEWAY_ROLE, ensure_gateway_role, scope_to_cli
 from app.osquery.gateway import NodeIdentity, OsqueryGateway
 from app.osquery.enrollment import NodeStatus
 from app.osquery.live.delivery import Answer, LiveDelivery
+from app.osquery.collection import Snapshot
+from app.osquery.packages import DEFAULT_VERSION, asset
 from app.osquery.protocol import HostFacts
+from app.osquery.updater import UpdateDelivery
 from tests.fakes import FakeClock
 from tests.integration.conftest import POSTGRES_URL
 
@@ -273,3 +276,50 @@ def test_la_passerelle_sait_ce_qui_manque_au_premier_inventaire_avec_son_seul_ro
     chez_le_voisin = passerelle.awaited_queries(NodeIdentity(2, 1, 1, "pc-b", NodeStatus.ACTIVE))
 
     assert "v0_programs" in attendues and chez_le_voisin == frozenset()
+
+
+def test_la_passerelle_reconnait_un_programme_de_mise_a_jour_dans_son_seul_client(passerelle_db, base):
+    cle = "ab" * 32
+    base.query(models.OsquerySettings).update({"auto_update": True})
+    base.query(models.OsqueryNode).filter_by(id=1).update({"updater_key_hash": keys.digest(cle)})
+    base.commit()
+    mises_a_jour = UpdateDelivery(passerelle_db, "/nulle/part")
+
+    assert mises_a_jour.visit("clientAaaaaaaaa01", cle, "linux-deb-x64", "5.23.1").known
+    assert not mises_a_jour.visit("clientBbbbbbbbb02", cle, "linux-deb-x64", "5.23.1").known
+
+
+def test_la_passerelle_donne_une_mise_a_jour_avec_son_seul_role(passerelle_db, base, tmp_path):
+    cle, paquet = "ab" * 32, asset(DEFAULT_VERSION, "linux-deb-x64")
+    (tmp_path / DEFAULT_VERSION).mkdir()
+    with open(tmp_path / DEFAULT_VERSION / paquet.name, "wb") as fichier:
+        fichier.truncate(paquet.size)
+    base.query(models.OsquerySettings).update({"auto_update": True, "rollout_version": DEFAULT_VERSION, "rollout_open": True})
+    base.query(models.OsqueryNode).filter_by(id=1).update({"updater_key_hash": keys.digest(cle), "status": "active"})
+    base.commit()
+
+    offre = UpdateDelivery(passerelle_db, tmp_path).visit("clientAaaaaaaaa01", cle, "linux-deb-x64", "5.23.1").offer
+
+    base.expire_all()
+    noeud = base.get(models.OsqueryNode, 1)
+    assert offre.version == noeud.update_sent_version == DEFAULT_VERSION and noeud.update_sent_at and noeud.updater_seen_at
+
+
+def test_la_passerelle_ne_peut_pas_activer_les_mises_a_jour(passerelle_db):
+    with passerelle_db() as session:
+        assert refuse(session, "UPDATE osquery_settings SET auto_update = true")
+        assert refuse(session, "UPDATE osquery_settings SET osquery_version = '5.22.1'")
+        assert refuse(session, "UPDATE osquery_settings SET rollout_open = true, rollout_stopped_at = NULL")
+
+
+def test_la_passerelle_garde_l_etat_du_programme_avec_son_seul_role(passerelle_db, base):
+    maintenant = datetime.now(timezone.utc)
+    passerelle = OsqueryGateway(passerelle_db, lambda: maintenant, default_max_devices=10)
+    lignes = [{"filename": f"key_{'ab' * 32}", "mtime": "1"}, {"filename": "update_updated_5.24.1_linux-deb-x64", "mtime": "1"}]
+
+    passerelle.store_results(NodeIdentity(1, 1, 1, "pc-a", NodeStatus.ACTIVE),
+                             {"v0_updater_linux": Snapshot("v0_updater_linux", lignes, False, maintenant)})
+
+    base.expire_all()
+    assert base.get(models.OsqueryNode, 1).update_result == "updated"
+    assert base.query(models.OsqueryNodeEvent).filter_by(kind="agent_updated", workspace_id=1).count() == 1

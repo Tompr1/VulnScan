@@ -38,8 +38,11 @@ from app.osquery.administration import (
 from app.osquery.bundle import AgentAddress
 from app.osquery.distribution import NoPublicAddress, build_installer, server_ca
 from app.osquery.limits import SlidingWindow
-from app.osquery.packages import PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
+from app.osquery.packages import DEFAULT_VERSION, PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
 from app.osquery.enrollment import NodeStatus
+from app.osquery.rollout import NotAllowed, in_progress
+from app.osquery.rollout import Device as RolloutDevice
+from app.osquery.updates import AgentState, agent_state, new_release
 
 router = APIRouter(prefix="/osquery", tags=["osquery"])
 
@@ -52,6 +55,8 @@ class SettingsBody(BaseModel):
     osquery_version: str | None = Field(default=None, max_length=16)
     # Days without news after which a device leaves the inventory.
     silent_days: int | None = Field(default=None, ge=1, le=365)
+    # Devices behind osquery_version update themselves.
+    auto_update: bool | None = None
 
 
 class LinkBody(BaseModel):
@@ -77,6 +82,10 @@ def package_store() -> PackageStore:
     return _stores[key]
 
 
+class PilotBody(BaseModel):
+    pilot: bool
+
+
 class RotateBody(BaseModel):
     # How long the current secret is still accepted (installers not yet redeployed).
     grace_hours: int = Field(default=24, ge=0, le=168)
@@ -91,7 +100,7 @@ def _administration(db: Session) -> OsqueryAdministration:
 @router.get("/settings")
 def get_settings(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
     administration = _administration(db)
-    return _settings(administration.settings_of(user["ws"]), _counts(administration, user["ws"]))
+    return _settings(administration, user["ws"], administration.settings_of(user["ws"]))
 
 
 @router.put("/settings")
@@ -101,13 +110,14 @@ def put_settings(request: Request, body: SettingsBody, user=Depends(require_role
     before = _said(current)
     try:
         row = administration.configure(user["ws"], enabled=body.enabled, require_approval=body.require_approval,
-                                       osquery_version=body.osquery_version, silent_days=body.silent_days)
+                                       osquery_version=body.osquery_version, silent_days=body.silent_days,
+                                       auto_update=body.auto_update)
     except OsqueryNotEnabled as exc:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     describe(request, changes=changed(before, _said(row)))
-    return _settings(row, _counts(administration, user["ws"]))
+    return _settings(administration, user["ws"], row)
 
 
 @router.get("/settings/enroll-secret")
@@ -129,7 +139,7 @@ def rotate_secret(request: Request, body: RotateBody, user=Depends(require_role(
     except OsqueryNotEnabled as exc:
         raise HTTPException(404, str(exc)) from None
     describe(request, grace_hours=body.grace_hours, replaced=["enroll_secret"])
-    return _settings(row, _counts(administration, user["ws"]))
+    return _settings(administration, user["ws"], row)
 
 
 # ─── Installers ───────────────────────────────────────────────────────────────
@@ -243,7 +253,9 @@ def list_nodes(
     user=Depends(require_role("admin", "analyst", "viewer")),
     db: Session = Depends(get_db),
 ):
-    return [_node(n) for n in _administration(db).nodes(user["ws"], status)]
+    administration = _administration(db)
+    target = _target(administration, user["ws"])
+    return [_node(n, target) for n in administration.nodes(user["ws"], status)]
 
 
 @router.get("/unlisted")
@@ -269,7 +281,7 @@ def get_node(node_id: int, user=Depends(require_role("admin", "analyst", "viewer
     rows = {name: json.loads(r.rows_json or "[]") for name, r in results.items()}
     encryption = next((name for name in rows if collection.query_kind(name) == collection.ENCRYPTION), None)
     return {
-        **_node(node),
+        **_node(node, _target(administration, user["ws"])),
         "encryption_rows": rows.get(encryption, []) if encryption else [],
         "software": collection.software(rows),
         "extensions": collection.extensions(rows),
@@ -313,15 +325,58 @@ def forget_node(request: Request, node_id: int, user=Depends(require_role("admin
     return {"ok": True}
 
 
-def _decision(request: Request, decide, db: Session) -> dict[str, Any]:
+@router.put("/nodes/{node_id}/pilot")
+def set_pilot(request: Request, node_id: int, body: PilotBody, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """A pilot updates before the client's other devices."""
+    describe(request, pilot=body.pilot)
+    return _decision(request, lambda a: a.set_pilot(user["ws"], node_id, body.pilot), db)
+
+
+@router.post("/nodes/{node_id}/update")
+def update_node(request: Request, node_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """The device moves to the client's version at its next visit."""
+    return _decision(request, lambda a: a.ask_update(user["ws"], node_id, user.get("uid")), db)
+
+
+@router.delete("/nodes/{node_id}/update")
+def cancel_node_update(request: Request, node_id: int, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    return _decision(request, lambda a: a.cancel_update(user["ws"], node_id), db)
+
+
+@router.post("/rollout/resume")
+def resume_rollout(request: Request, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """Automatic updates go on after failures stopped them."""
+    return _rollout_decision(request, user, db, lambda a: a.resume_rollout(user["ws"], user.get("uid")))
+
+
+@router.post("/rollout/everyone")
+def open_rollout(request: Request, user=Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """Every device updates, without waiting for the pilots."""
+    return _rollout_decision(request, user, db, lambda a: a.open_rollout(user["ws"], user.get("uid")))
+
+
+def _rollout_decision(request: Request, user: dict[str, Any], db: Session, decide) -> dict[str, Any]:
+    administration = _administration(db)
     try:
-        node = decide(_administration(db))
+        row = decide(administration)
+    except OsqueryNotEnabled as exc:
+        raise HTTPException(404, str(exc)) from None
+    except NotAllowed as exc:
+        raise HTTPException(409, str(exc)) from None
+    describe(request, version=OsqueryAdministration.version_of(row))
+    return _settings(administration, user["ws"], row)
+
+
+def _decision(request: Request, decide, db: Session) -> dict[str, Any]:
+    administration = _administration(db)
+    try:
+        node = decide(administration)
     except NodeNotFound:
         raise HTTPException(404, "device not found") from None
     except DecisionNotAllowed as exc:
         raise HTTPException(409, str(exc)) from None
     describe(request, resource=node.hostname or node.host_identifier)
-    return _node(node)
+    return _node(node, _target(administration, node.workspace_id))
 
 
 # ─── Views ────────────────────────────────────────────────────────────────────
@@ -348,11 +403,18 @@ def _link(link: models.OsqueryDownloadLink, now: datetime) -> dict[str, Any]:
             "download_count": link.download_count or 0, "last_used_at": _iso(link.last_used_at)}
 
 
+def _target(administration: OsqueryAdministration, workspace_id: int) -> str:
+    """The version the client chose for its agents."""
+    row = administration.settings_of(workspace_id)
+    return OsqueryAdministration.version_of(row) if row else DEFAULT_VERSION
+
+
 def _counts(administration: OsqueryAdministration, workspace_id: int) -> dict[str, int]:
     return {**administration.counts(workspace_id), **administration.connectivity_counts(workspace_id)}
 
 
-def _settings(row: models.OsquerySettings | None, counts: dict[str, int]) -> dict[str, Any]:
+def _settings(administration: OsqueryAdministration, workspace_id: int, row: models.OsquerySettings | None) -> dict[str, Any]:
+    counts = _counts(administration, workspace_id)
     if row is None:
         return {"configured": False, "enabled": False, "devices": counts}
     previous_valid = _iso(row.previous_secret_expires_at) if row.previous_secret_hash else None
@@ -370,6 +432,13 @@ def _settings(row: models.OsquerySettings | None, counts: dict[str, int]) -> dic
         "silent_days": row.inventory_silent_days,
         "osquery_version": OsqueryAdministration.version_of(row),
         "versions": list(VERSIONS),
+        # Active devices by the state of their osquery, and a release the platform does not offer yet.
+        "agents": administration.agent_counts(workspace_id, OsqueryAdministration.version_of(row)),
+        "new_release": new_release(administration._db),
+        "auto_update": bool(row.auto_update),
+        "updaters": administration.updater_counts(workspace_id),
+        # Where automatic updates stand; None: devices are updated by hand.
+        "rollout": administration.rollout(workspace_id),
         "platforms": _platforms(OsqueryAdministration.version_of(row)),
         "server_ca": server_ca(settings.OSQUERY_SERVER_CA_FILE) is not None,
     }
@@ -380,10 +449,12 @@ def _said(row: models.OsquerySettings | None) -> dict[str, Any]:
     if row is None:
         return {"enabled": False}
     return {"enabled": row.enabled, "require_approval": row.require_approval,
-            "osquery_version": OsqueryAdministration.version_of(row), "silent_days": row.inventory_silent_days}
+            "osquery_version": OsqueryAdministration.version_of(row), "silent_days": row.inventory_silent_days,
+            "auto_update": bool(row.auto_update)}
 
 
-def _node(row: models.OsqueryNode) -> dict[str, Any]:
+def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
+    state = agent_state(row.osquery_version, target)
     return {
         "id": row.id,
         "host_identifier": row.host_identifier,
@@ -394,6 +465,15 @@ def _node(row: models.OsqueryNode) -> dict[str, Any]:
         "os_name": row.os_name,
         "os_version": row.os_version,
         "osquery_version": row.osquery_version,
+        "osquery_target": target,  # the version the client chose
+        "agent_state": state.value,
+        # Updates before the others; asked to update now; given the update and not heard about it yet.
+        "pilot": bool(row.update_pilot),
+        "update_asked": state is AgentState.OUTDATED and row.update_requested_version == target,
+        "updating": in_progress(RolloutDevice.of(row), target, datetime.now(timezone.utc)),
+        # Its update program; None: not installed, the installer must be run again.
+        "updater": {"check": row.updater_check, "checked_at": _iso(row.updater_checked_at), "result": row.update_result,
+                    "version": row.update_version, "at": _iso(row.update_at)} if row.updater_key_hash else None,
         "first_enrolled_at": _iso(row.first_enrolled_at),
         "last_enrolled_at": _iso(row.last_enrolled_at),
         "enroll_count": row.enroll_count,

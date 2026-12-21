@@ -6,12 +6,18 @@
 # installed unmodified with installer(8); the client's settings go to
 # /private/var/osquery and osqueryd runs as the LaunchDaemon io.osquery.agent.
 # Running it again upgrades or repairs the installation.
+#
+# osquery-update.sh is installed next to it and run every hour: it only updates
+# osquery, and only if the client's administrators choose automatic updates.
+# To do without it: launchctl disable system/io.v0cday.osquery-update
 set -eu
 
 PACKAGE="@@PACKAGE@@"
 SHA256="@@SHA256@@"
 CONF_DIR=/private/var/osquery
 DAEMON=/Library/LaunchDaemons/io.osquery.agent.plist
+UPDATER_DIR="/Library/Application Support/v0cday/osquery-updater"
+UPDATER_DAEMON=/Library/LaunchDaemons/io.v0cday.osquery-update.plist
 
 cd "$(dirname "$0")"
 if [ "$(id -u)" -ne 0 ]; then
@@ -34,6 +40,11 @@ if [ -f v0cday-ca.pem ]; then
   install -m 0644 v0cday-ca.pem "$CONF_DIR/v0cday-ca.pem"
 fi
 
+# Before osquery starts: its first inventory already reports the updater.
+install -d -m 0755 -o root -g wheel "/Library/Application Support/v0cday" "$UPDATER_DIR"
+install -m 0755 -o root -g wheel osquery-update.sh "$UPDATER_DIR/osquery-update.sh"
+sh "$UPDATER_DIR/osquery-update.sh" --prepare
+
 # The package ships the daemon's definition; it runs osqueryd with
 # --flagfile=/private/var/osquery/osquery.flags.
 install -m 0644 -o root -g wheel "$CONF_DIR/io.osquery.agent.plist" "$DAEMON"
@@ -41,4 +52,22 @@ launchctl bootout system/io.osquery.agent >/dev/null 2>&1 || true
 launchctl bootstrap system "$DAEMON"
 launchctl enable system/io.osquery.agent
 launchctl kickstart -k system/io.osquery.agent
+
+cat > "$UPDATER_DAEMON" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.v0cday.osquery-update</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sh</string><string>$UPDATER_DIR/osquery-update.sh</string></array>
+  <key>StartInterval</key><integer>3600</integer>
+</dict>
+</plist>
+PLIST
+chown root:wheel "$UPDATER_DAEMON"
+chmod 0644 "$UPDATER_DAEMON"
+launchctl bootout system/io.v0cday.osquery-update >/dev/null 2>&1 || true
+launchctl enable system/io.v0cday.osquery-update
+launchctl bootstrap system "$UPDATER_DAEMON"
 echo "osquery @@VERSION@@ installed for @@CLIENT@@: the device enrolls within a minute."

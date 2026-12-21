@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import models
-from app.osquery import collection, keys
+from app.osquery import collection, keys, rollout, updater
 from app.osquery.database import lock_client, scope_to_client
 from app.osquery.enrollment import EnrollmentPolicy, NodeStatus, Refusal, SecretState, admit, host_identifier
 from app.osquery.collection import Snapshot
@@ -32,6 +32,7 @@ logger = logging.getLogger("v0cday.osquery.gateway")
 SessionFactory = Callable[[], Session]
 
 ENROLLED, RE_ENROLLED, REFUSED = "enrolled", "re_enrolled", "refused"
+AGENT_UPDATED, UPDATE_FAILED = "agent_updated", "agent_update_failed"
 # A device seen again within this delay is not written again.
 _SEEN_WRITE_INTERVAL = timedelta(seconds=60)
 # osquery retries a refused enrollment forever (a blocked device, a wrong
@@ -123,24 +124,35 @@ class OsqueryGateway:
 
     def awaited_queries(self, identity: NodeIdentity) -> frozenset[str]:
         """What is still missing from the first inventory of a device that
-        has just enrolled, or was just approved; nothing later on."""
+        has just enrolled, or was just approved, and what tells whether the
+        update it was given went well; nothing the rest of the time."""
         if identity.status != NodeStatus.ACTIVE:
             return frozenset()
         with self._session_factory() as db:
             scope_to_client(db, identity.workspace_id)
             node = db.execute(
-                select(_nodes.c.platform, _nodes.c.last_enrolled_at, _nodes.c.decided_at)
+                select(_nodes.c.platform, _nodes.c.last_enrolled_at, _nodes.c.decided_at, _nodes.c.update_sent_at,
+                       _nodes.c.update_result, _nodes.c.update_version, _nodes.c.update_reported_at, _nodes.c.osquery_version)
                 .where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
             ).first()
             if node is None:
                 return frozenset()
+            now = self._clock()
+            # Given an update: how it went is wanted soon, the others wait for
+            # it. Then osquery's own version, which may come a little later.
+            answered = node.update_result == updater.UPDATED and node.osquery_version != node.update_version
+            since_update = _utc(node.update_sent_at or (node.update_reported_at if answered else None))
+            updating = since_update is not None and now - since_update < rollout.IN_PROGRESS_FOR
+            after_update = frozenset(
+                q.name for q in collection.missing_queries(node.platform, (), (collection.SYSTEM, collection.UPDATER))
+            ) if updating else frozenset()
             since = max(_utc(m) for m in (node.last_enrolled_at, node.decided_at) if m is not None)
-            if self._clock() - since >= collection.FIRST_INVENTORY_WINDOW:
-                return frozenset()
+            if now - since >= collection.FIRST_INVENTORY_WINDOW:
+                return after_update
             received = set(db.execute(
                 select(_results.c.query_name).where(_results.c.node_id == identity.id, _results.c.workspace_id == identity.workspace_id)
             ).scalars())
-        return frozenset(q.name for q in collection.missing_queries(node.platform, received))
+        return after_update | frozenset(q.name for q in collection.missing_queries(node.platform, received))
 
     def store_results(self, identity: NodeIdentity, snapshots: dict[str, Snapshot]) -> int:
         """Keep the latest snapshot of each query of an active device, and
@@ -153,6 +165,7 @@ class OsqueryGateway:
             if self._status(db, identity) != NodeStatus.ACTIVE.value:
                 return 0
             now = self._clock()
+            columns = {"last_result_at": now}
             known = {
                 row.query_name: row for row in db.execute(
                     select(_results.c.id, _results.c.query_name, _results.c.collected_at)
@@ -161,9 +174,11 @@ class OsqueryGateway:
             }
             kept = 0
             for snapshot in snapshots.values():
+                of_updater = snapshot.name in collection.UPDATER_QUERIES
+                rows = updater.without_key(snapshot.rows) if of_updater else snapshot.rows
                 values = {
-                    "rows_json": json.dumps(snapshot.rows, separators=(",", ":"), ensure_ascii=False),
-                    "row_count": len(snapshot.rows), "truncated": snapshot.truncated,
+                    "rows_json": json.dumps(rows, separators=(",", ":"), ensure_ascii=False),
+                    "row_count": len(rows), "truncated": snapshot.truncated,
                     "collected_at": snapshot.collected_at, "received_at": now,
                 }
                 row = known.get(snapshot.name)
@@ -175,7 +190,8 @@ class OsqueryGateway:
                 else:
                     continue
                 kept += 1
-            columns = {"last_result_at": now}
+                if of_updater:
+                    columns.update(self._updater_columns(db, identity, updater.read_state(snapshot.rows, now), now))
             if any(name in collection.SUMMARY_QUERIES for name in snapshots):
                 columns.update(collection.summarize(self._summary_snapshots(db, identity)).columns())
             db.execute(update(_nodes).where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
@@ -204,6 +220,27 @@ class OsqueryGateway:
             select(_nodes.c.status).where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id,
                                           _nodes.c.settings_id == identity.settings_id)
         ).scalar()
+
+    @staticmethod
+    def _updater_columns(db: Session, identity: NodeIdentity, state: updater.UpdaterState, now: datetime) -> dict:
+        """The state of the device's update program; an attempt not seen yet
+        joins the device's history."""
+        known = db.execute(
+            select(_nodes.c.update_result, _nodes.c.update_version, _nodes.c.update_at, _nodes.c.update_sent_at,
+                   _nodes.c.update_requested_version)
+            .where(_nodes.c.id == identity.id, _nodes.c.workspace_id == identity.workspace_id)
+        ).one()
+        if state.update and (state.update, state.version, state.updated_at) != (known.update_result, known.update_version, _utc(known.update_at)):
+            done = state.update == updater.UPDATED
+            _record(db, identity.workspace_id, identity.id, AGENT_UPDATED if done else UPDATE_FAILED, identity.host_identifier,
+                    state.version if done else f"{state.version} {state.update}", "", now)
+            columns = {**state.columns(), "update_reported_at": now}
+            if known.update_sent_at is not None:  # the answer to what it was given
+                columns |= {"update_sent_at": None, "update_sent_version": None}
+                if known.update_requested_version == state.version:
+                    columns["update_requested_version"] = None
+            return columns
+        return state.columns()
 
     @staticmethod
     def _summary_snapshots(db: Session, identity: NodeIdentity) -> dict[str, list[dict[str, str]]]:

@@ -150,12 +150,17 @@ services:
       OSQUERY_ENROLLMENTS_PER_MINUTE: ${OSQUERY_ENROLLMENTS_PER_MINUTE:-120}
       OSQUERY_SNAPSHOT_INTERVAL: ${OSQUERY_SNAPSHOT_INTERVAL:-3600}
       OSQUERY_REQUESTS_PER_MINUTE: ${OSQUERY_REQUESTS_PER_MINUTE:-120}
+      OSQUERY_UPDATE_DIR: /updates
       PYTHONDONTWRITEBYTECODE: "1"
     command: ["uvicorn", "app.osquery.gateway_app:app", "--host", "0.0.0.0", "--port", "8890", "--workers", "2",
               "--no-server-header"]
     user: "65534:65534"
     read_only: true
     tmpfs: [/tmp]
+    # The official osquery packages the devices update with, and nothing else
+    # of data/ (the backend puts them there).
+    volumes:
+      - ./data/osquery/updates:/updates:ro
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks: [agents]

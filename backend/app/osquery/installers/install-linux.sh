@@ -6,11 +6,16 @@
 # installed unmodified; the client's settings go to /etc/osquery and the
 # osqueryd service is enabled and (re)started. Running it again upgrades or
 # repairs the installation.
+#
+# osquery-update.sh is installed next to it and run every hour: it only updates
+# osquery, and only if the client's administrators choose automatic updates.
+# To do without it: systemctl disable --now v0cday-osquery-update.timer
 set -eu
 
 PACKAGE="@@PACKAGE@@"
 SHA256="@@SHA256@@"
 CONF_DIR=/etc/osquery
+UPDATER_DIR=/opt/v0cday/osquery-updater
 
 cd "$(dirname "$0")"
 if [ "$(id -u)" -ne 0 ]; then
@@ -41,12 +46,50 @@ if [ -f v0cday-ca.pem ]; then
   install -m 0644 v0cday-ca.pem "$CONF_DIR/v0cday-ca.pem"
 fi
 
+# Before osquery starts: its first inventory already reports the updater.
+install -d -m 0755 "$UPDATER_DIR"
+install -m 0755 osquery-update.sh "$UPDATER_DIR/osquery-update.sh"
+sh "$UPDATER_DIR/osquery-update.sh" --prepare
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+  echo "Neither curl nor wget is installed: osquery works, but cannot be updated automatically." >&2
+fi
+
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  cat > /etc/systemd/system/v0cday-osquery-update.service <<UNIT
+[Unit]
+Description=Update of the osquery agent (v0cday)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh $UPDATER_DIR/osquery-update.sh
+TimeoutStartSec=2700
+UNIT
+  cat > /etc/systemd/system/v0cday-osquery-update.timer <<UNIT
+[Unit]
+Description=Hourly check for an update of the osquery agent (v0cday)
+
+[Timer]
+OnActiveSec=10min
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target
+UNIT
   systemctl daemon-reload
+  systemctl enable v0cday-osquery-update.timer >/dev/null 2>&1
+  systemctl restart v0cday-osquery-update.timer
   systemctl enable osqueryd >/dev/null 2>&1
   systemctl restart osqueryd
 elif [ -x /etc/init.d/osqueryd ]; then
   /etc/init.d/osqueryd restart
+  if [ -d /etc/cron.hourly ]; then
+    printf '#!/bin/sh\nexec /bin/sh %s/osquery-update.sh >/dev/null 2>&1\n' "$UPDATER_DIR" > /etc/cron.hourly/v0cday-osquery-update
+    chmod 0755 /etc/cron.hourly/v0cday-osquery-update
+  fi
 else
   echo "osquery is installed, but no service manager was found: start /opt/osquery/bin/osqueryd --flagfile $CONF_DIR/osquery.flags" >&2
   exit 1

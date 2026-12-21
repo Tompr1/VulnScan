@@ -104,6 +104,12 @@ VERSIONS = tuple(RELEASES)
 DEFAULT_VERSION = VERSIONS[0]
 
 
+def chosen_version(version: str | None) -> str:
+    """A client's version, or the newest when it chose none or one no longer
+    offered."""
+    return version if version in VERSIONS else DEFAULT_VERSION
+
+
 class UnknownPackage(LookupError):
     pass
 

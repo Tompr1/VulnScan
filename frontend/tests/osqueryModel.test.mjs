@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  GRACE_OPTIONS, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel,
-  sortedNodes, sortedUnlisted, unlistedNeedsAction, unlistedNote, unlistedTitle,
+  GRACE_OPTIONS, agentLabel, agentsSummary, newerOffered, outdatedNodes, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel,
+  sortedNodes, canUpdateNow, rolloutFailures, rolloutStatus, sortedUnlisted, updaterLabel, updaterNotes, unlistedNeedsAction, unlistedNote, unlistedTitle,
 } from "../src/design/osqueryModel.js";
 
 test("chaque statut d'appareil a son libellé et sa couleur", () => {
@@ -167,4 +167,103 @@ test("un appareil qui demande une action passe devant les autres, sans changer l
   const devices = [{ node_id: 1, reason: "syncing" }, { node_id: 2, reason: "collecting" }, { node_id: 3, reason: "approval" }];
   assert.deepEqual(sortedUnlisted(devices).map(d => d.node_id), [3, 1, 2]);
   assert.equal(devices[0].node_id, 1);
+});
+
+test("la version de l'agent dit s'il est en retard, et sur quoi", () => {
+  const agent = (agent_state, osquery_version) => agentLabel({ agent_state, osquery_version, osquery_target: "5.24.1" });
+  assert.deepEqual([agent("up_to_date", "5.24.1").label, agent("up_to_date", "5.24.1").tone], ["5.24.1", "ok"]);
+  assert.deepEqual([agent("outdated", "5.23.1").label, agent("outdated", "5.23.1").tone], ["5.23.1 → 5.24.1", "bad"]);
+  assert.deepEqual([agent("ahead", "5.25.0").label, agent("ahead", "5.25.0").tone], ["5.25.0", "muted"]);
+  assert.equal(agent("unknown", null).label, "unknown");
+  assert.equal(agentLabel(null).label, "unknown");
+});
+
+test("le résumé des agents compte ceux qui sont en retard", () => {
+  const resume = agents => agentsSummary({ osquery_version: "5.24.1", agents });
+  assert.deepEqual(resume({ up_to_date: 3, outdated: 2, unknown: 1 }), { behind: 2, text: "2 of 6 agents are behind osquery 5.24.1. 1 did not report a version yet." });
+  assert.equal(resume({ outdated: 1 }).text, "1 of 1 agent is behind osquery 5.24.1.");
+  assert.equal(resume({ up_to_date: 4 }).text, "All 4 agents are up to date with osquery 5.24.1.");
+  assert.equal(resume({ up_to_date: 1 }).text, "The agent is up to date with osquery 5.24.1.");
+  assert.equal(resume({ unknown: 2 }).text, "No version reported yet by 2 agents.");
+  assert.doesNotMatch(resume({ up_to_date: 1, unknown: 1 }).text, /up to date/);
+  assert.equal(resume({ up_to_date: 1, ahead: 1 }).text, "No agent known to be behind osquery 5.24.1.");
+  assert.deepEqual(resume({}), { behind: 0, text: "No active device yet." });
+  assert.equal(agentsSummary(null).behind, 0);
+});
+
+test("un client resté sur une version plus ancienne est prévenu", () => {
+  const versions = ["5.24.1", "5.23.1"];
+  assert.equal(newerOffered({ versions, osquery_version: "5.23.1" }), "5.24.1");
+  assert.equal(newerOffered({ versions, osquery_version: "5.24.1" }), null);
+  assert.equal(newerOffered(null), null);
+});
+
+test("seuls les appareils actifs en retard sont à mettre à jour", () => {
+  const nodes = [{ id: 1, status: "active", agent_state: "outdated" }, { id: 2, status: "blocked", agent_state: "outdated" }, { id: 3, status: "active", agent_state: "up_to_date" }];
+  assert.deepEqual(outdatedNodes(nodes).map(n => n.id), [1]);
+});
+
+test("la fiche dit où en est le programme de mise à jour", () => {
+  const dire = updater => updaterLabel({ updater });
+  assert.match(dire(null).text, /not installed/);
+  assert.deepEqual(dire({ check: "ok", checked_at: "2026-12-21T10:00:00Z", result: null }), { text: "ready", tone: "ok", at: "2026-12-21T10:00:00Z" });
+  assert.match(dire({ check: null, checked_at: null, result: null }).text, /first check/);
+  assert.equal(dire({ check: "ok", result: "updated", version: "5.24.1", at: "x" }).text, "updated to 5.24.1");
+  assert.match(dire({ check: "ok", result: "signature", version: "5.24.1", at: "x" }).text, /failed: the package was not signed by osquery/);
+  assert.equal(dire({ check: "no-contact", result: "updated", version: "5.24.1" }).tone, "bad");
+  assert.equal(dire({ check: "bad-answer", result: null }).tone, "bad");
+  assert.match(dire({ check: "no-downloader", result: null }).text, /curl or wget/);
+});
+
+test("le client est prévenu des échecs et des appareils sans programme", () => {
+  assert.deepEqual(updaterNotes({ auto_update: false, updaters: { missing: 3, failed: 0 } }), []);
+  assert.match(updaterNotes({ auto_update: true, updaters: { missing: 1, failed: 0 } })[0], /1 device does not have/);
+  assert.match(updaterNotes({ auto_update: false, updaters: { missing: 0, failed: 2 } })[0], /failed on 2 devices/);
+  assert.deepEqual(updaterNotes(null), []);
+});
+
+test("l'historique raconte les mises à jour de l'agent", () => {
+  assert.equal(eventLabel({ kind: "agent_updated", detail: "5.24.1" }), "osquery updated to 5.24.1");
+  const echec = { kind: "agent_update_failed", detail: "5.24.1 digest" };
+  assert.match(eventLabel(echec), /5\.24\.1 failed: .*SHA-256/);
+  assert.ok(isAlarmEvent(echec));
+});
+
+test("l'état du déploiement se lit en une phrase, avec le geste possible", () => {
+  const dire = rollout => rolloutStatus({ rollout: { version: "5.24.1", behind: 4, at_once: 5, in_progress: 0, failures: [], pilots: 0, pilots_updated: 0, opens_at: null, ...rollout } });
+  assert.equal(rolloutStatus({ rollout: null }), null);
+  assert.equal(rolloutStatus(null), null);
+  assert.match(dire({ stage: "everyone", in_progress: 2 }).text, /4 devices left to update, at most 5 at a time\. 2 updating now/);
+  assert.equal(dire({ stage: "everyone" }).action, null);
+  assert.match(dire({ stage: "everyone", behind: 0 }).text, /runs osquery 5\.24\.1/);
+  const pilotes = dire({ stage: "pilots", pilots: 2, pilots_updated: 1, opens_at: "2026-12-22T08:00:00Z" });
+  assert.match(pilotes.text, /1 of 2 updated.*others follow after/);
+  assert.equal(pilotes.action, "everyone");
+  assert.match(dire({ stage: "pilots", pilots: 2 }).text, /a day after the first one succeeds/);
+  assert.equal(dire({ stage: "pilots", pilots: 0 }).tone, "bad");
+  const arret = dire({ stage: "stopped", behind: 0, failures: [{}] });
+  assert.deepEqual([arret.tone, arret.action], ["bad", "resume"]);
+  assert.match(arret.text, /failed on 1 device\./);
+});
+
+test("les échecs nomment l'appareil et la raison", () => {
+  const [f] = rolloutFailures({ rollout: { failures: [{ node_id: 3, name: "PC-3", reason: "silent", at: "x" }] } });
+  assert.deepEqual(f, { id: 3, at: "x", text: "PC-3: osquery no longer answers since the update" });
+  assert.deepEqual(rolloutFailures({ rollout: null }), []);
+});
+
+test("« Update now » n'est proposé qu'à un appareil en retard qui a le programme", () => {
+  const node = { status: "active", agent_state: "outdated", updater: { check: "ok" } };
+  assert.ok(canUpdateNow(node));
+  for (const autre of [{ status: "blocked" }, { agent_state: "up_to_date" }, { updater: null }, { update_asked: true }, { updating: true }])
+    assert.ok(!canUpdateNow({ ...node, ...autre }));
+  assert.match(updaterLabel({ ...node, update_asked: true, osquery_target: "5.24.1" }).text, /asked to update to 5\.24\.1/);
+  assert.match(updaterLabel({ ...node, updating: true, osquery_target: "5.24.1" }).text, /updating to 5\.24\.1/);
+});
+
+test("l'historique raconte le déploiement", () => {
+  assert.equal(eventLabel({ kind: "rollout_stopped", detail: "5.24.1" }), "Updates to osquery 5.24.1 stopped after failures");
+  assert.equal(eventLabel({ kind: "rollout_resumed", detail: "5.24.1 user=1" }), "Updates to osquery 5.24.1 resumed");
+  assert.equal(eventLabel({ kind: "rollout_opened", detail: "5.24.1" }), "Updates to osquery 5.24.1 opened to every device");
+  assert.ok(isAlarmEvent({ kind: "rollout_stopped" }) && !isAlarmEvent({ kind: "rollout_opened" }));
 });

@@ -95,6 +95,42 @@ silent install script; every download is recorded in the activity log.
   Windows, run `install.ps1` with `-ExecutionPolicy Bypass` as the README in
   the archive says. The osquery packages keep their official signatures.
 
+- osquery does not update itself. The installer adds a small program
+  (`osquery-update.sh` / `.ps1`), run every hour with administrator rights.
+  It does nothing until an administrator turns on **Update agents
+  automatically** (*Agent versions*, off by default); devices behind the
+  version chosen for the client then install it on their own.
+  - The platform only answers with a version and a SHA-256, never a command.
+    The program checks the SHA-256, then osquery's own signature (Windows,
+    macOS, `.rpm`; official `.deb` packages are not signed), refuses an older
+    version than the one installed, and keeps the client's settings.
+  - It has no access of its own: osquery reports its random key and its results
+    with the inventory. A blocked or unapproved device gets nothing.
+  - The backend copies the needed packages to `data/osquery/updates`, the only
+    folder of `data/` the agent gateway sees, read-only.
+  - Pilots go first: tick *Pilot* on the card of one or a few devices before
+    turning automatic updates on. The others follow once a pilot has run the
+    new version for a day (or with *Update every device now*). Without a
+    pilot, every device updates.
+  - At most 5 devices of a client (or a tenth of them) update at a time.
+  - Updates stop for the client when a pilot fails, or when 3 devices do
+    (fewer in a fleet of 10 or less), and its integrations are told. A device
+    whose osquery stays silent after the update counts as failed; one that is
+    switched off does not. *Resume updates* goes on from there.
+  - *Update now* updates one device at its next visit, within about an hour,
+    even with automatic updates off or stopped.
+  - A failed update is shown on the device's card and tried again a day later.
+  - Devices installed before this existed need the current installer once.
+  - To do without it on a machine: `systemctl disable --now
+    v0cday-osquery-update.timer` (Linux), `launchctl disable
+    system/io.v0cday.osquery-update` (macOS), `Disable-ScheduledTask -TaskName
+    "v0cday osquery update"` (Windows). Uninstalling osquery is respected.
+- **Agent versions** tells which devices are behind the version chosen for the
+  client; the new installer can also be run on them (identity and history are
+  kept). Once a day the platform
+  asks GitHub for osquery's latest stable release and announces one it does not
+  offer yet: it comes with a platform update, which pins its SHA-256. With a
+  mirror in `OSQUERY_PACKAGE_BASE_URL`, GitHub is not asked.
 - Live queries need agents installed with a current installer: it lets them come
   for questions and turns the sensitive tables off. Run the installer again on
   the machines that got an earlier one (the *Live queries* page counts them); the

@@ -164,9 +164,11 @@ services:
       DATABASE_URL: postgresql+psycopg2://v0cday_gateway:${OSQUERY_GATEWAY_DB_PASSWORD:-}@db:5432/${POSTGRES_DB:-app}
       OSQUERY_REQUIRE_HTTPS: ${OSQUERY_REQUIRE_HTTPS:-false}
       OSQUERY_SNAPSHOT_INTERVAL: ${OSQUERY_SNAPSHOT_INTERVAL:-3600}
+      OSQUERY_UPDATE_DIR: /updates
       DB_POOL_SIZE: "5"
     volumes:
       - ./backend:/app
+      - ./data/osquery/updates:/updates:ro
     command: uvicorn app.osquery.gateway_app:app --host 0.0.0.0 --port 8890 --reload
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8890/healthz')\" || exit 1"]

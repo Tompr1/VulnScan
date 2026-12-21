@@ -944,6 +944,14 @@ class OsquerySettings(Base):
     osquery_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # A device not heard from for this long leaves the inventory (app.inventory.osquery).
     inventory_silent_days: Mapped[int] = mapped_column(Integer, default=30)
+    # Devices behind osquery_version update themselves (app.osquery.updater).
+    auto_update: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Where that update stands (app.osquery.rollout): the version it is about,
+    # open to every device or to the pilots only, since when failures count.
+    rollout_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    rollout_open: Mapped[bool] = mapped_column(Boolean, default=False)
+    rollout_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rollout_stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -1010,6 +1018,24 @@ class OsqueryNode(Base):
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # When it first came for live queries; None: installed before they existed.
     live_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Its update program, as osquery reports it (app.osquery.updater): the
+    # SHA-256 of its key, its last visit and its last attempt. None: not installed.
+    updater_key_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updater_platform: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    updater_check: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    updater_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    update_result: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    update_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    update_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # That attempt by the platform's clock, the program's last call to the
+    # gateway, and the version it was given (until it says how it went).
+    update_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updater_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    update_sent_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    update_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Updates before the others; asked by an administrator to update now, to this version.
+    update_pilot: Mapped[bool] = mapped_column(Boolean, default=False)
+    update_requested_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class OsqueryResult(Base):

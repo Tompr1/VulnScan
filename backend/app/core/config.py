@@ -130,6 +130,8 @@ class Settings(BaseModel):
     OSQUERY_PACKAGE_DIR: str = os.getenv("OSQUERY_PACKAGE_DIR", "/data/osquery/packages")
     # A mirror of https://github.com/osquery/osquery/releases/download (same layout).
     OSQUERY_PACKAGE_BASE_URL: str = os.getenv("OSQUERY_PACKAGE_BASE_URL", "https://github.com/osquery/osquery/releases/download")
+    # Packages the agent gateway may read, for automatic updates (app.osquery.updater).
+    OSQUERY_UPDATE_DIR: str = os.getenv("OSQUERY_UPDATE_DIR", "/data/osquery/updates")
     # The root of the CA of the platform's HTTPS certificate when it is not a
     # public one (Caddy internal): installers carry it. scripts/deploy.sh writes it.
     OSQUERY_SERVER_CA_FILE: str = os.getenv("OSQUERY_SERVER_CA_FILE", "/data/osquery/server-ca.pem")

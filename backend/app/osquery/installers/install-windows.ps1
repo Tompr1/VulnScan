@@ -7,6 +7,10 @@
 # C:\Program Files\osquery and registered as the osqueryd service, as the MSI
 # does). The client's settings go next to osqueryd and the service is
 # restarted. Running it again upgrades or repairs the installation.
+#
+# osquery-update.ps1 is installed next to it and run every hour: it only updates
+# osquery, and only if the client's administrators choose automatic updates.
+# To do without it: Disable-ScheduledTask -TaskName "v0cday osquery update"
 #Requires -RunAsAdministrator
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
@@ -15,6 +19,8 @@ $Package = "@@PACKAGE@@"
 $Sha256 = "@@SHA256@@"
 $Root = Join-Path $env:ProgramFiles "osquery"
 $Service = "osqueryd"
+$UpdaterDir = Join-Path $env:ProgramFiles "v0cday\osquery-updater"
+$Task = "v0cday osquery update"
 
 $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Package).Hash.ToLowerInvariant()
 if ($actual -ne $Sha256) {
@@ -56,6 +62,24 @@ if (Test-Path -LiteralPath "v0cday-ca.pem") {
     Copy-Item -LiteralPath "v0cday-ca.pem" -Destination (Join-Path $Root "certs\v0cday-ca.pem") -Force
 }
 
+# Before osquery restarts: its first inventory already reports the updater.
+New-Item -ItemType Directory -Force -Path $UpdaterDir | Out-Null
+$updater = Join-Path $UpdaterDir "osquery-update.ps1"
+Copy-Item -LiteralPath "osquery-update.ps1" -Destination $updater -Force
+$powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updater -Prepare
+if ($LASTEXITCODE -ne 0) { throw "The update program could not be set up (code $LASTEXITCODE)" }
+
 Set-Service -Name $Service -StartupType Automatic
 Restart-Service -Name $Service -Force
+
+$action = New-ScheduledTaskAction -Execute $powershell `
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$updater`""
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RandomDelay (New-TimeSpan -Minutes 15) `
+    -RepetitionInterval (New-TimeSpan -Hours 1)
+$options = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
+$account = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Settings $options -Principal $account `
+    -Description "Updates osquery when the client's administrators choose automatic updates" -Force | Out-Null
 Write-Host "osquery @@VERSION@@ installed for @@CLIENT@@: the device enrolls within a minute."

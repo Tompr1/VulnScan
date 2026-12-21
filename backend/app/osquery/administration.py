@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -20,10 +21,13 @@ from app.db import models
 from app.inventory.source import OSQUERY
 from app.osquery import keys
 from app.osquery.collection import ONLINE_WINDOW
-from app.osquery.packages import DEFAULT_VERSION, VERSIONS
+from app.osquery.packages import VERSIONS, chosen_version
 from app.osquery.enrollment import NodeStatus
+from app.osquery.rollout import UPDATED, Rollout
+from app.osquery.updates import AgentState, agent_state, count_states
 
 APPROVED, BLOCKED, FORGOTTEN = "approved", "blocked", "forgotten"
+UPDATE_ASKED = "update_asked"
 MAX_GRACE = timedelta(days=7)
 # A download link lasts a week at most.
 MAX_LINK_LIFETIME = timedelta(days=7)
@@ -59,7 +63,8 @@ class OsqueryAdministration:
         return self._db.query(models.OsquerySettings).filter(models.OsquerySettings.workspace_id == workspace_id).first()
 
     def configure(self, workspace_id: int, *, enabled: bool | None = None, require_approval: bool | None = None,
-                  osquery_version: str | None = None, silent_days: int | None = None) -> models.OsquerySettings:
+                  osquery_version: str | None = None, silent_days: int | None = None,
+                  auto_update: bool | None = None) -> models.OsquerySettings:
         """Change the settings; turning osquery on the first time gives the
         client its address and secret, and its inventory a source."""
         if osquery_version is not None and osquery_version not in VERSIONS:
@@ -82,9 +87,13 @@ class OsqueryAdministration:
                 row.require_approval = require_approval
         if osquery_version is not None:
             row.osquery_version = osquery_version
+        if auto_update is not None:
+            row.auto_update = auto_update
         if silent_days is not None:
             row.inventory_silent_days = silent_days
         self._add_inventory_source(workspace_id)
+        self._db.flush()
+        self._rollout(row).advance()
         self._db.commit()
         self._db.refresh(row)
         return row
@@ -126,11 +135,85 @@ class OsqueryAdministration:
         found = dict(rows.all())
         return {status.value: found.get(status.value, 0) for status in NodeStatus}
 
+    def agent_counts(self, workspace_id: int, target: str) -> dict[str, int]:
+        """The client's active devices, by the state of their osquery."""
+        N = models.OsqueryNode
+        versions = (
+            self._db.query(N.osquery_version, func.count(N.id))
+            .filter(N.workspace_id == workspace_id, N.status == NodeStatus.ACTIVE.value)
+            .group_by(N.osquery_version)
+        )
+        return count_states(versions.all(), target)
+
+    def updater_counts(self, workspace_id: int) -> dict[str, int]:
+        """The client's active devices: those with the update program, those
+        without it, and those whose last update failed."""
+        N = models.OsqueryNode
+        active = self._db.query(func.count(N.id)).filter(N.workspace_id == workspace_id, N.status == NodeStatus.ACTIVE.value)
+        installed = active.filter(N.updater_key_hash.isnot(None)).scalar()
+        return {"installed": installed, "missing": active.scalar() - installed,
+                "failed": active.filter(N.update_result.isnot(None), N.update_result != UPDATED).scalar()}
+
+    # ── Updates ──────────────────────────────────────────────────────────────
+
+    def rollout(self, workspace_id: int) -> dict[str, Any] | None:
+        """Where the client's automatic updates stand; None: updated by hand."""
+        row = self.settings_of(workspace_id)
+        return self._rollout(row).view() if row else None
+
+    def resume_rollout(self, workspace_id: int, user_id: int | None) -> models.OsquerySettings:
+        row = self._required(workspace_id, locked=True)
+        self._rollout(row).resume(user_id)
+        self._db.commit()
+        return row
+
+    def open_rollout(self, workspace_id: int, user_id: int | None) -> models.OsquerySettings:
+        row = self._required(workspace_id, locked=True)
+        self._rollout(row).open(user_id)
+        self._db.commit()
+        return row
+
+    def set_pilot(self, workspace_id: int, node_id: int, pilot: bool) -> models.OsqueryNode:
+        """A pilot updates before the client's other devices."""
+        node = self._node(workspace_id, node_id)
+        node.update_pilot = pilot
+        self._db.commit()
+        self._db.refresh(node)
+        return node
+
+    def ask_update(self, workspace_id: int, node_id: int, user_id: int | None) -> models.OsqueryNode:
+        """This device updates at its next visit, whatever the rollout says."""
+        node = self._node(workspace_id, node_id)
+        version = self.version_of(self._required(workspace_id))
+        if node.status != NodeStatus.ACTIVE.value:
+            raise DecisionNotAllowed("Only an active device can be updated")
+        if node.updater_key_hash is None:
+            raise DecisionNotAllowed("This device does not have the update program: run the current installer on it")
+        if agent_state(node.osquery_version, version) is not AgentState.OUTDATED:
+            raise DecisionNotAllowed(f"This device is not behind osquery {version}")
+        node.update_requested_version = version
+        # What it says next of an earlier update is not the answer to this one.
+        node.update_sent_version = node.update_sent_at = None
+        self._event(node, UPDATE_ASKED, user_id)
+        self._db.commit()
+        self._db.refresh(node)
+        return node
+
+    def cancel_update(self, workspace_id: int, node_id: int) -> models.OsqueryNode:
+        node = self._node(workspace_id, node_id)
+        node.update_requested_version = None
+        self._db.commit()
+        self._db.refresh(node)
+        return node
+
+    def _rollout(self, row: models.OsquerySettings) -> Rollout:
+        return Rollout(self._db, row, self._clock())
+
     @staticmethod
     def version_of(row: models.OsquerySettings) -> str:
         """The client's version, or the newest when it chose none or one no
         longer offered."""
-        return row.osquery_version if row.osquery_version in VERSIONS else DEFAULT_VERSION
+        return chosen_version(row.osquery_version)
 
     # ── Download links ───────────────────────────────────────────────────────
 
@@ -270,8 +353,10 @@ class OsqueryAdministration:
 
     # ── Internals ────────────────────────────────────────────────────────────
 
-    def _required(self, workspace_id: int) -> models.OsquerySettings:
-        row = self.settings_of(workspace_id)
+    def _required(self, workspace_id: int, locked: bool = False) -> models.OsquerySettings:
+        """``locked``: the scheduler moves rollouts at the same time."""
+        query = self._db.query(models.OsquerySettings).filter(models.OsquerySettings.workspace_id == workspace_id)
+        row = (query.populate_existing().with_for_update() if locked else query).first()
         if row is None:
             raise OsqueryNotEnabled("osquery is not turned on for this client")
         return row

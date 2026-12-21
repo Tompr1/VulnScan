@@ -46,6 +46,16 @@ const REFUSALS = {
   retry: "busy, retried",
 };
 
+// Where an automatic update stopped (app.osquery.updater).
+const UPDATE_FAILURES = {
+  download:  "the package could not be downloaded",
+  digest:    "the package did not match its SHA-256, nothing was installed",
+  signature: "the package was not signed by osquery, nothing was installed",
+  install:   "the package could not be installed",
+  start:     "osquery was installed but did not start",
+  silent:    "osquery no longer answers since the update",
+};
+
 /** One line of the devices' history. */
 export function eventLabel(event) {
   const status = (event?.detail || "").match(/^status=(\w+)/)?.[1];
@@ -56,12 +66,23 @@ export function eventLabel(event) {
     case "approved":    return "Approved";
     case "blocked":     return "Blocked";
     case "forgotten":   return "Forgotten (may enroll again)";
+    case "agent_updated": return `osquery updated to ${event.detail}`;
+    case "agent_update_failed": {
+      const [version, reason] = (event.detail || "").split(" ");
+      return `Update to osquery ${version} failed: ${UPDATE_FAILURES[reason] || reason || "unknown reason"}`;
+    }
+    case "update_asked":    return "Asked to update now";
+    case "rollout_stopped": return `Updates to osquery ${versionOf(event)} stopped after failures`;
+    case "rollout_resumed": return `Updates to osquery ${versionOf(event)} resumed`;
+    case "rollout_opened":  return `Updates to osquery ${versionOf(event)} opened to every device`;
     default:            return event?.kind || "—";
   }
 }
 
+const versionOf = event => (event.detail || "").split(" ")[0];
+
 export function isAlarmEvent(event) {
-  return event?.kind === "refused" || event?.kind === "blocked";
+  return ["refused", "blocked", "agent_update_failed", "rollout_stopped"].includes(event?.kind);
 }
 
 // How long the replaced secret is still accepted, for installers not yet redeployed.
@@ -218,4 +239,94 @@ export function unlistedNeedsAction(device) {
 /** Those someone has to act for come first: the banner only shows a few. */
 export function sortedUnlisted(devices) {
   return [...(devices || [])].sort((a, b) => unlistedNeedsAction(b) - unlistedNeedsAction(a));
+}
+
+// ── Agent versions ──────────────────────────────────────────────────────────
+
+/** A device's osquery against the version its client chose: "5.23.1 → 5.24.1". */
+export function agentLabel(node) {
+  const version = node?.osquery_version;
+  switch (node?.agent_state) {
+    case "up_to_date": return { label: version, tone: "ok", hint: "up to date" };
+    case "outdated":   return { label: `${version} → ${node.osquery_target}`, tone: "bad", hint: node.updater ? "behind" : `behind: run the osquery ${node.osquery_target} installer on it` };
+    case "ahead":      return { label: version, tone: "muted", hint: `newer than ${node.osquery_target}, the version chosen for this client` };
+    default:           return { label: version || "unknown", tone: "muted", hint: "version not reported yet" };
+  }
+}
+
+/** Where the client's active agents stand, in one sentence, and whether some are behind. */
+export function agentsSummary(settings) {
+  const { up_to_date = 0, outdated = 0, ahead = 0, unknown = 0 } = settings?.agents || {};
+  const total = up_to_date + outdated + ahead + unknown;
+  const target = settings?.osquery_version;
+  if (!total) return { behind: 0, text: "No active device yet." };
+  const agents = `${total} agent${total === 1 ? "" : "s"}`;
+  const unread = unknown ? ` ${unknown} did not report a version yet.` : "";
+  if (outdated) return { behind: outdated, text: `${outdated} of ${agents} ${outdated === 1 ? "is" : "are"} behind osquery ${target}.${unread}` };
+  if (unknown === total) return { behind: 0, text: `No version reported yet by ${agents}.` };
+  return { behind: 0, text: unknown || ahead ? `No agent known to be behind osquery ${target}.${unread}` : `${total === 1 ? "The agent is" : `All ${agents} are`} up to date with osquery ${target}.` };
+}
+
+/** A newer version the platform offers and this client did not choose, or null. */
+export function newerOffered(settings) {
+  const newest = settings?.versions?.[0];
+  return newest && settings.osquery_version && newest !== settings.osquery_version ? newest : null;
+}
+
+export function outdatedNodes(nodes) {
+  return (nodes || []).filter(n => n.status === "active" && n.agent_state === "outdated");
+}
+
+/** What a device's update program last did, in plain words. */
+export function updaterLabel(node) {
+  const updater = node?.updater;
+  if (!updater) return { text: "not installed: run the current installer once", tone: "muted" };
+  if (node.updating) return { text: `updating to ${node.osquery_target}…`, tone: "ok" };
+  if (node.update_asked) return { text: `asked to update to ${node.osquery_target}: at its next visit, within about an hour while it is on`, tone: "ok" };
+  if (updater.result && updater.result !== "updated")
+    return { text: `update to ${updater.version} failed: ${UPDATE_FAILURES[updater.result] || updater.result}. Tried again once a day`, tone: "bad", at: updater.at };
+  if (updater.check === "no-contact") return { text: "could not reach the platform", tone: "bad", at: updater.checked_at };
+  if (updater.check === "no-downloader") return { text: "needs curl or wget on this machine", tone: "bad", at: updater.checked_at };
+  if (updater.check === "bad-answer") return { text: "did not understand the platform's answer", tone: "bad", at: updater.checked_at };
+  if (updater.result === "updated") return { text: `updated to ${updater.version}`, tone: "ok", at: updater.at };
+  return { text: updater.checked_at ? "ready" : "installed, first check within half an hour", tone: "ok", at: updater.checked_at };
+}
+
+/** What stands in the way of automatic updates for this client, one line each. */
+export function updaterNotes(settings) {
+  const { missing = 0, failed = 0 } = settings?.updaters || {};
+  const notes = [];
+  if (failed) notes.push(`The last update failed on ${failed} device${failed === 1 ? "" : "s"}: open ${failed === 1 ? "its card" : "their cards"} to see why.`);
+  if (settings?.auto_update && missing) notes.push(`${missing} device${missing === 1 ? " does" : "s do"} not have the update program: run the current installer on ${missing === 1 ? "it" : "them"} once.`);
+  return notes;
+}
+
+/** Whether an administrator can ask this device to update now. */
+export function canUpdateNow(node) {
+  return node?.status === "active" && node.agent_state === "outdated" && !!node.updater && !node.update_asked && !node.updating;
+}
+
+/** Where automatic updates stand, in plain words, and what an administrator
+ * can do about it ("resume", "everyone" or nothing). Null: updated by hand. */
+export function rolloutStatus(settings) {
+  const r = settings?.rollout;
+  if (!r) return null;
+  const updating = r.in_progress ? ` ${r.in_progress} updating now.` : "";
+  if (r.stage === "stopped")
+    return { tone: "bad", action: "resume", text: `Stopped: osquery ${r.version} failed on ${count(r.failures.length)}. No other device updates until you resume.` };
+  if (!r.behind) return { tone: "ok", action: null, text: `Every device within reach of updates runs osquery ${r.version}.` };
+  if (r.stage === "pilots") {
+    if (!r.pilots) return { tone: "bad", action: "everyone", text: "Waiting for a pilot, and none is left: choose one, or update every device." };
+    const next = r.opens_at ? ` The others follow after ${new Date(r.opens_at).toLocaleString()} if all goes well.`
+                            : " The others follow a day after the first one succeeds.";
+    return { tone: "ok", action: "everyone", text: `Pilots first: ${r.pilots_updated} of ${r.pilots} updated.${updating}${next}` };
+  }
+  return { tone: "ok", action: null, text: `${count(r.behind)} left to update, at most ${r.at_once} at a time.${updating} Each one updates within a few hours while it is on.` };
+}
+
+const count = n => `${n} device${n === 1 ? "" : "s"}`;
+
+/** The devices a rollout failed on: "PC-12: osquery no longer answers since the update". */
+export function rolloutFailures(settings) {
+  return (settings?.rollout?.failures || []).map(f => ({ id: f.node_id, at: f.at, text: `${f.name}: ${UPDATE_FAILURES[f.reason] || f.reason}` }));
 }

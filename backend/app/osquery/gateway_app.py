@@ -16,6 +16,9 @@ client, and the client is never read from the body.
     log      the snapshots ("result") and errors ("status") it sends back
     distributed/read, distributed/write
              the live queries it must run now, and its answers
+    update, update/package
+             asked by the device's update program, not by osquery: the version
+             to install, and its official package (app.osquery.updater)
 
 A node key unknown at this address, or of a blocked device, is answered
 with node_invalid: osquery then enrolls again, and a blocked device is
@@ -27,11 +30,12 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from sqlalchemy import text
 
 from app.core.config import settings
@@ -44,6 +48,7 @@ from app.osquery.gateway import NodeIdentity, OsqueryGateway
 from app.osquery.limits import BodyLimit, SlidingWindow
 from app.osquery.live.delivery import ACCELERATE_SECONDS, LiveDelivery, read_answers
 from app.osquery.protocol import HostFacts, invalid
+from app.osquery.updater import NOTHING, Offer, UpdateDelivery, Visit
 
 logger = logging.getLogger("v0cday.osquery.gateway")
 
@@ -78,7 +83,8 @@ def build_gateway() -> OsqueryGateway:
 
 def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindow | None = None,
                node_limit: SlidingWindow | None = None, failure_limit: SlidingWindow | None = None,
-               live: LiveDelivery | None = None) -> FastAPI:
+               live: LiveDelivery | None = None, updates: UpdateDelivery | None = None,
+               download_limit: SlidingWindow | None = None) -> FastAPI:
     check_gateway_settings()
     gateway = gateway or build_gateway()
     live = live or LiveDelivery(SessionLocal, lambda: datetime.now(timezone.utc))
@@ -86,6 +92,9 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
     # Requests of one device, and requests with a wrong node key from one address.
     node_limit = node_limit or SlidingWindow(settings.OSQUERY_REQUESTS_PER_MINUTE, 60, time.monotonic)
     failure_limit = failure_limit or SlidingWindow(settings.OSQUERY_REQUESTS_PER_MINUTE, 60, time.monotonic)
+    updates = updates or UpdateDelivery(SessionLocal, settings.OSQUERY_UPDATE_DIR)
+    # A package weighs 15 to 35 MB and a device tries once a day.
+    download_limit = download_limit or SlidingWindow(5, 3600, time.monotonic)
     app = FastAPI(title="v0cday agent gateway", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES)
 
@@ -178,6 +187,42 @@ def create_app(gateway: OsqueryGateway | None = None, enroll_limit: SlidingWindo
             return refused
         await run_in_threadpool(lambda: live.keep(identity, read_answers(body)))
         return {"node_invalid": False}
+
+    async def _offer(public_id: str, request: Request, ask: Callable[[str | None, dict], Visit]
+                     ) -> tuple[Offer | None, dict, JSONResponse | None]:
+        """What ``ask`` gives the device whose program signs this request."""
+        _require_secure(request)
+        _require_public_id(public_id)
+        ip = client_ip(request)
+        if failure_limit.exceeded(ip):
+            return None, {}, JSONResponse({"error": "too many failed requests from this address"}, status_code=429)
+        body = await _json_body(request)
+        key = _str(body.get("key"))
+        if key and not node_limit.allow(f"update:{key}"):
+            return None, body, JSONResponse({"error": "too many requests from this device"}, status_code=429)
+        visit = await run_in_threadpool(ask, key, body)
+        if not visit.known:
+            # Not an error for a new device: osquery has not reported its key yet.
+            failure_limit.allow(ip)
+        return visit.offer, body, None
+
+    @app.post("/agent/{public_id}/v1/update")
+    async def update(public_id: str, request: Request):
+        offer, _body, refused = await _offer(public_id, request, lambda key, body: updates.visit(
+            public_id, key, _str(body.get("platform")), _str(body.get("installed"))))
+        return refused or PlainTextResponse(offer.text() if offer else NOTHING)
+
+    @app.post("/agent/{public_id}/v1/update/package")
+    async def update_package(public_id: str, request: Request):
+        offer, body, refused = await _offer(public_id, request, lambda key, body: updates.package(
+            public_id, key, _str(body.get("platform")), _str(body.get("installed")), _str(body.get("version"))))
+        if refused:
+            return refused
+        if offer is None:
+            raise HTTPException(409, "no update for this device")
+        if not download_limit.allow(str(body.get("key"))):
+            return JSONResponse({"error": "too many downloads from this device"}, status_code=429)
+        return FileResponse(offer.path, media_type="application/octet-stream")
 
     return app
 

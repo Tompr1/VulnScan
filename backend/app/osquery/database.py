@@ -34,7 +34,8 @@ _LOCK_NAMESPACE = 7731
 # What the gateway may read of a client's settings.
 READABLE_SETTINGS_COLUMNS = (
     "id", "workspace_id", "public_id", "enabled", "enroll_secret_hash", "previous_secret_hash",
-    "previous_secret_expires_at", "require_approval", "max_devices",
+    "previous_secret_expires_at", "require_approval", "max_devices", "osquery_version", "auto_update",
+    "rollout_version", "rollout_open", "rollout_stopped_at",
 )
 # Tables of the clients' devices: rights, and kept to one client by RLS. Of a
 # live query the gateway reads what it hands over, and never writes it: a
