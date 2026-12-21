@@ -13,6 +13,7 @@ against this catalogue, rows and values are cut to size, nothing else is kept.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -31,6 +32,11 @@ ONLINE_WINDOW = timedelta(minutes=15)
 # A result older than this (a device that was offline) or dated in the future
 # is dated when it arrives instead.
 _PLAUSIBLE_AGE = timedelta(days=30)
+# A new device sends its first inventory at this pace (seconds) instead of
+# over the whole normal interval; for this long at most, so that a query
+# failing on a device does not run every minute for ever.
+FIRST_INTERVAL = 60
+FIRST_INVENTORY_WINDOW = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -100,15 +106,28 @@ _BY_NAME = {q.name: q for q in QUERIES}
 SUMMARY_QUERIES = tuple(q.name for q in QUERIES if q.kind in (SYSTEM, ENCRYPTION))
 
 
-def agent_config(active: bool, interval_seconds: int) -> dict[str, Any]:
+def missing_queries(platform: str | None, received: Collection[str], kinds: Collection[str] | None = None) -> tuple[Query, ...]:
+    """The queries a device of this platform has not answered yet, an empty
+    answer being one. ``platform`` is osquery's own ("windows", "darwin" or
+    the Linux distribution); unknown, every query is expected."""
+    system = platform if platform in (None, "", WINDOWS, DARWIN) else LINUX
+    return tuple(
+        q for q in QUERIES
+        if q.name not in received and (kinds is None or q.kind in kinds) and (not system or q.platform in (None, system))
+    )
+
+
+def agent_config(active: bool, interval_seconds: int, awaited: Collection[str] = ()) -> dict[str, Any]:
     """osquery's configuration for a device. A device waiting for approval
-    gets no query: nothing is collected before an administrator says so."""
+    gets no query: nothing is collected before an administrator says so.
+    ``awaited``: queries of its first inventory, run right away."""
     if not active:
         return {"schedule": {}}
     interval = max(60, int(interval_seconds))
     schedule = {}
     for query in QUERIES:
-        entry: dict[str, Any] = {"query": query.sql, "interval": interval, "snapshot": True}
+        entry: dict[str, Any] = {"query": query.sql, "interval": min(interval, FIRST_INTERVAL) if query.name in awaited else interval,
+                                 "snapshot": True}
         if query.platform:
             entry["platform"] = query.platform
         schedule[query.name] = entry

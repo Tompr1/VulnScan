@@ -264,3 +264,12 @@ def test_la_passerelle_garde_les_instantanes_avec_son_seul_role(passerelle_db, b
     assert sorted((r.workspace_id, r.node_id, r.query_name) for r in base.query(models.OsqueryResult)) == [
         (1, 1, "v0_deb_packages"), (1, 1, "v0_os_version")]
     assert base.get(models.OsqueryNode, 1).os_release == "noble"
+
+
+def test_la_passerelle_sait_ce_qui_manque_au_premier_inventaire_avec_son_seul_role(passerelle_db, base):
+    passerelle = OsqueryGateway(passerelle_db, lambda: datetime.now(timezone.utc), default_max_devices=10)
+
+    attendues = passerelle.awaited_queries(NodeIdentity(1, 1, 1, "pc-a", NodeStatus.ACTIVE))
+    chez_le_voisin = passerelle.awaited_queries(NodeIdentity(2, 1, 1, "pc-b", NodeStatus.ACTIVE))
+
+    assert "v0_programs" in attendues and chez_le_voisin == frozenset()

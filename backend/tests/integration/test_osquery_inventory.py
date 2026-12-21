@@ -21,9 +21,10 @@ from app.inventory.audit.rules import default_rules
 from app.inventory.audit.service import InventoryAudit
 from app.inventory.collector import InventoryCollector
 from app.inventory.domain import Device, InstalledApp, InventorySnapshot, Platform
-from app.inventory.osquery.source import OsquerySource
+from app.inventory.osquery.source import OsquerySource, unlisted_devices
 from app.inventory.repository import SqlAlertHistory, SqlInventoryReadModel, SqlInventoryRepository
 from app.inventory.scheduling import queue_due_syncs
+from app.osquery.collection import missing_queries
 from app.threat_intel.exposure import affected_counts
 from tests.unit.inventory.eol_fixtures import reference_data
 from tests.unit.inventory.source_contract import assert_satisfies_inventory_source_contract
@@ -66,6 +67,8 @@ def noeud(db, *, uuid=UUID, ws=1, vu=J0, resultats=None, **champs):
             "v0_windows_build": [{"name": "EditionID", "data": "Professional"}],
             "v0_programs": LOGICIELS_WINDOWS,
         }
+        # Le reste du premier inventaire : reçu, vide.
+        resultats |= {q.name: [] for q in missing_queries(valeurs["platform"], resultats)}
     db.add_all(models.OsqueryResult(workspace_id=ws, node_id=row.id, query_name=n, rows_json=json.dumps(l)) for n, l in resultats.items())
     db.commit()
     return row
@@ -179,6 +182,103 @@ def test_un_appareil_attend_ses_logiciels_un_jour_au_plus_avant_d_entrer_a_l_inv
 
     assert len(source(J0)) == 0
     assert len(source(J0 + timedelta(hours=22))) == 1
+
+
+def sans(*absentes, plateforme="windows"):
+    """Un premier inventaire complet, moins ces requêtes."""
+    return {q.name: [] for q in missing_queries(plateforme, absentes)}
+
+
+@pytest.mark.parametrize("absente", ["v0_system_info", "v0_disk_windows", "v0_programs"])
+def test_un_nouvel_appareil_n_entre_qu_avec_tout_son_premier_inventaire(session_factory, client_1, db, absente):
+    noeud(db, resultats=sans(absente), first_enrolled_at=J0 - timedelta(minutes=59))
+
+    assert OsquerySource(session_factory, 1, lambda: J0).collect().devices == ()
+
+
+def test_des_extensions_de_navigateur_absentes_ne_retiennent_pas_l_appareil(session_factory, client_1, db):
+    noeud(db, resultats=sans("v0_chrome_extensions", "v0_firefox_addons"), first_enrolled_at=J0 - timedelta(minutes=3))
+
+    assert len(OsquerySource(session_factory, 1, lambda: J0).collect().devices) == 1
+
+
+def test_une_requete_qui_echoue_ne_retient_pas_un_appareil_plus_d_une_heure(session_factory, client_1, db):
+    noeud(db, resultats=sans("v0_disk_windows"), first_enrolled_at=J0 - timedelta(minutes=60))
+
+    assert len(OsquerySource(session_factory, 1, lambda: J0).collect().devices) == 1
+
+
+def test_le_delai_se_compte_depuis_l_approbation(session_factory, client_1, db):
+    noeud(db, resultats=sans("v0_programs"), first_enrolled_at=J0 - timedelta(days=9), decided_at=J0 - timedelta(minutes=5))
+
+    assert OsquerySource(session_factory, 1, lambda: J0).collect().devices == ()
+
+
+# ── Inscrits, pas encore à l'inventaire ──────────────────────────────────────
+
+def absents(db, ws=1):
+    db.expire_all()
+    return [(d.node.host_identifier, d.reason.value, d.missing, d.late) for d in unlisted_devices(db, ws, J0)]
+
+
+def test_chaque_appareil_absent_dit_pourquoi(session_factory, client_1, db):
+    recent = {"first_enrolled_at": J0 - timedelta(minutes=5)}
+    noeud(db, uuid="attend", status="pending", resultats={}, **recent)
+    noeud(db, uuid="collecte", resultats=sans("v0_programs", "v0_disk_windows"), **recent)
+    noeud(db, uuid="en-retard", resultats=sans("v0_programs"))
+    noeud(db, uuid="eteint", resultats=sans("v0_programs"), vu=J0 - timedelta(hours=1), **recent)
+    noeud(db, uuid="complet", **recent)
+    noeud(db, uuid="bloque", status="blocked", **recent)
+
+    assert absents(db) == [
+        ("attend", "approval", (), False),
+        ("collecte", "collecting", ("encryption", "software"), False),
+        ("en-retard", "collecting", ("software",), True),
+        ("eteint", "silent", ("software",), False),
+        ("complet", "syncing", (), False),
+    ]
+
+
+def test_un_appareil_entre_a_l_inventaire_n_est_plus_annonce(session_factory, client_1, db):
+    noeud(db)
+    avant = absents(db)
+
+    InventoryCollector(session_factory, clock=lambda: J0).collect(OSQUERY, 1)
+
+    assert ([a[1] for a in avant], absents(db)) == (["syncing"], [])
+
+
+def test_un_appareil_eteint_depuis_longtemps_n_est_pas_dit_en_retard(session_factory, client_1, db):
+    noeud(db, resultats=sans("v0_programs"), vu=J0 - timedelta(hours=1), first_enrolled_at=J0 - timedelta(hours=20))
+
+    assert absents(db) == [(UUID, "silent", ("software",), False)]
+
+
+def test_un_appareil_retire_puis_revenu_est_de_nouveau_annonce(session_factory, client_1, db):
+    noeud(db)
+    InventoryCollector(session_factory, clock=lambda: J0).collect(OSQUERY, 1)
+    db.query(models.InventoryDevice).update({"removed_at": J0})
+    db.commit()
+
+    assert [a[1] for a in absents(db)] == ["syncing"]
+
+
+@pytest.mark.parametrize("reglage", [{"sync_frequency": "manual"}, {"enabled": False}])
+def test_une_source_synchronisee_a_la_main_le_dit(session_factory, client_1, db, reglage):
+    noeud(db)
+    db.query(models.InventoryConnection).filter_by(id=OSQUERY).update(reglage)
+    db.commit()
+
+    assert [a[1] for a in absents(db)] == ["manual"]
+
+
+def test_un_client_ne_voit_pas_les_appareils_en_attente_d_un_autre(session_factory, client_1, db):
+    noeud(db, ws=1)
+    db.add(models.InventoryConnection(id=32, workspace_id=2, provider="osquery", name="osquery agents", tenant_id="", client_id="",
+                                      client_secret_enc=""))
+    db.commit()
+
+    assert absents(db, ws=2) == []
 
 
 # ── Appareils éteints ────────────────────────────────────────────────────────
@@ -438,11 +538,20 @@ def test_un_nouvel_appareil_entre_a_l_inventaire_sans_attendre_le_lendemain(sess
     db.commit()
     sans_nouveaute = dues(session_factory, J0 + timedelta(hours=2))
     noeud(db, uuid="autre", hardware_serial="AUTRE-0001")
-    trop_tot = dues(session_factory, J0 + timedelta(minutes=30))
-    ensuite = dues(session_factory, J0 + timedelta(hours=2))
+    trop_tot = dues(session_factory, J0 + timedelta(minutes=9))
+    ensuite = dues(session_factory, J0 + timedelta(minutes=10))
 
     assert OSQUERY in premiere
     assert (sans_nouveaute, trop_tot, ensuite) == ([], [], [OSQUERY])
+
+
+def test_un_appareil_incomplet_ne_relance_pas_la_synchro_a_vide(session_factory, client_1, db):
+    noeud(db)
+    synchroniser_osquery = InventoryCollector(session_factory, clock=lambda: J0)
+    synchroniser_osquery.collect(OSQUERY, 1)
+    noeud(db, uuid="incomplet", hardware_serial="AUTRE-0001", resultats=sans("v0_programs"), first_enrolled_at=J0)
+
+    assert OSQUERY not in dues(session_factory, J0 + timedelta(minutes=30))
 
 
 def test_une_synchro_osquery_manuelle_n_est_jamais_lancee_seule(session_factory, client_1, db):
@@ -480,6 +589,20 @@ def test_activer_osquery_donne_une_source_a_l_inventaire_une_seule_fois(api, db)
 
     [connexion] = api.get("/inventory/connections").json()
     assert (connexion["provider"], connexion["name"], connexion["sync_frequency"]) == ("osquery", "osquery agents", "daily")
+
+
+def test_l_api_annonce_les_appareils_inscrits_absents_de_l_inventaire(api, client_1, db):
+    maintenant = datetime.now(timezone.utc)
+    row = noeud(db, vu=maintenant, first_enrolled_at=maintenant, resultats=sans("v0_programs"))
+
+    [annonce] = api.get("/osquery/unlisted").json()
+
+    assert annonce.pop("last_seen_at")
+    assert annonce == {"node_id": row.id, "name": "PC-COMPTA-01", "reason": "collecting", "missing": ["software"], "late": False}
+
+
+def test_sans_osquery_rien_n_est_annonce(api):
+    assert api.get("/osquery/unlisted").json() == []
 
 
 def test_la_connexion_osquery_ne_se_modifie_que_dans_sa_frequence(api):

@@ -28,8 +28,8 @@ class SyncFrequency(StrEnum):
 
 
 _INTERVALS = {SyncFrequency.DAILY: timedelta(days=1), SyncFrequency.WEEKLY: timedelta(days=7)}
-# At most one early sync an hour, however many devices enroll.
-_NEW_DEVICES_INTERVAL = timedelta(hours=1)
+# At most one early sync every ten minutes, however many devices enroll.
+_NEW_DEVICES_INTERVAL = timedelta(minutes=10)
 
 
 def is_due(frequency: str, last_attempt_at: datetime | None, now: datetime) -> bool:

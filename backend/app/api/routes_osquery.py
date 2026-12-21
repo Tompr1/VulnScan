@@ -30,6 +30,7 @@ from app.core.config import settings
 from app.core.crypto import decrypt_str, encrypt_str
 from app.core.net import client_ip
 from app.db import models
+from app.inventory.osquery.source import unlisted_devices
 from app.osquery import collection
 from app.osquery.administration import (
     DecisionNotAllowed, LinkNotFound, NodeNotFound, OsqueryAdministration, OsqueryNotEnabled,
@@ -243,6 +244,16 @@ def list_nodes(
     db: Session = Depends(get_db),
 ):
     return [_node(n) for n in _administration(db).nodes(user["ws"], status)]
+
+
+@router.get("/unlisted")
+def list_unlisted(user=Depends(require_role("admin", "analyst", "viewer")), db: Session = Depends(get_db)):
+    """The enrolled devices the inventory does not show yet, and why."""
+    return [
+        {"node_id": d.node.id, "name": d.node.hostname or d.node.host_identifier, "reason": d.reason.value,
+         "missing": list(d.missing), "late": d.late, "last_seen_at": _iso(d.node.last_seen_at)}
+        for d in unlisted_devices(db, user["ws"], datetime.now(timezone.utc))
+    ]
 
 
 @router.get("/nodes/{node_id}")

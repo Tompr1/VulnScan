@@ -858,7 +858,9 @@ their installed applications from two sources, per client:
   appears when osquery is turned on; its data is what the agents already sent,
   so a machine that is switched off keeps its last known state. It leaves the
   inventory after 30 days without news (1 to 365, per client). A newly enrolled
-  machine joins within the hour.
+  (or just approved) machine sends its first inventory within a few minutes,
+  then follows `OSQUERY_SNAPSHOT_INTERVAL`; it joins at the next sync, about ten
+  minutes later at most. Until then **Devices** says what it is waiting for.
 
 A machine reported by both is shown and audited once, matched by serial number
 within the client: osquery wins on computers (exact Windows build and edition,

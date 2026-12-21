@@ -184,3 +184,38 @@ export function installCommand(system) {
   if (system === "windows") return "powershell -ExecutionPolicy Bypass -File .\\install.ps1";
   return "sudo sh install.sh";
 }
+
+// ── Enrolled, not in the inventory yet ──────────────────────────────────────
+
+const MISSING = { system: "system details", encryption: "disk encryption", software: "software" };
+
+export function unlistedTitle(devices) {
+  const n = devices?.length || 0;
+  return `${n} enrolled device${n === 1 ? " is" : "s are"} not in this list yet`;
+}
+
+/** Why an enrolled device is not among the client's devices yet, in plain words. */
+export function unlistedNote(device) {
+  const awaited = (device?.missing || []).map(kind => MISSING[kind] || kind).join(", ");
+  switch (device?.reason) {
+    case "approval": return "waiting for an administrator to approve it, in Settings > osquery agents";
+    case "silent":   return `went silent before sending everything${awaited ? ` (missing: ${awaited})` : ""}: it goes on when the device is back`;
+    case "syncing":  return "everything was received: it joins the list at the next sync, within about ten minutes";
+    case "manual":   return "everything was received, but this source is synced by hand: use Sources, then Sync now";
+    case "collecting":
+      return device.late
+        ? `still missing after an hour: ${awaited}. Open its card to see whether osquery reports an error`
+        : `first inventory on its way, usually a few minutes (missing: ${awaited})`;
+    default: return "first inventory on its way";
+  }
+}
+
+/** Whether someone has to act for this device to appear. */
+export function unlistedNeedsAction(device) {
+  return device?.reason === "approval" || device?.reason === "manual" || !!device?.late;
+}
+
+/** Those someone has to act for come first: the banner only shows a few. */
+export function sortedUnlisted(devices) {
+  return [...(devices || [])].sort((a, b) => unlistedNeedsAction(b) - unlistedNeedsAction(a));
+}

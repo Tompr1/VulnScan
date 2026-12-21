@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   GRACE_OPTIONS, deviceCounts, deviceName, eventLabel, isAlarmEvent, maskedSecret, nodeActions, nodeStatus, osLabel,
-  sortedNodes,
+  sortedNodes, sortedUnlisted, unlistedNeedsAction, unlistedNote, unlistedTitle,
 } from "../src/design/osqueryModel.js";
 
 test("chaque statut d'appareil a son libellé et sa couleur", () => {
@@ -139,4 +139,32 @@ test("dans son groupe, une plateforme ne répète pas son système", () => {
   assert.equal(shortPlatformLabel("Linux .deb (ARM64)"), ".deb ARM64");
   assert.equal(shortPlatformLabel("macOS (Apple silicon and Intel)"), "Apple silicon and Intel");
   assert.equal(shortPlatformLabel("Windows"), "Windows");
+});
+
+test("le bandeau compte les appareils inscrits absents de la liste", () => {
+  assert.equal(unlistedTitle([{}]), "1 enrolled device is not in this list yet");
+  assert.equal(unlistedTitle([{}, {}]), "2 enrolled devices are not in this list yet");
+});
+
+test("chaque appareil absent dit ce qu'il attend", () => {
+  assert.match(unlistedNote({ reason: "collecting", missing: ["encryption", "software"] }), /few minutes \(missing: disk encryption, software\)/);
+  assert.match(unlistedNote({ reason: "collecting", missing: ["software"], late: true }), /after an hour: software/);
+  assert.match(unlistedNote({ reason: "silent", missing: ["software"] }), /missing: software/);
+  assert.doesNotMatch(unlistedNote({ reason: "silent", missing: [] }), /missing/);
+  assert.match(unlistedNote({ reason: "approval" }), /approve/);
+  assert.match(unlistedNote({ reason: "syncing" }), /next sync/);
+  assert.match(unlistedNote({ reason: "manual" }), /Sync now/);
+  assert.ok(unlistedNote({ reason: "nouveau" }));
+});
+
+test("seuls les appareils qui demandent une action sont mis en avant", () => {
+  const actions = ["approval", "manual", "collecting", "silent", "syncing"].filter(reason => unlistedNeedsAction({ reason }));
+  assert.deepEqual(actions, ["approval", "manual"]);
+  assert.ok(unlistedNeedsAction({ reason: "collecting", late: true }));
+});
+
+test("un appareil qui demande une action passe devant les autres, sans changer leur ordre", () => {
+  const devices = [{ node_id: 1, reason: "syncing" }, { node_id: 2, reason: "collecting" }, { node_id: 3, reason: "approval" }];
+  assert.deepEqual(sortedUnlisted(devices).map(d => d.node_id), [3, 1, 2]);
+  assert.equal(devices[0].node_id, 1);
 });
