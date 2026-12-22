@@ -164,8 +164,8 @@ async def next_job(
 ):
     """The next job of the probe's client, waiting up to ``wait`` seconds
     for one (long polling); 204 when there is none. ``kinds`` lists what the
-    probe runs ("scan", "discovery"); a discovery answer has ``"kind":
-    "discovery"``."""
+    probe runs ("scan", "discovery", "device_check"); an answer other than a scan
+    says which with ``"kind"``."""
     wanted = {k.strip() for k in kinds.split(",") if k.strip()}
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
@@ -247,6 +247,23 @@ def discovery_report(
         raise HTTPException(422, str(exc)) from None
     except UnknownJob:
         raise HTTPException(404, "Discovery not found") from None
+    return {"accepted": True}
+
+
+@router.post("/device-checks/{check_id}/report")
+def device_check_report(
+    check_id: int,
+    report: dict[str, Any],
+    probe: ProbeIdentity = Depends(require_probe),
+    gateway: ProbeGateway = Depends(get_probe_gateway),
+):
+    """The result of a network device's connection test, accepted once."""
+    try:
+        gateway.device_check_report(probe, check_id, report)
+    except InvalidMessage as exc:
+        raise HTTPException(422, str(exc)) from None
+    except UnknownJob:
+        raise HTTPException(404, "Connection test not found") from None
     return {"accepted": True}
 
 

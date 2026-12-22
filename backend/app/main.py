@@ -14,6 +14,7 @@ from app.db import models
 from app.db.session import Base, SessionLocal, engine
 from app.api.routes_auth import router as auth_router
 from app.api.routes_credentials import router as cred_router
+from app.api.routes_network_devices import router as network_devices_router
 from app.api.routes_datasets import router as ds_router
 from app.api.routes_scan import router as scan_router
 from app.api.routes_settings import router as settings_router
@@ -1324,6 +1325,7 @@ app.include_router(iac_scanner_router)
 app.include_router(web_auth_router)
 app.include_router(threat_intel_router)
 app.include_router(assets_router)
+app.include_router(network_devices_router)
 app.include_router(reports_router)
 app.include_router(events_router)
 app.include_router(analytics_router)

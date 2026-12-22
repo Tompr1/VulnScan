@@ -1,0 +1,42 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { checkSummary, deviceBody, isTesting, keyToApprove, sshCredentials } from "../src/design/networkDevicesModel.js";
+
+const CLE = { type: "ssh-ed25519", fingerprint: "SHA256:aaa" };
+const AUTRE = { type: "ssh-ed25519", fingerprint: "SHA256:bbb" };
+const appareil = (check, host_key = null) => ({ check, host_key });
+
+test("l'état du test suit la sonde", () => {
+  assert.equal(checkSummary(appareil(null)).tone, "idle");
+  assert.match(checkSummary(appareil({ status: "queued" })).title, /Waiting/);
+  assert.equal(isTesting(appareil({ status: "running" })), true);
+  assert.equal(isTesting(appareil({ status: "done", outcome: "connected" })), false);
+  assert.equal(checkSummary(appareil({ status: "done", outcome: "connected" })).tone, "ok");
+  assert.equal(checkSummary(appareil({ status: "done", outcome: "nouveau" })).title, "nouveau");
+});
+
+test("on n'approuve qu'une clé vue et pas encore approuvée", () => {
+  const vue = (outcome, host_key = CLE) => ({ status: "done", outcome, host_key });
+  assert.deepEqual(keyToApprove(appareil(vue("host_key_unknown"))), CLE);
+  assert.deepEqual(keyToApprove(appareil(vue("host_key_changed"), AUTRE)), CLE);
+  assert.equal(keyToApprove(appareil(vue("host_key_unknown"), CLE)), null);
+  assert.equal(keyToApprove(appareil(vue("connected"))), null);
+  assert.equal(keyToApprove(appareil({ status: "queued", outcome: "host_key_unknown", host_key: CLE })), null);
+  assert.equal(keyToApprove(null), null);
+});
+
+test("le formulaire donne le corps de la requête", () => {
+  const form = { vendor: "fortinet", kind: "firewall", ssh_port: "2222", credential_id: "7" };
+  assert.deepEqual(deviceBody("10.0.0.1", form),
+                   { target: "10.0.0.1", vendor: "fortinet", kind: "firewall", ssh_port: 2222, credential_id: 7 });
+  assert.equal(deviceBody("x", { ...form, credential_id: "" }).credential_id, null);
+  for (const ssh_port of ["", "0", "65536", "22a", "1.5", undefined]) {
+    assert.throws(() => deviceBody("x", { ...form, ssh_port }), /SSH port/);
+  }
+});
+
+test("seuls les identifiants SSH sont proposés", () => {
+  assert.deepEqual(sshCredentials([{ id: 1, kind: "ssh" }, { id: 2, kind: "web" }, { id: 3 }]).map(c => c.id), [1, 3]);
+  assert.deepEqual(sshCredentials(null), []);
+});

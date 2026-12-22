@@ -847,6 +847,35 @@ API: `POST /analytics/discover`, `GET /analytics/discover/jobs[/{id}]`,
 
 ---
 
+## Network devices
+
+A target of the Assets can be declared a **network device** (Fortinet or HPE
+Aruba; firewall, switch, router, wireless controller, access point) from its
+page: *Set up as network device*, with an SSH port and a credential. *Test
+connection* then checks, **from the client's probe**, that the platform will be
+able to sign in. Reading the OS version and the configuration is not available
+yet.
+
+- **The password only goes to an approved device.** The first test reads the
+  device's SSH host key and stops. Someone compares the fingerprint and approves
+  it; only then does the platform send the credential to the probe, which signs
+  in. If the key changes, the probe stops before signing in and the page
+  shows both keys. Changing the SSH port forgets the approved key.
+- **One sign-in attempt** per test (devices lock accounts after a few), and no
+  command is sent: the probe opens a session and closes it.
+- The device must be a single address inside the client's allowed networks, and
+  inside the probe's own `--local-allowlist`.
+- A probe takes a test within a few seconds, even during a scan. A test no probe
+  takes ends after 90 s: probes older than this feature do not run them, **update
+  the probe first**.
+- Analysts and admins set up, test and approve; each is in the activity log.
+
+API: `GET|PUT /assets/{id}/device`, `GET|DELETE /assets/devices/{id}`,
+`POST /assets/devices/{id}/check`, `POST /assets/devices/{id}/host-key`. Code:
+`backend/app/network_devices/`.
+
+---
+
 ## Device inventory (Microsoft Intune, osquery agents)
 
 `/inventory` collects devices (Windows, macOS, iOS/iPadOS, Android, Linux) and

@@ -208,6 +208,46 @@ class AssetTarget(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class NetworkDevice(Base):
+    """A target that is a network device (firewall, switch…): how to sign in
+    to it over SSH, with the target's credential, and the host key people
+    approved for it (app.network_devices)."""
+
+    __tablename__ = "network_devices"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    target_id: Mapped[int] = mapped_column(ForeignKey("asset_targets.id", ondelete="CASCADE"), unique=True)
+    vendor: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    ssh_port: Mapped[int] = mapped_column(Integer, default=22)
+    host_key_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    host_key_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class DeviceCheck(Base):
+    """A connection test of a network device, run by the client's probe."""
+
+    __tablename__ = "device_checks"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    # queued | running | done
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The key the device showed, approved or not.
+    host_key_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    server_banner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    probe_id: Mapped[int | None] = mapped_column(ForeignKey("probes.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class DiscoveryJob(Base):
     """A host discovery of a private network, run by the client's probe: the
     API only creates it, and the page follows its progress and its hosts as

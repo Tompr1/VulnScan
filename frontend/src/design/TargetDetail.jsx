@@ -8,6 +8,7 @@ import { assetsApi, canEdit } from "../api.js";
 import { NewScanModal } from "./Assets.jsx";
 import { adaptFinding } from "./JobDetail.jsx";
 import { ContextChips, ContextSummary } from "./BusinessContext.jsx";
+import { NetworkDeviceCard, NetworkDeviceModal, useNetworkDevice } from "./NetworkDevice.jsx";
 import { age, formatDuration, scanTrend, severityParts } from "./assetsModel.js";
 
 const SEV_COLOR = {
@@ -30,6 +31,8 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
   const [tab, setTab] = useState("scans");
   const [scanning, setScanning] = useState(false);
   const [sev, setSev] = useState("");
+  const [settingUp, setSettingUp] = useState(false);
+  const network = useNetworkDevice(assetId, target);
 
   const refresh = useCallback(async () => {
     // The folder names the way back, even when the machine cannot be shown.
@@ -94,6 +97,9 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
         </div>
         <div className="actions">
           {data.target_id != null && <ContextSummary kind="target" id={data.target_id} title={data.name || data.target} onChanged={refresh}/>}
+          {canEdit() && network.loaded && !network.device && (
+            <button className="btn" onClick={() => setSettingUp(true)} title="Firewall, switch…: sign in to it over SSH"><Icons.Settings size={14}/> Set up as network device</button>
+          )}
           <button className="btn" onClick={refresh}><Icons.Refresh size={14}/> Refresh</button>
           {canEdit() && <button className="btn btn-primary" onClick={() => setScanning(true)}><Icons.Play size={14}/> Scan now</button>}
         </div>
@@ -105,6 +111,8 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
           <Icons.Activity size={13} color="var(--brand)"/> {data.summary.active} scan{data.summary.active === 1 ? "" : "s"} in progress — this page refreshes on its own.
         </div>
       )}
+
+      {network.device && <NetworkDeviceCard key={network.device.id} device={network.device} setDevice={network.setDevice} edit={() => setSettingUp(true)}/>}
 
       <div className="grid-stat" style={{gridTemplateColumns: "repeat(6, 1fr)", marginBottom: 20}}>
         <div className="stat brand" style={{cursor: cur ? "pointer" : "default"}}
@@ -321,6 +329,11 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
         </div>
       </div>
 
+      {settingUp && (
+        <NetworkDeviceModal assetId={assetId} target={target} device={network.device} vendors={network.vendors} kinds={network.kinds}
+                            close={() => setSettingUp(false)}
+                            onSaved={(device) => { network.setDevice(device); setSettingUp(false); refresh(); }}/>
+      )}
       {scanning && (
         <NewScanModal close={() => setScanning(false)} preselectedAsset={folder || undefined} initialTarget={data.target}
                       onCreated={() => { setScanning(false); setTab("scans"); refresh(); }}/>

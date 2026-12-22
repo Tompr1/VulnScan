@@ -11,6 +11,7 @@ ProbeGateway — what a probe may do on the platform, and nothing more.
     report                   -> queue the report for finalization by a worker
     discovery_progress/report-> the same for a host discovery (saved at once:
                                 no finalization to queue)
+    device_check_report      -> the result of a network device's connection test
     reference data           -> datasets and CVE records the plugins read
 
 Every job operation checks that the job belongs to the probe's client AND
@@ -39,6 +40,8 @@ from app.cve.sql_catalog import SqlCveCatalog, SqlSyncStateStore
 from app.db import models
 from app.discovery import jobs as discoveries
 from app.discovery.assignment import DiscoveryAssignment
+from app.network_devices import checks as device_checks
+from app.network_devices.assignment import DeviceCheckAssignment
 from app.probes import events, updates
 from app.probes.placement import PROBE
 from app.probes.registry import ProbeRegistry
@@ -61,7 +64,7 @@ MAX_REPORT_FINDINGS = 50_000
 _CLAIM_CANDIDATES = 5
 # What a probe asks for on /jobs/next. Probes older than discovery ask for
 # nothing and get scans only: they could not read a discovery.
-SCAN, DISCOVERY = "scan", "discovery"
+SCAN, DISCOVERY, DEVICE_CHECK = "scan", "discovery", "device_check"
 
 
 class UnknownJob(LookupError):
@@ -156,12 +159,16 @@ class ProbeGateway:
 
     def next_assignment(
         self, probe: ProbeIdentity, kinds: Iterable[str] = (SCAN,),
-    ) -> ScanAssignment | DiscoveryAssignment | None:
-        """Claims the client's oldest discovery (a user waits on the page)
-        if the probe runs discoveries, else its oldest scan job waiting for a
+    ) -> ScanAssignment | DiscoveryAssignment | DeviceCheckAssignment | None:
+        """Claims the client's oldest connection test, else its oldest
+        discovery (a user waits on the page) if the probe runs them, else its oldest scan job waiting for a
         probe. A scan job that cannot run (profile deleted…) is failed
         through a report and the next one is tried."""
         kinds = set(kinds)
+        if DEVICE_CHECK in kinds:  # first: someone waits for the answer
+            check = self._claim_device_check(probe)
+            if check is not None:
+                return check
         if DISCOVERY in kinds:
             discovery = self._claim_discovery(probe)
             if discovery is not None:
@@ -252,6 +259,32 @@ class ProbeGateway:
         if job is None:
             raise UnknownJob(discovery_id)
         return job
+
+    # ── Connection tests of network devices ──────────────────────────────
+
+    def device_check_report(self, probe: ProbeIdentity, check_id: int, data: Any) -> None:
+        with self._session_factory() as db:
+            check = device_checks.own_running(db, probe.workspace_id, probe.id, check_id)
+            if check is None:
+                raise UnknownJob(check_id)
+            try:
+                report = device_checks.finish(db, check, data, self._clock())
+            except ValueError as exc:
+                raise InvalidMessage(str(exc)) from exc
+            events.record(db, db.get(models.Probe, probe.id), events.REPORT_RECEIVED, self._clock(),
+                          f"connection test #{check_id}: {report.outcome.value}")
+            db.commit()
+
+    def _claim_device_check(self, probe: ProbeIdentity) -> DeviceCheckAssignment | None:
+        with self._session_factory() as db:
+            check = device_checks.claim(db, probe.workspace_id, probe.id, self._clock(), self._assigner.credential_for,
+                                        self._assigner.allowlist_for(probe.workspace_id))
+            if check is None:
+                return None
+            events.record(db, db.get(models.Probe, probe.id), events.JOB_CLAIMED, self._clock(),
+                          f"connection test #{check.check_id} of {check.host}:{check.port}")
+            db.commit()
+            return check
 
     # ── Reference data ───────────────────────────────────────────────────
 

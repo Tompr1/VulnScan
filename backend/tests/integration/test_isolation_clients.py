@@ -29,7 +29,7 @@ from app.api import (
     routes_access, routes_activity, routes_activity_alerts, routes_ai, routes_analytics, routes_api_scanner, routes_assets, routes_auth, routes_business_context,
     routes_credentials,
     routes_datasets, routes_events, routes_graph, routes_iac_scanner, routes_identities, routes_integrations,
-    routes_inventory, routes_leak_sources, routes_osquery, routes_osquery_live, routes_probe_agent, routes_probes, routes_reports, routes_scan,
+    routes_inventory, routes_leak_sources, routes_network_devices, routes_osquery, routes_osquery_live, routes_probe_agent, routes_probes, routes_reports, routes_scan,
     routes_settings, routes_threat_intel, routes_web_auth,
 )
 from app.api.deps import get_db
@@ -51,6 +51,7 @@ pytestmark = pytest.mark.integration
 MARQUE = "voisin"
 CIBLE_DU_VOISIN = "srv.voisin.example"
 CLIENT, VOISIN = 1, 2
+EMPREINTE_DU_VOISIN = "SHA256:" + "v" * 43
 
 ROUTERS = [
     routes_auth, routes_credentials, routes_datasets, routes_scan, routes_settings, routes_graph,
@@ -58,7 +59,7 @@ ROUTERS = [
     routes_threat_intel, routes_assets, routes_reports, routes_events, routes_analytics, routes_inventory,
     routes_access, routes_activity, routes_activity_alerts, routes_probes, routes_probe_agent, routes_identities, routes_leak_sources, routes_business_context,
     routes_osquery,
-    routes_osquery_live,
+    routes_osquery_live, routes_network_devices,
 ]
 
 
@@ -73,6 +74,8 @@ class Ids:
     asset: int = 904
     cible_asset: int = 914
     decouverte: int = 915
+    equipement: int = 923
+    test_connexion: int = 924
     job: int = 905
     finding: int = 906
     planification: int = 907
@@ -124,6 +127,8 @@ VALEURS_DE_CHEMIN = {
     "probe_id": V.sonde,
     "workspace_id": VOISIN,
     "discovery_id": V.decouverte,
+    "network_device_id": V.equipement,
+    "check_id": V.test_connexion,
     "finding_id": V.finding,
     "subject_kind": "asset",
     "subject_id": V.asset,
@@ -148,6 +153,8 @@ CORPS = {
     ("PUT", "/ai/providers/{provider_id}"): {"name": "pirate"},
     ("PATCH", "/assets/{asset_id}"): {"name": "pirate"},
     ("PATCH", "/reports/templates/{tpl_id}"): {"name": "pirate"},
+    ("PUT", "/assets/{asset_id}/device"): {"target": "10.10.0.5", "vendor": "fortinet", "kind": "firewall"},
+    ("POST", "/assets/devices/{network_device_id}/host-key"): {"fingerprint": EMPREINTE_DU_VOISIN},
     ("PUT", "/inventory/connections/{connection_id}"): {"name": "pirate"},
     ("PATCH", "/access/clients/{client_id}"): {"name": "pirate"},
     ("PATCH", "/access/client-groups/{group_id}"): {"name": "pirate", "client_ids": [CLIENT]},
@@ -362,6 +369,8 @@ def donnees(db, workspace, tmp_path):
         models.DiscoveryJob(id=V.decouverte, workspace_id=VOISIN, network_range="10.10.0.0/24", status="running",
                             total=254, probe_id=V.sonde,
                             hosts_json=json.dumps([{"ip": "10.10.0.5", "hostname": "nas.voisin.example"}])),
+        models.NetworkDevice(id=V.equipement, workspace_id=VOISIN, target_id=V.cible_asset, vendor="fortinet",
+                             kind="firewall", ssh_port=22),
         models.OsqueryResult(workspace_id=VOISIN, node_id=V.noeud_osquery, query_name="v0_programs",
                              rows_json=json.dumps([{"name": "logiciel-osquery-voisin", "version": "1"}]), row_count=1),
         models.OsqueryLiveQuery(id=V.requete_osquery, workspace_id=VOISIN, catalog_id="uptime", title="question-voisin",
@@ -388,6 +397,9 @@ def donnees(db, workspace, tmp_path):
                                        risk_state="atRisk", detected_at=maintenant),
     ])
     db.flush()
+    db.add(models.DeviceCheck(id=V.test_connexion, workspace_id=VOISIN, device_id=V.equipement, status="done",
+                              outcome="host_key_unknown", detail="voisin", host_key_type="ssh-ed25519",
+                              host_key_fingerprint=EMPREINTE_DU_VOISIN, server_banner="SSH-2.0-voisin"))
     db.add(models.OsqueryLiveAnswer(workspace_id=VOISIN, query_id=V.requete_osquery, node_id=V.noeud_osquery, system="windows",
                                     status="answered", rows_json=json.dumps([{"nom": "reponse-voisin"}]), row_count=1))
     db.commit()

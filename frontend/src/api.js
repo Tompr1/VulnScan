@@ -314,6 +314,16 @@ export const assetsApi = {
     api(`/assets/targets/overview?target=${encodeURIComponent(target)}${assetId != null ? `&asset_id=${assetId}` : ""}`),
 };
 
+// Targets that are network devices (firewall, switch…).
+export const networkDevicesApi = {
+  read:    (assetId, target) => api(`/assets/${assetId}/device?target=${encodeURIComponent(target)}`),
+  save:    (assetId, body)   => api(`/assets/${assetId}/device`, { method: "PUT", body }),
+  get:     (id)              => api(`/assets/devices/${id}`),
+  remove:  (id)              => api(`/assets/devices/${id}`, { method: "DELETE" }),
+  test:    (id)              => api(`/assets/devices/${id}/check`, { method: "POST" }),
+  approveKey: (id, fingerprint) => api(`/assets/devices/${id}/host-key`, { method: "POST", body: { fingerprint } }),
+};
+
 // ── Business context & priorities ───────────────────────────────────
 // kind: asset | target | device | account
 export const businessContextApi = {

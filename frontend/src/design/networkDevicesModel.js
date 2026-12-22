@@ -1,0 +1,55 @@
+// Network devices — pure helpers (no React, no fetch), tested under `node --test`.
+
+const OUTCOMES = {
+  connected: { tone: "ok", title: "Connected", help: "The probe signed in and opened a session. No command was sent." },
+  host_key_unknown: {
+    tone: "warn", title: "Approve this device's SSH key", approve: "Approve and sign in",
+    help: "Nothing was sent to the device yet. Compare this fingerprint with the one shown on the device itself, then approve it.",
+  },
+  host_key_changed: {
+    tone: "err", title: "The SSH key of this device changed", approve: "Replace the approved key",
+    help: "The probe stopped before sending the password. Expected after a replacement or a factory reset; otherwise another machine may be answering in its place.",
+  },
+  unreachable: { tone: "err", title: "Device unreachable", help: "Check the address, the port, and that the device accepts SSH from the probe." },
+  not_ssh: { tone: "err", title: "No usable SSH on this port", help: "Check the SSH port, and that SSH is enabled on this interface." },
+  auth_failed: { tone: "err", title: "Sign-in refused", help: "Check the credential, and that the account may sign in from the probe's address. Only one attempt was made, to avoid locking the account." },
+  session_refused: { tone: "err", title: "Signed in, but no session allowed", help: "The account needs the right to open a command-line session." },
+  credential_unusable: { tone: "err", title: "Credential unusable", help: "Choose another credential, or save this one again in Credentials." },
+  out_of_scope: { tone: "err", title: "Refused by the probe", help: "The device is outside the networks this probe may reach." },
+  no_answer: { tone: "err", title: "No answer from the probe", help: "" },
+  error: { tone: "err", title: "Test failed", help: "" },
+};
+
+export const isTesting = (device) => ["queued", "running"].includes(device?.check?.status);
+
+/** What the card says of the last connection test. */
+export function checkSummary(device) {
+  const check = device?.check;
+  if (isTesting(device)) {
+    return { tone: "wait", title: check.status === "queued" ? "Waiting for the probe…" : "The probe is testing the connection…", help: "" };
+  }
+  if (!check) return { tone: "idle", title: "Not tested yet", help: "Test the connection to check the address, the port and the credential." };
+  return OUTCOMES[check.outcome] || { tone: "err", title: check.outcome || "Test failed", help: "" };
+}
+
+/** The key to approve, or null when there is nothing to approve. */
+export function keyToApprove(device) {
+  if (isTesting(device) || !["host_key_unknown", "host_key_changed"].includes(device?.check?.outcome)) return null;
+  const seen = device.check.host_key;
+  // Approved since, the next test not run yet.
+  return seen && seen.fingerprint !== device.host_key?.fingerprint ? seen : null;
+}
+
+/** The settings form → the API body; throws a message for the person. */
+export function deviceBody(target, form) {
+  const text = String(form.ssh_port ?? "").trim();
+  const port = Number(text);
+  if (!/^\d+$/.test(text) || port < 1 || port > 65535) throw new Error("SSH port: a number from 1 to 65535");
+  return {
+    target, vendor: form.vendor, kind: form.kind, ssh_port: port,
+    credential_id: form.credential_id ? Number(form.credential_id) : null,
+  };
+}
+
+/** Credentials that can open an SSH session. */
+export const sshCredentials = (credentials) => (credentials || []).filter(c => (c.kind || "ssh") === "ssh");

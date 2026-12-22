@@ -88,6 +88,10 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("POST", "/assets/from-hosts"): Action("asset.hosts_added", "Added discovered hosts to the assets", _D, "asset"),
     ("PATCH", "/assets/{asset_id}"): Action("asset.updated", "Updated an asset folder", _D, "asset", ("asset_id",)),
     ("DELETE", "/assets/{asset_id}"): Action("asset.deleted", "Deleted an asset folder", _D, "asset", ("asset_id",)),
+    ("PUT", "/assets/{asset_id}/device"): Action("device.declared", "Set up a network device", _D, "network_device", ("asset_id",)),
+    ("DELETE", "/assets/devices/{network_device_id}"): Action("device.removed", "Removed the network device settings of a target", _D, "network_device", ("network_device_id",)),
+    ("POST", "/assets/devices/{network_device_id}/check"): Action("device.connection_tested", "Tested the connection to a network device", _N, "network_device", ("network_device_id",)),
+    ("POST", "/assets/devices/{network_device_id}/host-key"): Action("device.host_key_approved", "Approved the SSH host key of a network device", _D, "network_device", ("network_device_id",)),
     ("PATCH", "/assets/{asset_id}/targets"): Action("asset.target_renamed", "Renamed a target", _D, "asset", ("asset_id",)),
     ("POST", "/scan/suppress"): Action("finding.suppressed", "Suppressed a finding", _D, "finding"),
     ("POST", "/ai/analyze"): Action("ai.analysis_started", "Started an AI analysis", _D, "scan"),
@@ -225,6 +229,7 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("POST", "/osquery/shared/uninstaller"): Action("osquery.uninstaller_downloaded_by_link", "Downloaded an osquery uninstaller through a link", _E, "osquery_uninstaller"),
     ("POST", "/probe/v1/jobs/{job_id}/report"): Action("probe.scan_reported", "A probe reported a scan", _B, "scan", ("job_id",)),
     ("POST", "/probe/v1/discoveries/{discovery_id}/report"): Action("probe.discovery_reported", "A probe reported a discovery", _B, "discovery", ("discovery_id",)),
+    ("POST", "/probe/v1/device-checks/{check_id}/report"): Action("probe.device_check_reported", "A probe reported a connection test", _B, "network_device"),
 }
 
 # What the platform does on its own, on no one's request.
