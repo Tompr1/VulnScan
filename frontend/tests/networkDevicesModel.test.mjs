@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { changesSummary, checkSummary, configurationSize, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, uptimeText, withPrevious } from "../src/design/networkDevicesModel.js";
+import { changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, uptimeText, withPrevious } from "../src/design/networkDevicesModel.js";
 
 const CLE = { type: "ssh-ed25519", fingerprint: "SHA256:aaa" };
 const AUTRE = { type: "ssh-ed25519", fingerprint: "SHA256:bbb" };
@@ -81,4 +81,14 @@ test("les configurations gardées et leurs différences", () => {
   assert.equal(configurationSize({ lines: 1, masked: 0 }), "1 line, no secret found");
   assert.equal(changesSummary({ added: 1, removed: 0 }), "1 line added, 0 lines removed");
   assert.equal(changesSummary({ added: 0, removed: 0 }), "No difference");
+});
+
+test("la note et le diagnostic", () => {
+  assert.deepEqual(["A", "B", "C", "D", "E", "F"].map(gradeTone), ["ok", "ok", "warn", "warn", "err", "err"]);
+  assert.equal(gapsText({ gaps: 1 }), "1 gap");
+  assert.equal(gapsText({ gaps: 0 }), "No gap found");
+  const checks = [{ id: "a", status: "failed" }, { id: "b", status: "unknown" }, { id: "c", status: "failed" }];
+  const tri = checksByStatus({ checks });
+  assert.deepEqual([tri.failed.map(c => c.id), tri.unknown.map(c => c.id), tri.passed], [["a", "c"], ["b"], []]);
+  assert.deepEqual(checksByStatus(null).failed, []);
 });

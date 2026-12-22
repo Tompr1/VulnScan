@@ -1,9 +1,12 @@
 """
 What is known of the operating system a network device runs: published CVEs
-(NVD), those attackers already use (CISA KEV), and the end of its support.
+(NVD), those attackers already use (CISA KEV), and the end of its support;
+and the gaps in its configuration, when administrators have it read.
 
 Reads what the device said the last time (app.network_devices.checks) and
-talks to no device. What could not be checked is said in a finding of its
+talks to no device. Findings are read by everyone and may reach the AI: they
+say which gap, never where; the page of the device names the places, for
+administrators only. What could not be checked is said in a finding of its
 own: a silent gap would read as "nothing to report".
 """
 from __future__ import annotations
@@ -20,7 +23,9 @@ from app.inventory.audit.base import ReferenceData
 from app.inventory.audit.cves import KnownVulnerability, summarize
 from app.inventory.audit.lifecycle import CatalogUnavailableError, SupportCycle
 from app.inventory.audit.rules import cve_severity, exploited_first
+from app.network_devices import configurations
 from app.network_devices.commands import Platform
+from app.network_devices.hardening.model import Assessment, Checked, Status, by_severity, grade
 from app.network_devices.versions import VersionKey, is_affected, version_key
 from app.scanner.context import stable_fingerprint
 from app.scanner.plugins.base import Finding
@@ -73,6 +78,10 @@ class ReadDevice:
     model: str | None = None
     serial_number: str | None = None
     hostname: str | None = None
+    # When administrators have the configuration read: its assessment, or why there is none.
+    configuration: Assessment | None = None
+    configuration_read_at: datetime | None = None
+    configuration_problem: str | None = None
 
     @property
     def installed(self) -> str:
@@ -101,7 +110,7 @@ class NetworkDeviceAudit:
     def _load(self, workspace_id: int, device_id: int) -> ReadDevice:
         with self._session_factory() as db:
             row = (
-                db.query(models.NetworkDeviceIdentity, models.AssetTarget.target)
+                db.query(models.NetworkDeviceIdentity, models.AssetTarget.target, models.NetworkDevice)
                 .join(models.NetworkDevice, models.NetworkDevice.id == models.NetworkDeviceIdentity.device_id)
                 .join(models.AssetTarget, models.AssetTarget.id == models.NetworkDevice.target_id)
                 .filter(models.NetworkDevice.workspace_id == workspace_id, models.NetworkDevice.id == device_id)
@@ -110,10 +119,29 @@ class NetworkDeviceAudit:
             if row is None:
                 raise DeviceNotRead("The version of this network device is not known: read the device first, "
                                     "from the page of its target")
-            identity, target = row
-            read_at = identity.read_at if identity.read_at.tzinfo else identity.read_at.replace(tzinfo=timezone.utc)
-            return ReadDevice(target, Platform(identity.platform), identity.version, read_at, identity.build,
-                              identity.model, identity.serial_number, identity.hostname)
+            identity, target, declared = row
+            return ReadDevice(target, Platform(identity.platform), identity.version, _utc(identity.read_at), identity.build,
+                              identity.model, identity.serial_number, identity.hostname, *_assessed(db, declared))
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _assessed(db: Session, device: models.NetworkDevice) -> tuple[Assessment | None, datetime | None, str | None]:
+    """The last configuration's assessment, its score kept for the pages."""
+    if not device.read_configuration:
+        return None, None, None
+    last = next(iter(configurations.kept(db, device)), None)
+    if last is None:
+        return None, None, "The configuration was not read: it was not checked. The page of the device says why."
+    try:
+        assessment = configurations.assess_kept(last)
+    except configurations.UnreadableConfiguration as exc:
+        return None, None, f"{exc}. Read the device again."
+    last.score, last.gap_count = assessment.score, len(assessment.having(Status.FAILED))
+    db.commit()
+    return assessment, _utc(last.last_read_at), None
 
 
 def audit(device: ReadDevice, reference: ReferenceData, today: date) -> list[Finding]:
@@ -140,6 +168,11 @@ def audit(device: ReadDevice, reference: ReferenceData, today: date) -> list[Fin
                 gaps.append("endoflife.date could not be read: the end of support was not checked.")
         else:
             gaps.append(f"No public source gives the end of support of {product.title}: check it with the vendor.")
+    if device.configuration_problem:
+        gaps.append(device.configuration_problem)
+    if device.configuration is not None:
+        findings += [_configuration_gap(device, c) for c in by_severity(device.configuration.having(Status.FAILED))]
+        gaps += _not_assessed(device)
     if gaps:
         findings.append(_incomplete(device, gaps))
     return findings
@@ -166,7 +199,7 @@ def fixed_in(vulnerabilities: Sequence[KnownVulnerability]) -> str | None:
 # ── Findings ────────────────────────────────────────────────────────────────
 
 def _finding(device: ReadDevice, rule: str, subject: str, title: str, severity: str, description: str, remediation: str,
-             evidence: Sequence[tuple[str, str]] = (), **more) -> Finding:
+             evidence: Sequence[tuple[str, str | None]] = (), **more) -> Finding:
     lines = [("Device", device.hostname or device.target), ("Model", device.model), ("Serial number", device.serial_number),
              ("Installed", device.installed + (f" (build {device.build})" if device.build else "")),
              ("Read on", device.read_at.isoformat(timespec="minutes")), *evidence]
@@ -180,8 +213,30 @@ def _finding(device: ReadDevice, rule: str, subject: str, title: str, severity: 
 
 
 def _identified(device: ReadDevice) -> Finding:
+    score = device.configuration.score if device.configuration else None
     return _finding(device, "identity", "identity", f"Network device running {device.installed}", "info",
-                    f"The device said it runs {device.installed}.", "")
+                    f"The device said it runs {device.installed}.", "",
+                    (("Configuration score", f"{grade(score)} ({score}/100)" if score is not None else None),))
+
+
+def _configuration_gap(device: ReadDevice, checked: Checked) -> Finding:
+    rule, count = checked.rule, len(checked.answer.places)
+    return _finding(
+        device, f"config.{rule.id}", rule.id, rule.gap, rule.severity, f"{rule.why}\n\nExpected: {rule.name}.", rule.fix,
+        (("Configuration read on", device.configuration_read_at.isoformat(timespec="minutes")),
+         ("Places concerned", f"{count} (named on the page of the device, for administrators)" if count > 1 else None)),
+        confidence=0.9,
+    )
+
+
+def _not_assessed(device: ReadDevice) -> list[str]:
+    notes = [f"Configuration, '{c.rule.name}': {c.answer.reason}." for c in device.configuration.having(Status.UNKNOWN)]
+    if device.configuration.score is None:
+        notes.append("Too few points of the configuration could be checked to give it a score.")
+    if device.configuration_read_at < device.read_at:
+        notes.append(f"The configuration could not be read the last time: the one checked is from "
+                     f"{device.configuration_read_at.date().isoformat()}.")
+    return notes
 
 
 def _vulnerable(device: ReadDevice, product: Product, vulnerabilities: Sequence[KnownVulnerability]) -> Finding:

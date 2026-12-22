@@ -278,6 +278,10 @@ class NetworkDeviceConfiguration(Base):
     digest: Mapped[str] = mapped_column(String(64))  # of the masked text
     line_count: Mapped[int] = mapped_column(Integer)
     masked_count: Mapped[int] = mapped_column(Integer)
+    version: Mapped[str] = mapped_column(String(64))  # of the system, when it was read
+    # Set by the scan that follows the reading (app.network_devices.hardening).
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    gap_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     first_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

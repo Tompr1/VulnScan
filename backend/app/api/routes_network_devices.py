@@ -18,6 +18,7 @@ from app.network_devices import checks, configurations
 from app.network_devices.commands import Platform
 from app.network_devices.comparison import compare
 from app.network_devices.domain import DEFAULT_SSH_PORT, DeviceKind, Vendor, device_host
+from app.network_devices.hardening.model import by_severity, grade
 from app.scan_jobs import network_scope
 from app.scanner.target import InvalidTargetError, ScanType
 
@@ -195,6 +196,7 @@ def _configuration(db: Session, device: models.NetworkDevice, configuration_id: 
 def _summary(row: models.NetworkDeviceConfiguration) -> dict:
     return {
         "id": row.id, "platform_label": Platform(row.platform).label, "lines": row.line_count, "masked": row.masked_count,
+        "score": row.score, "grade": grade(row.score) if row.score is not None else None,
         "first_read_at": checks.iso(row.first_read_at), "last_read_at": checks.iso(row.last_read_at),
     }
 
@@ -219,6 +221,26 @@ def read_configuration(request: Request, network_device_id: int, configuration_i
     row = _configuration(db, device, configuration_id)
     describe(request, resource=db.get(models.AssetTarget, device.target_id).target, read_at=checks.iso(row.last_read_at))
     return {**_summary(row), "text": _text(row)}
+
+
+@router.get("/devices/{network_device_id}/configurations/{configuration_id}/assessment")
+def assess_configuration(request: Request, network_device_id: int, configuration_id: int,
+                         user=Depends(require_role(*_ADMINS)), db: Session = Depends(get_db)):
+    """Each rule with its answer and where it fails, against today's rules."""
+    device = _device(db, user["ws"], network_device_id)
+    row = _configuration(db, device, configuration_id)
+    describe(request, resource=db.get(models.AssetTarget, device.target_id).target, read_at=checks.iso(row.last_read_at))
+    try:
+        assessment = configurations.assess_kept(row)
+    except configurations.UnreadableConfiguration as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {
+        "score": assessment.score, "grade": grade(assessment.score) if assessment.score is not None else None,
+        "checks": [{
+            "id": c.rule.id, "name": c.rule.name, "gap": c.rule.gap, "severity": c.rule.severity, "why": c.rule.why,
+            "fix": c.rule.fix, "status": c.answer.status.value, "places": c.answer.places, "reason": c.answer.reason,
+        } for c in by_severity(assessment.checks)],
+    }
 
 
 @router.get("/devices/{network_device_id}/configurations/{configuration_id}/changes")

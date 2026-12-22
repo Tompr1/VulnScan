@@ -93,6 +93,7 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("POST", "/assets/devices/{network_device_id}/check"): Action("device.connection_tested", "Tested the connection to a network device", _N, "network_device", ("network_device_id",)),
     ("POST", "/assets/devices/{network_device_id}/host-key"): Action("device.host_key_approved", "Approved the SSH host key of a network device", _D, "network_device", ("network_device_id",)),
     ("GET", "/assets/devices/{network_device_id}/configurations/{configuration_id}"): Action("device.configuration_viewed", "Viewed the configuration of a network device", _V, "network_device", ("network_device_id",)),
+    ("GET", "/assets/devices/{network_device_id}/configurations/{configuration_id}/assessment"): Action("device.configuration_assessed", "Viewed the diagnosis of a network device's configuration", _V, "network_device", ("network_device_id",)),
     ("GET", "/assets/devices/{network_device_id}/configurations/{configuration_id}/changes"): Action("device.configuration_compared", "Compared two configurations of a network device", _V, "network_device", ("network_device_id",)),
     ("PATCH", "/assets/{asset_id}/targets"): Action("asset.target_renamed", "Renamed a target", _D, "asset", ("asset_id",)),
     ("POST", "/scan/suppress"): Action("finding.suppressed", "Suppressed a finding", _D, "finding"),

@@ -28,6 +28,7 @@ from app.network_devices import configurations
 from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport
 from app.network_devices.commands import Platform
 from app.network_devices.domain import DeviceKind, HostKey, Outcome, Vendor, device_host
+from app.network_devices.hardening.model import grade
 from app.network_devices.identity import DeviceIdentity
 from app.scan_jobs.assignment import NETWORK_DEVICE_KEY
 from app.scanner.resources import CredentialError, ScanCredential
@@ -222,6 +223,14 @@ def approve_key(db: Session, device: models.NetworkDevice, fingerprint: str, now
     return key
 
 
+def _score(db: Session, device: models.NetworkDevice) -> dict[str, Any] | None:
+    """Of the last configuration: for everyone, unlike the configuration."""
+    last = next(iter(configurations.kept(db, device)), None) if device.read_configuration else None
+    if last is None or last.score is None:
+        return None
+    return {"score": last.score, "grade": grade(last.score), "gaps": last.gap_count, "read_at": iso(last.last_read_at)}
+
+
 def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[str, Any]:
     check = latest_check(db, device, now)
     target = db.get(models.AssetTarget, device.target_id)
@@ -241,6 +250,7 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
         "host_key": {**key.to_dict(), "approved_at": iso(device.host_key_approved_at)} if key else None,
         "last_connected_at": iso(device.last_connected_at),
         "read_configuration": device.read_configuration,
+        "configuration_score": _score(db, device),
         "identity": {
             "platform": identity.platform,
             "platform_label": Platform(identity.platform).label,
@@ -373,7 +383,8 @@ def finish(db: Session, check: models.DeviceCheck, data: Any, now: datetime) -> 
             _keep_identity(db, device, report.identity, now)
             if device.read_configuration:  # may have been turned off since
                 if report.configuration is not None:
-                    configurations.keep(db, device, report.identity.platform, report.configuration, now)
+                    configurations.keep(db, device, report.identity.platform, report.identity.version,
+                                        report.configuration, now)
                 else:
                     check.configuration_problem = report.configuration_problem or OLD_PROBE
             # Saved together: a page that sees the test done sees its scan.

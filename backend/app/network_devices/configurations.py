@@ -2,7 +2,8 @@
 The configurations kept for each device, platform side: encrypted, one per
 content, the last ``KEPT`` ones. For the client's administrators only
 (app.api.routes_network_devices), and never given to the AI: nothing but
-those routes reads them.
+those routes and the assessment of their gaps reads them
+(app.network_devices.audit), which names no part of them.
 """
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ from app.core.crypto import decrypt_str, encrypt_str
 from app.db import models
 from app.network_devices.commands import Platform
 from app.network_devices.configuration import Configuration
+from app.network_devices.hardening.assessment import assess
+from app.network_devices.hardening.model import Assessment
 
 KEPT = 10
 
@@ -45,7 +48,13 @@ def kept(db: Session, device: models.NetworkDevice) -> list[models.NetworkDevice
     )
 
 
-def keep(db: Session, device: models.NetworkDevice, platform: Platform, received: Configuration, now: datetime) -> None:
+def assess_kept(row: models.NetworkDeviceConfiguration) -> Assessment:
+    """Raises UnreadableConfiguration."""
+    return assess(text_of(row), Platform(row.platform), row.version)
+
+
+def keep(db: Session, device: models.NetworkDevice, platform: Platform, version: str, received: Configuration,
+         now: datetime) -> None:
     """Committed by the caller. The same content as last time only moves its
     date; going back to an older content is a change like another."""
     configuration = received.checked(platform)
@@ -59,6 +68,7 @@ def keep(db: Session, device: models.NetworkDevice, platform: Platform, received
         for old in rows[KEPT - 1:]:
             db.delete(old)
     last.content_enc = _seal(configuration.text)  # again: SECRET_KEY may have changed
+    last.version = version
     last.line_count, last.masked_count, last.last_read_at = configuration.text.count("\n") + 1, configuration.masked, now
 
 

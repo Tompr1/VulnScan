@@ -892,12 +892,32 @@ reads the **configuration** (below).
   unchanged one only moves its date. *What changed* compares one with the one before; a
   changed password does not show.
 - **Administrators of the client only** can read them; each viewing is in the activity log.
-  They are in no report, and are **never given to the AI**.
+  They are in no report, and are **never given to the AI**. The findings drawn from them
+  (below) say which gap, never where: no interface, account or policy is named there.
 - Turning it off stops the readings and keeps the copies; removing the network device
   settings deletes them.
 - A FortiGate gives what differs from its factory settings (`show`). An account that may
   not see the configuration still gives the version, and the page says why.
 - Limits: 8 MB and 4 minutes. Beyond, nothing is kept rather than half a configuration.
+
+**Score and gaps.** The scan that follows a reading also checks the configuration kept,
+gives it a score from A to F, and reports each gap as a finding with the commands that fix it.
+
+- A gap costs 50 points (critical), 20 (high), 8 (medium) or 3 (low), out of 100. A high one
+  never leaves better than C, a critical one never better than E. A from 90, B from 75, C from
+  60, D from 45, E from 30. The score is about the configuration only, not the CVEs.
+- What is checked: administration in clear text (Telnet, HTTP), who can reach it, idle
+  sessions, password policy, SNMP (default or writable communities, v1/v2c), remote logs, clock,
+  warning banner. On FortiOS also: administration from the Internet, second factor, open
+  or unlogged policies, uninspected Internet traffic, VPN encryption, SSL VPN. On Aruba
+  wireless: weak or open Wi-Fi networks. After the CIS benchmarks and the vendors' guides.
+- **Devices only show what differs from their factory settings.** When that does not settle a
+  point (an account with limited rights, a factory value that changed between versions), it
+  is *not checked*, does not count, and the scan says so. No score when over half is unknown.
+- *Administration from the Internet* needs the interface to have the role **WAN**. Local-in
+  policies are not taken into account.
+- The letter and the number of gaps show to everyone; *Diagnosis*, which names the places, to
+  administrators.
 
 **Version checks.** The platform's worker compares the version read with published
 data; the device is not contacted again. The scan (type `network_device`) reports:
@@ -907,6 +927,7 @@ data; the device is not contacted again. The scan (type `network_device`) report
 | Known vulnerabilities of the version, in one finding (the fix is one update) | highest CVSS; critical when one is in CISA KEV | NVD catalog, CISA KEV |
 | Release no longer supported | high | endoflife.date, **FortiOS only** |
 | Support ending within 180 days | low | endoflife.date, **FortiOS only** |
+| Gaps in the configuration, one finding each | critical to low | the last configuration read, when turned on |
 | What could not be checked | info | |
 
 - CVEs are matched **from the version alone**, as NVD does: some may concern a model or
@@ -925,7 +946,8 @@ The closed list, per operating system, is in
 today.
 
 API: `GET|PUT /assets/{id}/device`, `GET|DELETE /assets/devices/{id}`,
-`POST /assets/devices/{id}/check`, `POST /assets/devices/{id}/host-key`. Code:
+`POST /assets/devices/{id}/check`, `POST /assets/devices/{id}/host-key`,
+`GET /assets/devices/{id}/configurations[/{configuration}[/changes|/assessment]]`. Code:
 `backend/app/network_devices/`.
 
 ---

@@ -325,6 +325,7 @@ export const networkDevicesApi = {
   // Administrators only.
   configurations: (id)       => api(`/assets/devices/${id}/configurations`),
   configuration:  (id, configurationId) => api(`/assets/devices/${id}/configurations/${configurationId}`),
+  configurationAssessment: (id, configurationId) => api(`/assets/devices/${id}/configurations/${configurationId}/assessment`),
   configurationChanges: (id, configurationId, since) => api(`/assets/devices/${id}/configurations/${configurationId}/changes?since=${since}`),
 };
 

@@ -57,6 +57,8 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
 
   // Follow a scan in progress.
   const active = data?.summary?.active > 0;
+  const reloadDevice = network.reload;
+  useEffect(() => { if (!active) reloadDevice(); }, [active, reloadDevice]);
   useEffect(() => {
     if (!active) return;
     const t = setInterval(refresh, 4000);
@@ -295,7 +297,7 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
                     <td><span className="mono" style={{color: "var(--brand-text)"}}>#{j.id}</span></td>
                     <td className="muted" style={{fontSize: 12, whiteSpace: "nowrap"}}>{when(j.created_at)}</td>
                     <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.asset_name || "—"}</td>
-                    <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.profile_name || (j.profile_id ? `#${j.profile_id}` : j.scan_type === "network_device" ? "Device version" : "—")}</td>
+                    <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.profile_name || (j.profile_id ? `#${j.profile_id}` : j.scan_type === "network_device" ? "Device checks" : "—")}</td>
                     <td style={{fontSize: 12, color: "var(--text-2)"}}>{j.runs_on === "probe" ? (j.probe_name || "probe") : "platform"}</td>
                     <td><Status s={j.status}/></td>
                     <td className="mono muted" style={{fontSize: 12, whiteSpace: "nowrap"}}>{formatDuration(j.duration_s)}</td>

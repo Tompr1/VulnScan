@@ -106,3 +106,15 @@ export const configurationSize = (c) => plural(c.lines, "line") + (c.masked ? `,
 /** "3 lines added, 1 line removed" */
 export const changesSummary = (changes) =>
   (changes.added || changes.removed ? `${plural(changes.added, "line")} added, ${plural(changes.removed, "line")} removed` : "No difference");
+
+/** The color of a score's letter. */
+export const gradeTone = (grade) => ({ A: "ok", B: "ok", C: "warn", D: "warn" }[grade] || "err");
+
+/** "3 gaps", for the card. */
+export const gapsText = (score) => (score.gaps ? plural(score.gaps, "gap") : "No gap found");
+
+/** The checks of an assessment, by answer; each keeps its order (by severity). */
+export function checksByStatus(assessment) {
+  const having = (status) => (assessment?.checks || []).filter(c => c.status === status);
+  return { failed: having("failed"), unknown: having("unknown"), passed: having("passed") };
+}

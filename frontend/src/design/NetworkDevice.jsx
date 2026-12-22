@@ -4,7 +4,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Icons } from "./icons.jsx";
 import { networkDevicesApi, credentialsApi, canEdit, isAdmin } from "../api.js";
-import { changesSummary, checkSummary, configurationSize, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, withPrevious } from "./networkDevicesModel.js";
+import { changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, withPrevious } from "./networkDevicesModel.js";
 
 const TONE = { ok: "var(--ok)", warn: "var(--warn, #e8a03c)", err: "var(--err)", wait: "var(--brand)", idle: "var(--text-3)" };
 const TONE_ICON = { ok: Icons.Check, warn: Icons.Key, err: Icons.AlertTriangle, wait: Icons.Refresh, idle: Icons.Info };
@@ -13,6 +13,11 @@ const TONE_ICON = { ok: Icons.Check, warn: Icons.Key, err: Icons.AlertTriangle, 
 export function useNetworkDevice(assetId, target) {
   const [state, setState] = useState({ device: null, vendors: [], kinds: [], loaded: false });
   const setDevice = useCallback((device) => setState(s => ({ ...s, device })), []);
+  const knownId = state.device?.id;
+  // After a scan: it is what gives the score.
+  const reload = useCallback(() => {
+    if (knownId) networkDevicesApi.get(knownId).then(d => setState(s => (s.device?.id === d.id ? { ...s, device: d } : s))).catch(() => {});
+  }, [knownId]);
 
   useEffect(() => {
     let current = true;
@@ -32,7 +37,7 @@ export function useNetworkDevice(assetId, target) {
     return () => { current = false; clearInterval(t); };
   }, [testing, id, setDevice]);
 
-  return { ...state, setDevice };
+  return { ...state, setDevice, reload };
 }
 
 export function NetworkDeviceCard({ device, setDevice, edit }) {
@@ -103,6 +108,9 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
             ? <>{device.credential.name} <span className="mono muted">({device.credential.username})</span></>
             : <span style={{color: "var(--err)"}}>None chosen</span>}</Line>
           <Line label="Last connection">{device.last_connected_at ? new Date(device.last_connected_at).toLocaleString() : "Never"}</Line>
+          {device.read_configuration && <Line label="Configuration">{device.configuration_score
+            ? <><Grade value={device.configuration_score.grade}/> {device.configuration_score.score}/100 · {gapsText(device.configuration_score)}</>
+            : "No score yet"}</Line>}
           <Line label="Approved SSH key">{device.host_key
             ? <span className="mono" style={{wordBreak: "break-all"}}>{device.host_key.type} {device.host_key.fingerprint}</span>
             : "None yet"}</Line>
@@ -115,12 +123,22 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
   );
 }
 
+function Grade({ value }) {
+  return (
+    <span className="mono" style={{
+      display: "inline-block", minWidth: 20, textAlign: "center", padding: "1px 5px", borderRadius: 4, fontWeight: 700,
+      color: TONE[gradeTone(value)], border: `1px solid ${TONE[gradeTone(value)]}`,
+    }}>{value}</span>
+  );
+}
+
 /** The configurations kept, for administrators. */
 function Configurations({ device }) {
   const [kept, setKept] = useState([]);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState(null);  // { configuration, changes: bool }
+  const [open, setOpen] = useState(null);  // { configuration, view: "diagnosis" | "changes" | "text" }
   const readAt = device.identity?.read_at;
+  const scored = device.configuration_score?.score;
 
   useEffect(() => {
     let current = true;
@@ -128,7 +146,7 @@ function Configurations({ device }) {
       .then(c => { if (current) { setKept(withPrevious(c)); setError(""); } })
       .catch(e => { if (current) setError(e.message); });
     return () => { current = false; };
-  }, [device.id, readAt]);
+  }, [device.id, readAt, scored]);
 
   if (!device.read_configuration && !kept.length) return null;
   const when = (iso) => new Date(iso).toLocaleString();
@@ -145,8 +163,10 @@ function Configurations({ device }) {
           <span style={{color: "var(--text-3)", flex: 1}}>
             {configurationSize(c)}{c.last_read_at !== c.first_read_at && `, unchanged on ${when(c.last_read_at)}`}
           </span>
-          {c.previous && <button className="btn btn-sm" onClick={() => setOpen({ configuration: c, changes: true })}>What changed</button>}
-          <button className="btn btn-sm" onClick={() => setOpen({ configuration: c, changes: false })}>{i === 0 ? "View current" : "View"}</button>
+          {c.grade && <Grade value={c.grade}/>}
+          {c.previous && <button className="btn btn-sm" onClick={() => setOpen({ configuration: c, view: "changes" })}>What changed</button>}
+          <button className="btn btn-sm" onClick={() => setOpen({ configuration: c, view: "diagnosis" })}>Diagnosis</button>
+          <button className="btn btn-sm" onClick={() => setOpen({ configuration: c, view: "text" })}>{i === 0 ? "View current" : "View"}</button>
         </div>
       ))}
       {open && <ConfigurationModal deviceId={device.id} {...open} close={() => setOpen(null)}/>}
@@ -154,18 +174,21 @@ function Configurations({ device }) {
   );
 }
 
-function ConfigurationModal({ deviceId, configuration, changes, close }) {
+const VIEWS = {
+  text: { title: "Configuration", load: (id, c) => networkDevicesApi.configuration(id, c.id) },
+  changes: { title: "What changed", load: (id, c) => networkDevicesApi.configurationChanges(id, c.id, c.previous) },
+  diagnosis: { title: "Diagnosis", load: (id, c) => networkDevicesApi.configurationAssessment(id, c.id) },
+};
+
+function ConfigurationModal({ deviceId, configuration, view, close }) {
   const [content, setContent] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let current = true;
-    const request = changes
-      ? networkDevicesApi.configurationChanges(deviceId, configuration.id, configuration.previous)
-      : networkDevicesApi.configuration(deviceId, configuration.id);
-    request.then(c => { if (current) setContent(c); }).catch(e => { if (current) setError(e.message); });
+    VIEWS[view].load(deviceId, configuration).then(c => { if (current) setContent(c); }).catch(e => { if (current) setError(e.message); });
     return () => { current = false; };
-  }, [deviceId, configuration, changes]);
+  }, [deviceId, configuration, view]);
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") close(); };
     window.addEventListener("keydown", onKey);
@@ -176,19 +199,20 @@ function ConfigurationModal({ deviceId, configuration, changes, close }) {
   return (
     <>
       <div className="drawer-backdrop" onClick={close}/>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={changes ? "What changed" : "Configuration"}
+      <div className="modal" role="dialog" aria-modal="true" aria-label={VIEWS[view].title}
            style={{width: "min(1000px, 94vw)", maxWidth: "none", maxHeight: "88vh", display: "flex", flexDirection: "column"}}>
         <div className="drawer-head">
           <Icons.Server size={16} color="var(--brand)"/>
-          <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>{changes ? "What changed" : "Configuration"}</span>
+          <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>{VIEWS[view].title}</span>
           <span className="muted" style={{fontSize: 12}}>read on {new Date(configuration.first_read_at).toLocaleString()}</span>
           <button className="btn btn-ghost btn-icon btn-sm" onClick={close} aria-label="Close" style={{marginLeft: "auto"}}><Icons.X size={14}/></button>
         </div>
         <div style={{padding: "14px 20px", overflow: "auto", minHeight: 0}}>
           {error && <div style={{color: "var(--err)", fontSize: 12.5}}><Icons.AlertTriangle size={12}/> {error}</div>}
           {!content && !error && <div className="muted">Loading…</div>}
-          {content && !changes && <pre className="mono" style={{...code, color: "var(--text-1)"}}>{content.text}</pre>}
-          {content && changes && <>
+          {content && view === "diagnosis" && <Diagnosis assessment={content}/>}
+          {content && view === "text" && <pre className="mono" style={{...code, color: "var(--text-1)"}}>{content.text}</pre>}
+          {content && view === "changes" && <>
             <div style={{fontSize: 12.5, color: "var(--text-1)", marginBottom: 10}}>
               {changesSummary(content)}. A secret that changed does not show: only its place is kept.
             </div>
@@ -209,6 +233,47 @@ function ConfigurationModal({ deviceId, configuration, changes, close }) {
         </div>
       </div>
     </>
+  );
+}
+
+const SEVERITY_COLOR = { critical: "var(--err)", high: "var(--err)", medium: "var(--warn)", low: "var(--text-2)" };
+
+function Diagnosis({ assessment }) {
+  const { failed, unknown, passed } = checksByStatus(assessment);
+  const heading = {fontSize: 12.5, fontWeight: 600, color: "var(--text-0)", margin: "18px 0 8px"};
+  return (
+    <div style={{fontSize: 12.5}}>
+      <div style={{display: "flex", gap: 10, alignItems: "center", color: "var(--text-1)"}}>
+        {assessment.grade
+          ? <><Grade value={assessment.grade}/> {assessment.score}/100</>
+          : "No score: too few points could be checked."}
+        <span className="muted">The score is about the configuration only. Known vulnerabilities of the version are in the findings.</span>
+      </div>
+      <div style={heading}>To fix ({failed.length})</div>
+      {!failed.length && <div className="muted">Nothing among what is checked.</div>}
+      {failed.map(c => (
+        <details key={c.id} style={{border: "1px solid var(--line)", borderRadius: 6, marginBottom: 8, padding: "8px 12px"}}>
+          <summary style={{cursor: "pointer", color: "var(--text-0)"}}>
+            <span style={{color: SEVERITY_COLOR[c.severity], display: "inline-block", minWidth: 62}}>{c.severity}</span>
+            {c.gap}
+            {c.places.length > 0 && <span className="muted"> · {c.places.length === 1 ? c.places[0] : `${c.places.length} places`}</span>}
+          </summary>
+          <div style={{color: "var(--text-1)", margin: "8px 0", lineHeight: 1.5}}>{c.why}</div>
+          {c.places.length > 1 && (
+            <div className="mono" style={{color: "var(--text-1)", maxHeight: 160, overflow: "auto", marginBottom: 8}}>
+              {c.places.map(p => <div key={p}>{p}</div>)}
+            </div>
+          )}
+          <pre className="mono" style={{margin: 0, padding: "8px 10px", background: "var(--surface-2)", borderRadius: 4, whiteSpace: "pre-wrap", fontSize: 12}}>{c.fix}</pre>
+        </details>
+      ))}
+      {unknown.length > 0 && <>
+        <div style={heading}>Not checked ({unknown.length})</div>
+        {unknown.map(c => <div key={c.id} style={{padding: "2px 0", color: "var(--text-1)"}}>{c.name} <span className="muted">· {c.reason}</span></div>)}
+      </>}
+      <div style={heading}>In order ({passed.length})</div>
+      {passed.map(c => <div key={c.id} style={{padding: "2px 0", color: "var(--text-1)"}}><Icons.Check size={12} color="var(--ok)"/> {c.name}</div>)}
+    </div>
   );
 }
 
@@ -345,8 +410,8 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
               Also read the configuration
             </label>
             <div className="form-help">
-              The probe hides passwords and keys before sending it. The last 10 are kept encrypted, for administrators
-              only, and are never given to the AI.{!isAdmin() && " An administrator chooses this."}
+              It is checked for gaps and scored from A to F. The probe hides passwords and keys before sending it. The
+              last 10 are kept encrypted, for administrators only, and are never given to the AI.{!isAdmin() && " An administrator chooses this."}
             </div>
           </div>
           {error && <div style={{color: "var(--err)", fontSize: 12.5}}><Icons.AlertTriangle size={12}/> {error}</div>}

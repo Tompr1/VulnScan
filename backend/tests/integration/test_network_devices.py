@@ -378,11 +378,74 @@ def test_la_configuration_est_masquee_chiffree_et_comparee(banc, db):
     assert db.query(models.NetworkDeviceConfiguration).count() == 0
 
 
+def test_la_configuration_est_notee_sans_que_les_constats_la_citent(banc, db):
+    banc.declarer(read_configuration=True)
+    approuver_directement(db)
+    lire_configuration(banc, db, delai=60)
+    assert banc.lire()["configuration_score"] is None  # le scan ne l'a pas encore notée
+    [job_id] = banc.file.scans
+    executer(banc, job_id)
+    db.expire_all()
+
+    constats = {f.plugin_id.removeprefix("network_device."): f for f in db.query(models.Finding).filter_by(job_id=job_id)}
+    assert {"config.idle_timeout", "config.trusted_hosts", "config.two_factor", "config.password_policy"} <= set(constats)
+    assert constats["config.idle_timeout"].severity == "medium" and "set admintimeout 5" in constats["config.idle_timeout"].remediation
+    assert "Configuration, 'Logs are sent to another machine'" in constats["audit_incomplete"].description
+    # Ni compte, ni valeur : les constats sont lus par tous et peuvent aller à l'IA.
+    dits = " ".join(f"{f.title} {f.description} {f.evidence}" for f in constats.values() if f.plugin_id.startswith("network_device.config."))
+    assert "account admin" not in dits and "60 minutes" not in dits
+
+    # Tout le monde voit la note ; le détail est aux administrateurs.
+    banc.role["role"] = "viewer"
+    note = banc.lire()["configuration_score"]
+    [une] = db.query(models.NetworkDeviceConfiguration)
+    assert (note["score"], note["gaps"]) == (une.score, une.gap_count) and note["grade"] in "BCD"
+    url = f"/assets/devices/{banc.lire()['id']}/configurations"
+    assert banc.api.get(f"{url}/{une.id}/assessment").status_code == 403
+    banc.role["role"] = "admin"
+    detail = banc.api.get(f"{url}/{une.id}/assessment").json()
+    assert (detail["score"], detail["grade"]) == (note["score"], note["grade"]) == tuple(
+        banc.api.get(url).json()[0][k] for k in ("score", "grade"))
+    regles = {c["id"]: c for c in detail["checks"]}
+    assert regles["idle_timeout"]["places"] == ["60 minutes"] and regles["trusted_hosts"]["places"] == ["account admin"]
+    assert regles["remote_logs"]["status"] == "unknown" and regles["remote_logs"]["reason"]
+
+    # Corrigée puis relue : le constat disparaît, la note monte.
+    lire_configuration(banc, db, delai=5, compteur=2)
+    executer(banc, banc.file.scans[-1])
+    db.expire_all()
+    assert banc.lire()["configuration_score"]["score"] == note["score"] + 8
+    assert not db.query(models.Finding).filter_by(job_id=banc.file.scans[-1], plugin_id="network_device.config.idle_timeout").count()
+
+    # Désactivée : ni note, ni constat.
+    banc.declarer(read_configuration=False)
+    assert banc.lire()["configuration_score"] is None
+    relance = ScanJobSubmission(db, banc.file).rescan(1, job_id, None)
+    executer(banc, relance.id)
+    assert not db.query(models.Finding).filter(models.Finding.job_id == relance.id, models.Finding.plugin_id.like("%config%")).count()
+
+
+def test_une_configuration_refusee_est_dite_par_le_scan(banc, db):
+    banc.declarer(read_configuration=True)
+    approuver_directement(db)
+    lire_configuration(banc, db, reponse="Unknown action 0\r\nfw-siege # ")
+    executer(banc, banc.file.scans[-1])
+    manque = db.query(models.Finding).filter_by(plugin_id="network_device.audit_incomplete").one()
+    assert "The configuration was not read" in manque.description
+
+    lire_configuration(banc, db, compteur=2)
+    lire_configuration(banc, db, reponse="Unknown action 0\r\nfw-siege # ")
+    executer(banc, banc.file.scans[-1])
+    db.expire_all()
+    manque = db.query(models.Finding).filter_by(plugin_id="network_device.audit_incomplete", job_id=banc.file.scans[-1]).one()
+    assert "could not be read the last time: the one checked is from" in manque.description
+
+
 def test_les_dix_dernieres_configurations_sont_gardees(banc, db):
     banc.declarer(read_configuration=True)
     device, now = db.query(models.NetworkDevice).one(), datetime.now(timezone.utc)
     for i in range(13):
-        configurations.keep(db, device, Platform.FORTIOS, Configuration(f"config a\nset b {i}", 0), now)
+        configurations.keep(db, device, Platform.FORTIOS, "7.4.8", Configuration(f"config a\nset b {i}", 0), now)
         db.commit()
 
     gardees = configurations.kept(db, device)
@@ -455,7 +518,7 @@ def test_une_sonde_ancienne_ou_un_choix_retire_entre_temps(banc, db):
 def test_une_cle_de_plateforme_changee_est_dite(banc, db, monkeypatch):
     device = banc.declarer(read_configuration=True).json()
     ligne = db.query(models.NetworkDevice).one()
-    configurations.keep(db, ligne, Platform.FORTIOS, Configuration("config a", 0), datetime.now(timezone.utc))
+    configurations.keep(db, ligne, Platform.FORTIOS, "7.4.8", Configuration("config a", 0), datetime.now(timezone.utc))
     db.commit()
     [une] = configurations_de(banc).json()
     monkeypatch.setattr(settings, "SECRET_KEY", "une-autre-cle-de-plus-de-32-caracteres")
@@ -463,7 +526,7 @@ def test_une_cle_de_plateforme_changee_est_dite(banc, db, monkeypatch):
     reponse = banc.api.get(f"/assets/devices/{device['id']}/configurations/{une['id']}")
     assert reponse.status_code == 409 and "SECRET_KEY changed" in reponse.json()["detail"]
     # La lecture suivante, au même contenu, la répare.
-    configurations.keep(db, ligne, Platform.FORTIOS, Configuration("config a", 0), datetime.now(timezone.utc))
+    configurations.keep(db, ligne, Platform.FORTIOS, "7.4.8", Configuration("config a", 0), datetime.now(timezone.utc))
     assert configurations.text_of(db.query(models.NetworkDeviceConfiguration).one()) == "config a"
 
 
