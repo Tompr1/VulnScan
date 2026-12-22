@@ -40,7 +40,7 @@ from app.osquery.distribution import Installer, NoPublicAddress, build_installer
 from app.osquery.limits import SlidingWindow
 from app.osquery.packages import DEFAULT_VERSION, PLATFORMS, RELEASES, VERSIONS, PackageStore, PackageUnavailable, UnknownPackage
 from app.osquery.enrollment import NodeStatus
-from app.osquery.rollout import NotAllowed, in_progress
+from app.osquery.rollout import NotAllowed, in_progress, program_silent
 from app.osquery.rollout import Device as RolloutDevice
 from app.osquery.setup import UNINSTALLERS, SetupUnavailable, available, extension_of
 from app.osquery.updates import AgentState, agent_state, new_release
@@ -558,7 +558,8 @@ def _node(row: models.OsqueryNode, target: str) -> dict[str, Any]:
         "updating": in_progress(RolloutDevice.of(row), target, datetime.now(timezone.utc)),
         # Its update program; None: not installed, the installer must be run again.
         "updater": {"check": row.updater_check, "checked_at": _iso(row.updater_checked_at), "result": row.update_result,
-                    "version": row.update_version, "at": _iso(row.update_at)} if row.updater_key_hash else None,
+                    "version": row.update_version, "at": _iso(row.update_at),
+                    "silent": program_silent(row), "seen_at": _iso(row.updater_seen_at)} if row.updater_key_hash else None,
         "first_enrolled_at": _iso(row.first_enrolled_at),
         "last_enrolled_at": _iso(row.last_enrolled_at),
         "enroll_count": row.enroll_count,

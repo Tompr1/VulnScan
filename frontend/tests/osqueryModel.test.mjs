@@ -260,6 +260,10 @@ test("« Update now » n'est proposé qu'à un appareil en retard qui a le progr
   for (const autre of [{ status: "blocked" }, { agent_state: "up_to_date" }, { updater: null }, { update_asked: true }, { updating: true }])
     assert.ok(!canUpdateNow({ ...node, ...autre }));
   assert.match(updaterLabel({ ...node, update_asked: true, osquery_target: "5.24.1" }).text, /asked to update to 5\.24\.1/);
+  const muet = { ...node, update_asked: true, osquery_target: "5.24.1", updater: { check: null, silent: true, seen_at: null } };
+  assert.match(updaterLabel(muet).text, /never called.*run the current installer again/);
+  assert.equal(updaterLabel(muet).tone, "bad");
+  assert.match(updaterLabel({ ...muet, updater: { check: "no-contact", silent: true, seen_at: "2026-12-21T10:00:00Z" } }).text, /stopped calling.*could not reach/);
   assert.match(updaterLabel({ ...node, updating: true, osquery_target: "5.24.1" }).text, /updating to 5\.24\.1/);
 });
 

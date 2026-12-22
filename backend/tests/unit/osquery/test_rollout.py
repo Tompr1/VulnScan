@@ -9,7 +9,7 @@ import pytest
 
 from app.osquery.rollout import (
     Device, UpdatesStopped, at_once, failed_recently, failure, failures_since, failures_to_stop, in_progress, must_stop,
-    pilots_are_fine, visits_alone,
+    pilots_are_fine, program_silent, visits_alone,
 )
 
 MAINTENANT = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
@@ -171,3 +171,17 @@ def test_l_alerte_nomme_les_appareils_et_reste_courte():
 
     assert "PC-0 (install)" in alerte.lines[0] and "PC-11" not in alerte.lines[0] and "and 2 more" in alerte.lines[0]
     assert "40" in alerte.lines[1] and len(alerte.webhook_payload()["failures"]) == 12
+
+
+@pytest.mark.parametrize("cle, vu, visite, muet", [
+    ("k", MAINTENANT, None, True),                                 # la tâche planifiée n'a jamais tourné
+    ("k", MAINTENANT, MAINTENANT - timedelta(hours=3), True),      # elle ne tourne plus
+    ("k", MAINTENANT, MAINTENANT - timedelta(minutes=70), False),  # ancien installateur : une visite par heure
+    ("k", MAINTENANT - timedelta(days=1), None, False),            # éteint peu après son installation
+    (None, MAINTENANT, None, False),                               # pas de programme du tout
+])
+def test_un_programme_de_mise_a_jour_muet_se_voit(cle, vu, visite, muet):
+    ligne = SimpleNamespace(updater_key_hash=cle, last_seen_at=vu, updater_seen_at=visite,
+                            last_enrolled_at=MAINTENANT - timedelta(days=1, minutes=5))
+
+    assert program_silent(ligne) is muet

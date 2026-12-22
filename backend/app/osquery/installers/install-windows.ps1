@@ -79,8 +79,10 @@ Restart-Service -Name $Service -Force
 
 $action = New-ScheduledTaskAction -Execute $powershell `
     -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$updater`""
+# Windows Server 2012 R2 refuses an interval without a duration, newer versions
+# refuse an unlimited one ([TimeSpan]::MaxValue): ten years suits them all.
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RandomDelay (New-TimeSpan -Minutes 3) `
-    -RepetitionInterval (New-TimeSpan -Minutes 5)
+    -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
 $options = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
 $account = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest
