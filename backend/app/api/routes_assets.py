@@ -610,7 +610,8 @@ def target_overview(
                 is_kev=bool(row.is_kev), priority=row.priority,
             ))
     scans = [
-        target_history.TargetScan(j.id, j.status, _utc(j.created_at), tuple(rows_by_job[j.id]))
+        target_history.TargetScan(j.id, j.status, _utc(j.created_at), tuple(rows_by_job[j.id]),
+                                  target_history.series_of(j.scan_type))
         for j in jobs
     ]
     summaries = target_history.summarize(scans)
@@ -672,17 +673,19 @@ def target_overview(
         }
 
     findings, fixed, services = [], [], []
+    current_summary = target_history.combined([summaries[s.job_id] for s in current]) if current else None
     if current:
         seen = target_history.first_seen(scans)
         current_rows = (
             db.query(models.Finding)
-            .filter(models.Finding.workspace_id == ws, models.Finding.job_id == current.job_id)
+            .filter(models.Finding.workspace_id == ws, models.Finding.job_id.in_([s.job_id for s in current]))
             .order_by(models.Finding.risk_score.desc().nullslast(), models.Finding.id)
             .all()
         )
         for f in current_rows:
             first, count = seen.get(f.fingerprint, (None, 1))
-            findings.append({**serialize_finding(f), "first_seen_at": iso(first), "seen_in": count})
+            findings.append({**serialize_finding(f), "first_seen_at": iso(first), "seen_in": count,
+                             "is_new": f.fingerprint in current_summary.new_fingerprints})
         services = [
             {"port": s.port, "protocol": s.protocol, "service": s.service, "banner": s.banner}
             for s in target_history.open_services(
@@ -691,20 +694,19 @@ def target_overview(
         ]
         # Fixed since the previous completed scan: what that scan reported
         # and the last one no longer does.
-        gone = summaries[current.job_id].fixed_fingerprints
-        previous = target_history.previous_completed(scans, current.job_id)
+        gone = current_summary.fixed_fingerprints
+        previous = [p.job_id for s in current if (p := target_history.previous_completed(scans, s.job_id))]
         if gone and previous:
             fixed = [
                 {"id": f.id, "title": f.title, "severity": f.severity, "risk_score": f.risk_score,
                  "job_id": f.job_id, "fingerprint": f.fingerprint}
                 for f in db.query(models.Finding)
-                .filter(models.Finding.workspace_id == ws, models.Finding.job_id == previous.job_id,
+                .filter(models.Finding.workspace_id == ws, models.Finding.job_id.in_(previous),
                         models.Finding.fingerprint.in_(list(gone)))
                 .order_by(models.Finding.risk_score.desc().nullslast(), models.Finding.id)
             ]
 
-    current_summary = summaries[current.job_id] if current else None
-    last_done = next((j for j in jobs if current and j.id == current.job_id), None)
+    last_done = next((j for j in jobs if current and j.id == current[0].job_id), None)
     return {
         "target": target,
         "name": alias,
@@ -723,12 +725,14 @@ def target_overview(
             "scans": len(jobs),
             "done": sum(1 for j in jobs if j.status == "done"),
             "failed": sum(1 for j in jobs if j.status == "failed"),
-            "active": sum(1 for j in jobs if j.status in ("queued", "running")),
+            "active": sum(1 for j in jobs if j.status in ("queued", "running", "processing", "analyzing")),
             "first_scan_at": iso(min((j.created_at for j in jobs if j.created_at), default=None)),
             "last_scan_at": iso(max((j.created_at for j in jobs if j.created_at), default=None)),
         },
         "current": {
-            "job_id": current.job_id,
+            "job_id": current[0].job_id,
+            # A network device has two: its last scan, and its last version checks.
+            "job_ids": [s.job_id for s in current],
             "scanned_at": iso(last_done.finished_at or last_done.created_at),
             "findings": current_summary.counts,
             "total": current_summary.total,

@@ -4,7 +4,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Icons } from "./icons.jsx";
 import { networkDevicesApi, credentialsApi, canEdit } from "../api.js";
-import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, sshCredentials } from "./networkDevicesModel.js";
+import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials } from "./networkDevicesModel.js";
 
 const TONE = { ok: "var(--ok)", warn: "var(--warn, #e8a03c)", err: "var(--err)", wait: "var(--brand)", idle: "var(--text-3)" };
 const TONE_ICON = { ok: Icons.Check, warn: Icons.Key, err: Icons.AlertTriangle, wait: Icons.Refresh, idle: Icons.Info };
@@ -106,6 +106,7 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
         </div>
       </div>
       {device.identity && <Identity identity={device.identity}/>}
+      <PastVersions versions={pastVersions(device)}/>
     </div>
   );
 }
@@ -129,6 +130,23 @@ function Identity({ identity }) {
           <Icons.AlertTriangle size={12}/> This is a {identity.other_vendor} device: correct the vendor in Settings.
         </div>
       )}
+    </div>
+  );
+}
+
+function PastVersions({ versions }) {
+  if (!versions.length) return null;
+  const day = (iso) => new Date(iso).toLocaleDateString();
+  return (
+    <div style={{borderTop: "1px solid var(--line)", padding: "14px 18px", fontSize: 12.5}}>
+      <div style={{color: "var(--text-3)", fontSize: 11.5, marginBottom: 6}}>Previous versions</div>
+      {versions.map((v, i) => (
+        <div key={i} style={{display: "flex", gap: 14, flexWrap: "wrap", padding: "2px 0"}}>
+          <span style={{color: "var(--text-1)"}}>{v.label}</span>
+          <span style={{color: "var(--text-3)"}}>{day(v.from) === day(v.to) ? `read on ${day(v.to)}` : `read from ${day(v.from)} to ${day(v.to)}`}</span>
+          {v.serial && <span className="mono" style={{color: "var(--text-3)"}}>{v.serial}</span>}
+        </div>
+      ))}
     </div>
   );
 }

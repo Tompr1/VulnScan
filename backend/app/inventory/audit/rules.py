@@ -195,7 +195,7 @@ class VulnerableSoftwareRule:
             # A product that becomes actively exploited is a new issue (and a new alert).
             subject=software.identity.key + (":kev" if exploited else ""),
             title=headline,
-            severity=_cve_severity(highest, bool(exploited)),
+            severity=cve_severity(highest, bool(exploited)),
             description="\n".join([f"{installed} is affected by:", *summarize(vulnerabilities, self.MAX_LISTED)]),
             remediation=_cve_remediation(found),
             evidence=(
@@ -249,7 +249,7 @@ class VulnerablePackageRule:
             title=headline,
             description="\n".join([
                 f"{package.release.label} has published fixes for {label}:", *summarize(vulnerabilities, self.MAX_LISTED)]),
-            remediation=_exploited_first(exploited) + self._update(package),
+            remediation=exploited_first(exploited) + self._update(package),
             evidence=(
                 ("Installed", label),
                 ("Packages", _listed(package.installed)),
@@ -276,7 +276,7 @@ class VulnerablePackageRule:
             description="\n".join([
                 f"{release.label} fixes these packages only for machines attached to Ubuntu Pro: "
                 f"{_listed(tuple(p.name for p in packages), 40)}.", *summarize(vulnerabilities, self.MAX_LISTED)]),
-            remediation=_exploited_first(exploited) + "Attach the machine to Ubuntu Pro (`pro attach`, free for personal use on a "
+            remediation=exploited_first(exploited) + "Attach the machine to Ubuntu Pro (`pro attach`, free for personal use on a "
                         "few machines) then update it, or remove the packages it does not need.",
             evidence=(
                 ("Packages", _listed(tuple(f"{p.name} {p.version}" for p in packages), 40)),
@@ -293,7 +293,7 @@ class VulnerablePackageRule:
         # rates low stays low.
         rated = [v for v in vulnerabilities if not v.minor]
         rated_scores = [v.record.cvss for v in rated if v.record.cvss is not None]
-        severity = _cve_severity(max(rated_scores, default=None), exploited) if rated or exploited else Severity.LOW.value
+        severity = cve_severity(max(rated_scores, default=None), exploited) if rated or exploited else Severity.LOW.value
         page = self.CVE_PAGES.get(distribution, "https://nvd.nist.gov/vuln/detail/{}")
         return {
             "severity": severity,
@@ -353,7 +353,7 @@ def _outdated_app(app: InstalledApp, latest: str, source: str, confidence: float
     )
 
 
-def _cve_severity(highest_cvss: float | None, exploited: bool) -> str:
+def cve_severity(highest_cvss: float | None, exploited: bool) -> str:
     if exploited:
         return Severity.CRITICAL.value
     # NVD has not scored every recent CVE yet: keep those visible.
@@ -369,10 +369,10 @@ def _cve_remediation(found: SoftwareVulnerabilities) -> str:
         action = f"Update {software.identity.title} to {fixed_in} or later."
     else:
         action = f"Update {software.identity.title} to its latest version (see each CVE for the fixed release)."
-    return _exploited_first(found.exploited) + action
+    return exploited_first(found.exploited) + action
 
 
-def _exploited_first(exploited: Sequence[KnownVulnerability | PackageVulnerability]) -> str:
+def exploited_first(exploited: Sequence[KnownVulnerability | PackageVulnerability]) -> str:
     if not exploited:
         return ""
     dues = sorted(v.kev.due_date for v in exploited if v.kev.due_date)

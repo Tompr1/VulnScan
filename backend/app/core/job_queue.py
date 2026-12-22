@@ -42,6 +42,10 @@ class ScanJobQueue(Protocol):
 
 
 class ScanReportQueue(Protocol):
+    """What the probe API hands to the workers."""
+
+    def enqueue_scan(self, job_id: int) -> None: ...
+
     def enqueue_report(self, job_id: int, report: dict[str, Any]) -> None:
         """Finalize in a worker the report a probe sent for this job."""
 

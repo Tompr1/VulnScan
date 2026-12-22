@@ -33,6 +33,8 @@ from app.scanner.resources import (
 
 # Key of the job metadata naming the inventory connection to collect.
 INVENTORY_CONNECTION_KEY = "inventory_connection_id"
+# Key of the job metadata naming the network device whose version is checked.
+NETWORK_DEVICE_KEY = "network_device_id"
 
 
 def referenced_credential_ids(options: Mapping[str, Any]) -> list[int]:

@@ -854,8 +854,8 @@ Aruba; firewall, switch, router, wireless controller, access point) from its
 page: *Set up as network device*, with an SSH port and a credential. *Test
 connection* then checks, **from the client's probe**, that the platform will be
 able to sign in, and reads **what the device is**: operating system, version and
-build, model, serial number, host name, uptime. Reading the configuration, and
-matching the version with known vulnerabilities, are not available yet.
+build, model, serial number, host name, uptime. Each reading leads to a **scan of
+that version** (below). Reading the configuration is not available yet.
 
 - **The password only goes to an approved device.** The first test reads the
   device's SSH host key and stops. Someone compares the fingerprint and approves
@@ -876,6 +876,27 @@ matching the version with known vulnerabilities, are not available yet.
   takes ends after 90 s: probes older than this feature do not run them, **update
   the probe first**.
 - Analysts and admins set up, test and approve; each is in the activity log.
+
+**Version checks.** The platform's worker compares the version read with published
+data; the device is not contacted again. The scan (type `network_device`) reports:
+
+| Finding | Severity | Source |
+|---|---|---|
+| Known vulnerabilities of the version, in one finding (the fix is one update) | highest CVSS; critical when one is in CISA KEV | NVD catalog, CISA KEV |
+| Release no longer supported | high | endoflife.date, **FortiOS only** |
+| Support ending within 180 days | low | endoflife.date, **FortiOS only** |
+| What could not be checked | info | |
+
+- CVEs are matched **from the version alone**, as NVD does: some may concern a model or
+  a feature the device does not use.
+- **HPE Comware**: no CVE matching (NVD does not say which releases are affected).
+  **Aruba, FortiSwitchOS, Comware**: no public source gives their end of support. The
+  scan says so rather than staying silent.
+- *Re-scan* on such a job checks the last version read against today's data. To read the
+  device again, use *Read device* on its page.
+- The findings are never sent to the AI automatically.
+- On the page of the target, these findings add to those of its network scans; one
+  never marks the other's as fixed. The card lists the previous versions.
 
 The closed list, per operating system, is in
 `backend/app/network_devices/commands.py`; `drivers.py` says which of them are sent

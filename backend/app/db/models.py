@@ -247,6 +247,22 @@ class NetworkDeviceIdentity(Base):
     read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class NetworkDeviceVersion(Base):
+    """A version a network device ran, from its first to its last reading:
+    one row until the system, its version or the hardware changes."""
+
+    __tablename__ = "network_device_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(32))
+    version: Mapped[str] = mapped_column(String(64))
+    build: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    serial_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    first_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class DeviceCheck(Base):
     """A connection test of a network device, which also reads its version,
     run by the client's probe."""
@@ -264,6 +280,8 @@ class DeviceCheck(Base):
     host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     server_banner: Mapped[str | None] = mapped_column(String(255), nullable=True)
     probe_id: Mapped[int | None] = mapped_column(ForeignKey("probes.id", ondelete="SET NULL"), nullable=True)
+    # Who asked: the scan the reading leads to is theirs.
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

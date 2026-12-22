@@ -60,12 +60,22 @@ export function identityLines(identity) {
   if (!identity) return [];
   return [
     ["Operating system", identity.platform_label],
-    ["Version", identity.version + (identity.build ? ` (build ${identity.build})` : "")],
+    ["Version", withBuild(identity)],
     ["Model", identity.model],
     ["Serial number", identity.serial_number],
     ["Host name", identity.hostname],
     ["Uptime at that time", uptimeText(identity.uptime_seconds)],
   ].map(([label, value]) => [label, value || null]);
+}
+
+const withBuild = (v) => v.version + (v.build ? ` (build ${v.build})` : "");
+
+/** The versions run before the current one, the most recent first. */
+export function pastVersions(device) {
+  const versions = device?.versions || [];
+  // Forgotten identity (another key, another port): every known version is past.
+  const past = device?.identity ? versions.slice(1) : versions;
+  return past.map(v => ({ label: `${v.platform_label} ${withBuild(v)}`, from: v.first_read_at, to: v.last_read_at, serial: v.serial_number }));
 }
 
 /** The settings form → the API body; throws a message for the person. */

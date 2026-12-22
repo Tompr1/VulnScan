@@ -120,6 +120,10 @@ test("la tendance d'une machine reprend ses derniers scans terminés, du plus an
   assert.deepEqual(scanTrend(jobs)[2], { id: 4, at: "2026-12-04T10:00", counts: { high: 2 }, total: 2 });
   assert.deepEqual(scanTrend(jobs)[0].counts, {});
   assert.deepEqual(scanTrend(undefined), []);
+  // Un équipement réseau : ses scans, ou à défaut les vérifications de sa version.
+  const lecture = { id: 9, status: "done", scan_type: "network_device" };
+  assert.deepEqual(scanTrend([lecture, ...jobs]).map(p => p.id), scanTrend(jobs).map(p => p.id));
+  assert.deepEqual(scanTrend([lecture]).map(p => p.id), [9]);
 });
 
 test("une durée de scan se lit en secondes, minutes ou heures", () => {

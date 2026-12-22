@@ -144,7 +144,7 @@ def test_connection(request: Request, network_device_id: int, user=Depends(requi
     describe(request, resource=target.target)
     try:
         network_scope.check_scan(db, user["ws"], ScanType.INTERNAL.value, device_host(target.target), _now())
-        checks.start_check(db, device, _now())
+        checks.start_check(db, device, _now(), user.get("uid"))
     except network_scope.NetworkScanRefused as exc:
         raise HTTPException(409, exc.message) from None
     except checks.NoCredentialError as exc:

@@ -4,7 +4,8 @@ Network devices, platform side.
     declare        user     vendor, kind, port, credential of a target
     start_check    user     -> queued, for the client's probe
     claim          probe    -> running (bound to that probe), its assignment
-    finish         probe    -> done, with an outcome; keeps what the device said it is
+    finish         probe    -> done, with an outcome; keeps what the device said it is,
+                               and leads to the scan of that version (app.network_devices.audit)
     approve_key    user     the host key the last test saw becomes the approved one
 
 A test answers someone waiting at the screen: one that no probe takes or
@@ -12,8 +13,10 @@ reports in time ends as "no answer", and its credential is no longer sent.
 """
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -24,7 +27,9 @@ from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckRep
 from app.network_devices.commands import Platform
 from app.network_devices.domain import DeviceKind, HostKey, Outcome, Vendor, device_host
 from app.network_devices.identity import DeviceIdentity
+from app.scan_jobs.assignment import NETWORK_DEVICE_KEY
 from app.scanner.resources import CredentialError, ScanCredential
+from app.scanner.target import ScanType
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +42,7 @@ NOT_TAKEN = (
     "No probe of this client took the test. Check in Root > Scan probes that the probe is online and "
     "up to date (older probes do not test network devices)."
 )
+VERSIONS_SHOWN = 20
 NOT_REPORTED = "The probe took the test but never sent its result."
 
 
@@ -83,6 +89,8 @@ def declare(db: Session, target: models.AssetTarget, vendor: Vendor, kind: Devic
 def remove(db: Session, device: models.NetworkDevice) -> None:
     _drop_checks(db, device)
     _forget_identity(db, device)
+    db.query(models.NetworkDeviceVersion).filter(
+        models.NetworkDeviceVersion.device_id == device.id).delete(synchronize_session=False)
     db.delete(device)
 
 
@@ -111,6 +119,32 @@ def _keep_identity(db: Session, device: models.NetworkDevice, identity: DeviceId
     for field, value in identity.to_dict().items():
         setattr(row, field, value)
     row.read_at = now
+    _keep_version(db, device, identity, now)
+
+
+def _versions_of(db: Session, device: models.NetworkDevice, limit: int) -> list[models.NetworkDeviceVersion]:
+    """The versions the device ran, the last one first."""
+    return (
+        db.query(models.NetworkDeviceVersion).filter(models.NetworkDeviceVersion.device_id == device.id)
+        .order_by(models.NetworkDeviceVersion.id.desc()).limit(limit).all()
+    )
+
+
+def _keep_version(db: Session, device: models.NetworkDevice, identity: DeviceIdentity, now: datetime) -> None:
+    last = next(iter(_versions_of(db, device, 1)), None)
+    # An account may not be shown the build or the serial number: one not
+    # read is no change, and one read at last completes the line.
+    if last is not None and (last.platform, last.version) == (identity.platform.value, identity.version) and all(
+        None in (known, read) or known == read
+        for known, read in ((last.build, identity.build), (last.serial_number, identity.serial_number))
+    ):
+        last.build, last.serial_number = last.build or identity.build, last.serial_number or identity.serial_number
+        last.last_read_at = now
+        return
+    db.add(models.NetworkDeviceVersion(
+        device_id=device.id, workspace_id=device.workspace_id, platform=identity.platform.value, version=identity.version,
+        build=identity.build, serial_number=identity.serial_number, first_read_at=now, last_read_at=now,
+    ))
 
 
 def approved_key(device: models.NetworkDevice) -> HostKey | None:
@@ -143,7 +177,7 @@ def latest_check(db: Session, device: models.NetworkDevice, now: datetime) -> mo
     return check
 
 
-def start_check(db: Session, device: models.NetworkDevice, now: datetime) -> models.DeviceCheck:
+def start_check(db: Session, device: models.NetworkDevice, now: datetime, user_id: int | None = None) -> models.DeviceCheck:
     """Queues a test, or returns the one in progress."""
     check = latest_check(db, device, now)
     if check is not None and check.status in ACTIVE:
@@ -152,7 +186,8 @@ def start_check(db: Session, device: models.NetworkDevice, now: datetime) -> mod
     if target.credential_id is None:
         raise NoCredentialError()
     _drop_checks(db, device)  # only the last one is ever read
-    check = models.DeviceCheck(workspace_id=device.workspace_id, device_id=device.id, status=QUEUED, created_at=now)
+    check = models.DeviceCheck(workspace_id=device.workspace_id, device_id=device.id, status=QUEUED, created_at=now,
+                               created_by_user_id=user_id)
     db.add(check)
     db.commit()
     db.refresh(check)
@@ -209,6 +244,15 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
             "uptime_seconds": identity.uptime_seconds,
             "read_at": iso(identity.read_at),
         } if identity else None,
+        # Kept when the identity is forgotten: it is the history of the place.
+        "versions": [{
+            "platform_label": Platform(v.platform).label,
+            "version": v.version,
+            "build": v.build,
+            "serial_number": v.serial_number,
+            "first_read_at": iso(v.first_read_at),
+            "last_read_at": iso(v.last_read_at),
+        } for v in _versions_of(db, device, VERSIONS_SHOWN)],
         "check": {
             "id": check.id,
             "status": check.status,
@@ -274,7 +318,23 @@ def own_running(db: Session, workspace_id: int, probe_id: int, check_id: int) ->
     ).first()
 
 
-def finish(db: Session, check: models.DeviceCheck, data: Any, now: datetime) -> DeviceCheckReport:
+@dataclass(frozen=True)
+class FinishedCheck:
+    report: DeviceCheckReport
+    # The scan of the version just read, saved and still to be queued.
+    scan: models.ScanJob | None = None
+
+
+def _version_scan(db: Session, check: models.DeviceCheck, device: models.NetworkDevice, now: datetime) -> models.ScanJob:
+    target = db.get(models.AssetTarget, device.target_id)
+    return models.ScanJob(
+        workspace_id=device.workspace_id, target=target.target, asset_id=target.asset_id, profile_id=None,
+        scan_type=ScanType.NETWORK_DEVICE.value, status="queued", created_at=now,
+        created_by_user_id=check.created_by_user_id, meta_json=json.dumps({NETWORK_DEVICE_KEY: device.id}),
+    )
+
+
+def finish(db: Session, check: models.DeviceCheck, data: Any, now: datetime) -> FinishedCheck:
     """Stores the probe's result. Raises ValueError for an unreadable one."""
     if not isinstance(data, dict):
         raise ValueError("Expected a connection test report")
@@ -291,11 +351,15 @@ def finish(db: Session, check: models.DeviceCheck, data: Any, now: datetime) -> 
         raise ValueError("The report does not give the host key")
     check.status, check.outcome, check.detail, check.finished_at = DONE, report.outcome.value, report.detail, now
     check.server_banner = report.server_banner
+    scan = None
     if report.host_key is not None:
         check.host_key_type, check.host_key_fingerprint = report.host_key.type, report.host_key.fingerprint
     if report.outcome is Outcome.CONNECTED:
         device.last_connected_at = now
         if report.identity is not None:
             _keep_identity(db, device, report.identity, now)
+            # Saved together: a page that sees the test done sees its scan.
+            scan = _version_scan(db, check, device, now)
+            db.add(scan)
     db.commit()
-    return report
+    return FinishedCheck(report, scan)

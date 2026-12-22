@@ -32,7 +32,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.core.job_queue import ScanReportQueue
+from app.core.job_queue import QueueUnavailableError, ScanReportQueue
 from app.cve.cpe import ProductKey
 from app.cve.dataset_loader import load_json
 from app.cve.reference_datasets import enabled_dataset_paths
@@ -49,6 +49,7 @@ from app.scan_jobs.assigner import JobAssigner, JobNotReady
 from app.scan_jobs.assignment import ScanAssignment, ScanReport
 from app.scan_jobs.outcome import JobStatus
 from app.scan_jobs.repository import SqlScanJobRepository
+from app.scan_jobs.submission import ScanJobSubmission
 from app.scanner.cancellation import CancellationSignal
 
 logger = logging.getLogger(__name__)
@@ -268,12 +269,17 @@ class ProbeGateway:
             if check is None:
                 raise UnknownJob(check_id)
             try:
-                report = device_checks.finish(db, check, data, self._clock())
+                finished = device_checks.finish(db, check, data, self._clock())
             except ValueError as exc:
                 raise InvalidMessage(str(exc)) from exc
             events.record(db, db.get(models.Probe, probe.id), events.REPORT_RECEIVED, self._clock(),
-                          f"connection test #{check_id}: {report.outcome.value}")
+                          f"connection test #{check_id}: {finished.report.outcome.value}")
             db.commit()
+            if finished.scan is not None:
+                try:
+                    ScanJobSubmission(db, self._reports).enqueue_created(finished.scan)
+                except QueueUnavailableError as exc:  # the scan says so; the reading itself is kept
+                    logger.warning("The scan of the version read by test #%d was not queued: %s", check_id, exc)
 
     def _claim_device_check(self, probe: ProbeIdentity) -> DeviceCheckAssignment | None:
         with self._session_factory() as db:

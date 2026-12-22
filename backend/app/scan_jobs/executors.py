@@ -3,12 +3,13 @@ Scan executors — one strategy per scan type.
 
 Network scans (internal / external) run the plugin engine against a target
 and need a profile. API and IaC scans are driven by an uploaded document
-stored in the job's metadata, and inventory scans by a fleet manager
-connection (Intune…); none of them needs a profile.
+stored in the job's metadata, inventory scans by a fleet manager connection
+(Intune…), and network device scans by what the client's probe read on the
+device; none of them needs a profile.
 
 An executor runs an assignment (``app.scan_jobs.assignment``) and needs no
-database of its own, except the inventory one, which collects through the
-platform's fleet manager connections and so only runs on the platform.
+database of its own, except the inventory and network device ones, which
+work on what the platform holds and so only run on the platform.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from app.scan_jobs.assignment import INVENTORY_CONNECTION_KEY, ScanAssignment
+from app.scan_jobs.assignment import INVENTORY_CONNECTION_KEY, NETWORK_DEVICE_KEY, ScanAssignment
 from app.scanner.engine import ProgressCallback, ScanEngine
 from app.scanner.plugins.base import Finding
 from app.scanner.resources import ScanResources
@@ -193,6 +194,32 @@ class _Steps:
             return None
 
 
+class DeviceAuditor(Protocol):
+    def run(self, workspace_id: int, device_id: int) -> list[Finding]: ...
+
+
+class NetworkDeviceScanExecutor:
+    """Checks the version last read on a network device: known CVEs, end of
+    support. Connects to nothing: the reading is the probe's
+    (app.network_devices.checks), which leads to this scan."""
+
+    # Its findings name the device and its serial number, and need no AI.
+    ai_analysis = False
+    AUDIT_ID = "network_device.audit"
+
+    def __init__(self, audit_factory: Callable[[], DeviceAuditor]) -> None:
+        self._audit_factory = audit_factory
+
+    async def execute(
+        self, assignment: ScanAssignment, resources: ScanResources, progress: ProgressCallback
+    ) -> list[Finding]:
+        device_id = assignment.meta.get(NETWORK_DEVICE_KEY)
+        if not isinstance(device_id, int):
+            raise ValueError("This target is no longer set up as a network device: its version cannot be checked")
+        return await _Steps(progress, 1).run(self.AUDIT_ID, "Version checks", self._audit_factory().run,
+                                             assignment.workspace_id, device_id)
+
+
 def new_api_scanner() -> StandaloneScanner:
     from app.scanner.plugins import api_scanner
 
@@ -213,6 +240,8 @@ def default_executors(
     account_audit_factory: Callable[[], InventoryAuditor] | None = None,
     leak_monitor_factory: Callable[[], LeakMonitor] | None = None,
     protection_factory: Callable[[], ProtectionMonitor] | None = None,
+    *,
+    device_audit_factory: Callable[[], DeviceAuditor],
 ) -> dict[ScanType, ScanExecutor]:
     network = EngineScanExecutor(engine_factory)
     return {
@@ -224,4 +253,5 @@ def default_executors(
             inventory_collector_factory, inventory_audit_factory, directory_collector_factory, account_audit_factory,
             leak_monitor_factory, protection_factory,
         ),
+        ScanType.NETWORK_DEVICE: NetworkDeviceScanExecutor(device_audit_factory),
     }

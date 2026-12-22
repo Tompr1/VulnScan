@@ -23,6 +23,7 @@ from app.discovery.jobs import (
     DiscoveryAlreadyRunningError, NoProbeError, RangeNotAllowedError, request_cancel, serialize, start_discovery,
 )
 from app.scan_jobs import network_scope
+from app.scan_jobs.submission import device_scan_meta
 from app.scanner.client_allowlists import client_policy
 from app.discovery.known_targets import known_targets
 
@@ -521,6 +522,7 @@ def reverify_scan(
     fingerprints = list({f.fingerprint for f in findings if f.fingerprint})
 
     meta = {
+        **device_scan_meta(db, original),
         "reverify_job_id": job_id,
         "reverify_fingerprints": fingerprints,
     }

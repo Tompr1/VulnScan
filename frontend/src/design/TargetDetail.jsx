@@ -46,17 +46,26 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
   useEffect(() => { setData(null); refresh(); }, [refresh]);
   useEffect(() => { if (data) onLoaded?.(data.target, data.name || data.target, folder); }, [data, folder, onLoaded]);
 
+  // A device just read has a new scan: the checks of its version.
+  const readAt = network.device?.identity?.read_at;
+  const lastRead = useRef(undefined);
+  useEffect(() => {
+    if (!network.loaded) { lastRead.current = undefined; return; }
+    if (lastRead.current !== undefined && readAt && readAt !== lastRead.current) refresh();
+    lastRead.current = readAt ?? null;
+  }, [network.loaded, readAt, refresh]);
+
   // Follow a scan in progress.
   const active = data?.summary?.active > 0;
   useEffect(() => {
     if (!active) return;
-    const t = setInterval(refresh, 8000);
+    const t = setInterval(refresh, 4000);
     return () => clearInterval(t);
   }, [active, refresh]);
 
   const trend = useMemo(() => scanTrend(data?.jobs, 15), [data]);
   const findings = useMemo(() => (data?.findings || []).map(f => ({
-    ...adaptFinding(f, data.target), firstSeen: f.first_seen_at, seenIn: f.seen_in,
+    ...adaptFinding(f, data.target), firstSeen: f.first_seen_at, seenIn: f.seen_in, isNew: f.is_new,
   })), [data]);
 
   if (error && !data) {
@@ -73,7 +82,7 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
 
   const cur = data.current;
   const counts = cur?.findings || {};
-  const newOnes = cur && !cur.baseline ? findings.filter(f => f.seenIn === 1) : [];
+  const newOnes = cur && !cur.baseline ? findings.filter(f => f.isNew) : [];
   const shown = sev ? findings.filter(f => f.severity === sev) : findings;
 
   return (
@@ -160,7 +169,7 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
           <div className="card-head">
             <div>
               <div className="card-title">Current exposure</div>
-              <div className="card-sub">{cur ? <>Scan <span className="mono">#{cur.job_id}</span></> : "No completed scan"}</div>
+              <div className="card-sub">{cur ? <>{cur.job_ids.length > 1 ? "Scans" : "Scan"} <span className="mono">{cur.job_ids.map(id => `#${id}`).join(" and ")}</span></> : "No completed scan"}</div>
             </div>
             {cur && <Risk score={cur.max_risk}/>}
           </div>
@@ -286,7 +295,7 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
                     <td><span className="mono" style={{color: "var(--brand-text)"}}>#{j.id}</span></td>
                     <td className="muted" style={{fontSize: 12, whiteSpace: "nowrap"}}>{when(j.created_at)}</td>
                     <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.asset_name || "—"}</td>
-                    <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.profile_name || (j.profile_id ? `#${j.profile_id}` : "—")}</td>
+                    <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.profile_name || (j.profile_id ? `#${j.profile_id}` : j.scan_type === "network_device" ? "Device version" : "—")}</td>
                     <td style={{fontSize: 12, color: "var(--text-2)"}}>{j.runs_on === "probe" ? (j.probe_name || "probe") : "platform"}</td>
                     <td><Status s={j.status}/></td>
                     <td className="mono muted" style={{fontSize: 12, whiteSpace: "nowrap"}}>{formatDuration(j.duration_s)}</td>

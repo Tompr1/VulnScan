@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 from app.core.job_queue import QueueUnavailableError, ScanJobQueue
 from app.db import models
 from app.scan_jobs import network_scope
-from app.scan_jobs.assignment import INVENTORY_CONNECTION_KEY
+from app.scan_jobs.assignment import INVENTORY_CONNECTION_KEY, NETWORK_DEVICE_KEY
+from app.scanner.target import ScanType
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,21 @@ class AssetNotFoundError(LookupError):
 
 class JobNotFoundError(LookupError):
     pass
+
+
+def device_scan_meta(db: Session, original: models.ScanJob) -> dict[str, Any]:
+    """What names the device of a network device scan ({} for other scans).
+    Looked up again: a finished job no longer has its first metadata."""
+    if original.scan_type != ScanType.NETWORK_DEVICE.value:
+        return {}
+    device = (
+        db.query(models.NetworkDevice.id)
+        .join(models.AssetTarget, models.AssetTarget.id == models.NetworkDevice.target_id)
+        .filter(models.AssetTarget.workspace_id == original.workspace_id, models.AssetTarget.target == original.target,
+                models.AssetTarget.asset_id == original.asset_id)
+        .first()
+    )
+    return {NETWORK_DEVICE_KEY: device.id} if device else {}
 
 
 class ScanJobSubmission:
@@ -95,6 +111,10 @@ class ScanJobSubmission:
             created_by_user_id=created_by_user_id,
         ))
 
+    def enqueue_created(self, job: models.ScanJob) -> models.ScanJob:
+        """Queue a job whose row was saved with something else."""
+        return self._enqueue(job)
+
     def rescan(self, workspace_id: int, job_id: int, created_by_user_id: int | None) -> models.ScanJob:
         """Queue a new job with the target, profile and type of an existing one."""
         original = self._db.query(models.ScanJob).filter(
@@ -104,6 +124,7 @@ class ScanJobSubmission:
             raise JobNotFoundError(job_id)
         scan_type = original.scan_type or "internal"
         network_scope.check_scan(self._db, workspace_id, scan_type, original.target, datetime.now(timezone.utc))
+        meta = device_scan_meta(self._db, original)
         return self._save_and_enqueue(models.ScanJob(
             workspace_id=workspace_id,
             target=original.target,
@@ -111,12 +132,17 @@ class ScanJobSubmission:
             status="queued",
             scan_type=scan_type,
             created_by_user_id=created_by_user_id,
+            meta_json=json.dumps(meta) if meta else None,
+            asset_id=original.asset_id if scan_type == ScanType.NETWORK_DEVICE.value else None,
         ))
 
     def _save_and_enqueue(self, job: models.ScanJob) -> models.ScanJob:
         self._db.add(job)
         self._db.commit()
         self._db.refresh(job)
+        return self._enqueue(job)
+
+    def _enqueue(self, job: models.ScanJob) -> models.ScanJob:
         try:
             self._queue.enqueue_scan(job.id)
         except QueueUnavailableError as exc:

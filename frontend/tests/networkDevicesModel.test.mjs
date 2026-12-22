@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, sshCredentials, uptimeText } from "../src/design/networkDevicesModel.js";
+import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, uptimeText } from "../src/design/networkDevicesModel.js";
 
 const CLE = { type: "ssh-ed25519", fingerprint: "SHA256:aaa" };
 const AUTRE = { type: "ssh-ed25519", fingerprint: "SHA256:bbb" };
@@ -57,4 +57,13 @@ test("ce qui n'a pas été lu reste visible comme tel", () => {
   assert.equal(lignes.Version, "7.4.8 (build 2795)");
   assert.equal(lignes["Serial number"], null);
   assert.deepEqual(identityLines(null), []);
+});
+
+test("les versions précédentes, sans celle en place", () => {
+  const v = (version, build = null) => ({ platform_label: "FortiOS", version, build, serial_number: "FGT1", first_read_at: "a", last_read_at: "b" });
+  const versions = [v("7.4.9", "2829"), v("7.4.8", "2795"), v("7.4.7")];
+  assert.deepEqual(pastVersions({ identity: {}, versions }).map(p => p.label), ["FortiOS 7.4.8 (build 2795)", "FortiOS 7.4.7"]);
+  assert.equal(pastVersions({ identity: null, versions }).length, 3);
+  assert.deepEqual(pastVersions({ identity: {}, versions: [v("7.4.9")] }), []);
+  assert.deepEqual(pastVersions(null), []);
 });

@@ -5,7 +5,9 @@ l'agent de la sonde et un vrai serveur SSH.
 """
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import paramiko
 import pytest
@@ -19,7 +21,12 @@ from app.core.auth import require_auth
 from app.core.config import settings
 from app.core.crypto import encrypt_str
 from app.core.workspace_settings import set_client_allowlist
+from app.cve.kev import InMemoryKevCatalog, KevEntry
+from app.cve.matcher import InMemoryCveCatalog
 from app.db import models
+from app.inventory.audit.base import ReferenceData
+from app.inventory.audit.lifecycle import SupportCycle
+from app.network_devices.audit import NetworkDeviceAudit
 from app.network_devices.domain import HostKey
 from app.probe_agent.agent import ProbeAgent, ReportOutbox
 from app.probe_agent.platform import PlatformClient
@@ -27,10 +34,16 @@ from app.probe_agent.reference import RemoteReferenceData
 from app.probes import secrets
 from app.probes.gateway import ProbeGateway
 from app.scan_jobs.assigner import JobAssigner
+from app.scan_jobs.executors import NetworkDeviceScanExecutor
+from app.scan_jobs.filtering import FindingFilterPolicy
+from app.scan_jobs.processing import FindingProcessor
 from app.scan_jobs.repository import SqlScanJobRepository
+from app.scan_jobs.runner import ScanJobRunner
+from app.scan_jobs.submission import ScanJobSubmission
 from app.scanner.client_allowlists import SqlClientAllowlists
 from app.scanner.sql_resources import SqlCredentialVault
-from tests.fakes import SpyCancellationSignal, SpyJobQueue
+from app.scanner.target import ScanType
+from tests.fakes import SpyCancellationSignal, SpyGraph, SpyJobQueue, SpyNotifier, StubAiTrigger, no_compliance
 from tests.ssh_server import Console, SshServer
 
 pytestmark = pytest.mark.integration
@@ -85,7 +98,7 @@ def banc(session_factory, db, workspace, session_de, monkeypatch, tmp_path):
         session_factory,
         JobAssigner(SqlScanJobRepository(session_factory), lambda ws: SqlCredentialVault(session_factory, ws),
                     SqlClientAllowlists(session_factory, platform_default="")),
-        SpyJobQueue(), SpyCancellationSignal(), lambda: datetime.now(timezone.utc), timedelta(hours=24),
+        file := SpyJobQueue(), SpyCancellationSignal(), lambda: datetime.now(timezone.utc), timedelta(hours=24),
     )
 
     def test_db():
@@ -102,7 +115,7 @@ def banc(session_factory, db, workspace, session_de, monkeypatch, tmp_path):
     agent = ProbeAgent(client, RemoteReferenceData(client, tmp_path / "ref"), lambda *a: {},
                        ReportOutbox(tmp_path / "outbox"), wait_seconds=0)
     banc.sonde = lambda: asyncio.run(agent.run_once())
-    banc.client_sonde = client
+    banc.client_sonde, banc.file, banc.sessions = client, file, session_factory
     return banc
 
 
@@ -182,6 +195,105 @@ def test_la_version_est_lue_et_gardee(banc, db):
 
     # Un autre port : peut-être un autre équipement.
     assert banc.declarer(ssh_port=2222).json()["identity"] is None
+
+
+def lire_version(banc, db, texte):
+    """La sonde lit un équipement qui répond ``texte`` à la première commande."""
+    with SshServer([CLE], console=Console(dialogue=[("get system status\n", texte)], invite="fw-siege # ")) as fw:
+        db.query(models.NetworkDevice).update({"ssh_port": fw.port})
+        db.commit()
+        banc.tester(banc.lire()["id"])
+        banc.sonde()
+    return banc.lire()
+
+
+def executer(banc, job_id):
+    """Le worker de la plateforme, avec de vraies fiches NVD."""
+    sf = banc.sessions
+    fiches = json.loads((Path(__file__).parents[1] / "data/nvd/network_devices.json").read_text())
+    reference = ReferenceData(
+        SimpleNamespace(cycles=lambda produit: [SupportCycle("7.4", support_ends_on=date(2028, 11, 11))]),
+        InMemoryCveCatalog.from_flattened(fiches), InMemoryKevCatalog([KevEntry("CVE-2025-59718")]))
+    executor = NetworkDeviceScanExecutor(lambda: NetworkDeviceAudit(sf, lambda: reference, lambda: date(2026, 12, 22)))
+    ScanJobRunner(
+        repository=SqlScanJobRepository(sf), executors={ScanType.NETWORK_DEVICE: executor},
+        processor_factory=lambda job, profile: FindingProcessor(FindingFilterPolicy(), no_compliance),
+        notifier=SpyNotifier(), graph_factory=SpyGraph, ai_trigger=StubAiTrigger(),
+    ).run(job_id)
+
+
+def test_la_lecture_mene_au_scan_de_la_version(banc, db):
+    banc.declarer()
+    approuver_directement(db)
+    lire_version(banc, db, VERSION[1])
+
+    [job_id] = banc.file.scans
+    job = db.get(models.ScanJob, job_id)
+    assert (job.scan_type, job.target, job.asset_id, job.profile_id, job.status, job.runs_on) == (
+        "network_device", "127.0.0.1", 70, None, "queued", "platform")
+    assert job.created_by_user_id == db.query(models.DeviceCheck).one().created_by_user_id
+
+    executer(banc, job_id)
+    db.expire_all()
+
+    assert db.get(models.ScanJob, job_id).status == "done"
+    constats = {f.plugin_id: f for f in db.query(models.Finding).filter_by(job_id=job_id)}
+    assert set(constats) == {"network_device.identity", "network_device.os_vulnerable"}
+    faille = constats["network_device.os_vulnerable"]
+    assert (faille.severity, faille.is_kev, faille.target) == ("critical", True, "127.0.0.1")
+    assert {c.cve for c in db.query(models.FindingCve).filter_by(finding_id=faille.id)} == {"CVE-2025-59718", "CVE-2025-25253"}
+
+    # Relancer ce scan revérifie la même version ; sans équipement, il le dit.
+    relance = ScanJobSubmission(db, banc.file).rescan(1, job_id, None)
+    assert (json.loads(relance.meta_json), relance.asset_id) == ({"network_device_id": banc.lire()["id"]}, 70)
+    executer(banc, relance.id)
+    db.expire_all()
+    assert db.query(models.Finding).filter_by(job_id=relance.id).count() == 2
+    banc.api.delete(f"/assets/devices/{banc.lire()['id']}")
+    relance = ScanJobSubmission(db, banc.file).rescan(1, job_id, None)
+    executer(banc, relance.id)
+    db.expire_all()
+    relance = db.get(models.ScanJob, relance.id)
+    assert relance.status == "failed" and "no longer set up as a network device" in relance.meta_json
+
+
+def test_la_file_indisponible_ne_perd_pas_la_lecture(banc, db):
+    banc.declarer()
+    approuver_directement(db)
+    banc.file.available = False
+
+    lu = lire_version(banc, db, VERSION[1])
+
+    assert (lu["check"]["outcome"], lu["identity"]["version"]) == ("connected", "7.4.8")
+    assert db.query(models.ScanJob).filter_by(scan_type="network_device").one().status == "failed"
+
+
+def test_l_historique_garde_une_ligne_par_version(banc, db):
+    banc.declarer()
+    approuver_directement(db)
+    lire_version(banc, db, VERSION[1])
+    lire_version(banc, db, VERSION[1].replace("Serial-Number: FGT60F1\r\n", ""))  # numéro non montré : même équipement
+    versions = lire_version(banc, db, VERSION[1].replace("v7.4.8,build2795", "v7.4.9,build2829"))["versions"]
+
+    assert [(v["version"], v["build"], v["serial_number"]) for v in versions] == [
+        ("7.4.9", "2829", "FGT60F1"), ("7.4.8", "2795", "FGT60F1")]
+    assert versions[1]["first_read_at"] < versions[1]["last_read_at"] < versions[0]["first_read_at"]
+
+    # Un autre port oublie l'identité, pas l'historique ; retirer l'équipement, si.
+    device = banc.declarer(ssh_port=2222).json()
+    assert device["identity"] is None and len(device["versions"]) == 2
+    banc.api.delete(f"/assets/devices/{device['id']}")
+    assert db.query(models.NetworkDeviceVersion).count() == 0
+
+
+def test_une_connexion_sans_version_ne_lance_pas_de_scan(banc, db):
+    with SshServer([CLE]) as fw:
+        device = banc.declarer(ssh_port=fw.port).json()
+        approuver_directement(db)
+        banc.tester(device["id"])
+        banc.sonde()
+
+    assert banc.lire()["identity"] is None and banc.file.scans == []
 
 
 def test_une_autre_cle_approuvee_oublie_la_version(banc, db):
