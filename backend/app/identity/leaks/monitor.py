@@ -27,7 +27,7 @@ from app.identity.leaks.source import LeakSource, LeakSourceError
 logger = logging.getLogger(__name__)
 
 SessionFactory = Callable[[], Session]
-NO_SOURCE = ("No leak provider is configured: add a Have I Been Pwned API key or h8mail provider keys "
+NO_SOURCE = ("No leak provider is configured: add an XposedOrNot API key or h8mail provider keys "
              "in Root > leak sources.")
 _MAX_STATUS_MESSAGE = 2000
 

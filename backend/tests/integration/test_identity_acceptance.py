@@ -1,11 +1,11 @@
 """
 Recette of the directory account audit (phases 1 to 6) on a test tenant.
 
-The client's Microsoft 365 tenant and Have I Been Pwned are faked at the
-network level (tests/fakes.py: FakeMicrosoftTenant, FakeHibp, FakeInternet);
+The client's Microsoft 365 tenant and XposedOrNot are faked at the
+network level (tests/fakes.py: FakeMicrosoftTenant, FakeXposedOrNot, FakeInternet);
 everything else is the production code with its default wiring: the keys
 and the app secret are typed through the API, stored encrypted, read back by
-the inventory job, which calls Graph and HIBP through the real clients.
+the inventory job, which calls Graph and XposedOrNot through the real clients.
 Dates are relative to now, as the audit rules compare with the real clock.
 """
 from datetime import datetime, timedelta, timezone
@@ -41,7 +41,9 @@ from app.scan_jobs.processing import FindingProcessor
 from app.scan_jobs.repository import SqlScanJobRepository
 from app.scan_jobs.runner import ScanJobRunner
 from app.scanner.target import ScanType
-from tests.fakes import FakeHibp, FakeInternet, FakeMicrosoftTenant, SpyGraph, SpyJobQueue, SpyNotifier, StubAiTrigger, no_compliance
+from tests.fakes import (
+    FakeInternet, FakeMicrosoftTenant, FakeXposedOrNot, SpyGraph, SpyJobQueue, SpyNotifier, StubAiTrigger, no_compliance,
+)
 from tests.unit.identity import entra_fixtures as efx
 from tests.unit.identity import leak_fixtures as lfx
 
@@ -49,7 +51,7 @@ NOW = datetime.now(timezone.utc)
 TENANT_ID = "7c1e5d2a-4b3f-4a8e-9d6c-0123456789ab"
 CLIENT_ID = "2f9a8b7c-6d5e-4f3a-8b2c-abcdef012345"
 SECRET = "Q~recette.secret.value"
-HIBP_KEY = "0123456789abcdef0123456789abcdef"
+XON_KEY = "0123456789abcdef0123456789abcdef"
 PORTAL = "https://v0cday.example"
 
 
@@ -115,11 +117,11 @@ def contoso(**changes) -> FakeMicrosoftTenant:
     return tenant
 
 
-def hibp(**changes) -> FakeHibp:
-    service = FakeHibp(
-        HIBP_KEY, catalog=lfx.CATALOG, verified_domains={"contoso.com"},
-        breached_domains={"contoso.com": {"j.martin": ["RecentSaaS"], "pierre": ["Newsletter"], "ancien": ["Adobe"]}},
-        stealer_logs={"contoso.com": {"j.martin": ["login.microsoftonline.com", "netflix.com"]}},
+def xposedornot(**changes) -> FakeXposedOrNot:
+    service = FakeXposedOrNot(
+        XON_KEY, catalog=lfx.CATALOG, verified_domains={"contoso.com"},
+        breached_domains={"contoso.com": {"j.martin": ["RecentSaaS", "AlienStealerLogs"], "pierre": ["Newsletter"],
+                                          "ancien": ["Adobe"]}},
     )
     for name, value in changes.items():
         setattr(service, name, value)
@@ -159,9 +161,9 @@ def recette(session_factory, db, workspace, monkeypatch):
 
 
 def onboard(api) -> int:
-    """Root types the HIBP key; the client admin adds the tenant with both options."""
+    """Root types the XposedOrNot key; the client admin adds the tenant with both options."""
     api.as_root()
-    assert api.put("/settings/leak-sources", json={"hibp_api_key": HIBP_KEY}).status_code == 200
+    assert api.put("/settings/leak-sources", json={"xposedornot_api_key": XON_KEY}).status_code == 200
     api.as_client_admin()
     created = api.post("/inventory/connections", json={
         "name": "Contoso", "tenant_id": TENANT_ID, "client_id": CLIENT_ID, "client_secret": SECRET,
@@ -195,13 +197,13 @@ def run_sync(api, session_factory, connection_id) -> tuple[int, SpyNotifier]:
 
 @pytest.fixture
 def synced(recette, session_factory, db):
-    tenant, hibp_service = contoso(), hibp()
-    internet = recette.internet(tenant, hibp_service)
+    tenant, xon_service = contoso(), xposedornot()
+    internet = recette.internet(tenant, xon_service)
     connection_id = onboard(recette)
     job_id, notifier = run_sync(recette, session_factory, connection_id)
     db.expire_all()
     return {"api": recette, "connection": connection_id, "job": job_id, "notifier": notifier,
-            "tenant": tenant, "hibp": hibp_service, "internet": internet}
+            "tenant": tenant, "xposedornot": xon_service, "internet": internet}
 
 
 def accounts_by_upn(api):
@@ -211,7 +213,7 @@ def accounts_by_upn(api):
 # ── Onboarding ────────────────────────────────────────────────────────────────
 
 def test_le_test_de_connexion_confirme_chaque_lecture_et_le_p2(recette):
-    recette.internet(contoso(), hibp())
+    recette.internet(contoso(), xposedornot())
     connection_id = onboard(recette)
 
     answer = recette.post(f"/inventory/connections/{connection_id}/test").json()
@@ -224,7 +226,7 @@ def test_le_test_de_connexion_confirme_chaque_lecture_et_le_p2(recette):
 
 
 def test_un_secret_faux_est_dit_au_test_de_connexion(recette):
-    recette.internet(contoso(client_secret="autre"), hibp())
+    recette.internet(contoso(client_secret="autre"), xposedornot())
     connection_id = onboard(recette)
 
     answer = recette.post(f"/inventory/connections/{connection_id}/test")
@@ -234,7 +236,7 @@ def test_un_secret_faux_est_dit_au_test_de_connexion(recette):
 
 def test_sans_p1_ni_permissions_optionnelles_le_test_dit_quoi_accorder(recette):
     recette.internet(contoso(premium=False, skus=[efx.sku("O365_BUSINESS_PREMIUM", efx.EXCHANGE_PLAN)],
-                             denied={"/directoryRoles", "/users/*"}), hibp())
+                             denied={"/directoryRoles", "/users/*"}), xposedornot())
     connection_id = onboard(recette)
 
     answer = recette.post(f"/inventory/connections/{connection_id}/test").json()
@@ -299,7 +301,7 @@ def test_la_fiche_d_un_compte_relie_problemes_fuites_et_appareils(synced, db):
     rules = {i["rule"] for i in detail["issues"]}
     assert {"admin_without_mfa", "infostealer_credentials", "account_inactive", "account_in_breach"} <= rules
     assert sorted((leak["title"], leak["kind"]) for leak in detail["leaks"]) == [
-        ("Infostealer logs (HIBP)", "stealer_log"), ("Recent SaaS", "breach")]
+        ("AlienStealerLogs", "stealer_log"), ("RecentSaaS", "breach")]
     assert [d["name"] for d in detail["devices"]] == ["PC-COMPTA-04"]
     assert [r["name"] for r in detail["roles"]] == ["Helpdesk Administrator"]
     assert detail["last_audit_at"] is not None
@@ -314,30 +316,30 @@ def test_l_alerte_du_premier_audit_pointe_vers_les_fiches_de_comptes(synced, db)
     assert links["j.martin@contoso.com"] == f"{PORTAL}/#/c/1/identities/{jeanne['id']}"
 
 
-def test_rien_de_secret_ne_sort_vers_hibp_ni_en_base(synced, db):
-    hibp_paths = synced["hibp"].paths()
+def test_rien_de_secret_ne_sort_vers_xposedornot_ni_en_base(synced, db):
+    service = synced["xposedornot"]
 
-    assert all(not p.startswith("/breachedaccount") for p in hibp_paths), "searched by domain, never account by account"
-    assert {"/breachedDomain/contoso.com", "/stealerLogsByEmailDomain/contoso.com"} <= set(hibp_paths)
+    assert service.paths() == ["/breaches", "/domain-breaches/"], "one call for every domain, never account by account"
+    assert all(r.content == b"" and "contoso" not in str(r.url) for r in service.requests)
     stored = [str(vars(row)) for row in db.query(models.PlatformSetting)]
-    assert any("leak_sources" in row for row in stored) and not any(HIBP_KEY in row for row in stored)
+    assert any("leak_sources" in row for row in stored) and not any(XON_KEY in row for row in stored)
     assert SECRET not in db.get(models.InventoryConnection, synced["connection"]).client_secret_enc
 
 
 # ── Root ──────────────────────────────────────────────────────────────────────
 
-def test_root_voit_l_abonnement_hibp_et_les_domaines_clients_verifies(synced):
+def test_root_voit_la_cle_acceptee_et_les_domaines_clients_verifies(synced):
     api = synced["api"]
     api.as_root()
 
     check = api.post("/settings/leak-sources/check").json()
 
-    assert check["hibp"]["ok"] is True and check["hibp"]["account"]["includes_stealer_logs"] is True
+    assert check["xposedornot"]["ok"] is True and check["xposedornot"]["verified_domains"] == ["contoso.com"]
     assert check["domains"] == [{"domain": "contoso.com", "clients": ["main"], "verified": True}]
 
 
 def test_un_domaine_non_verifie_rend_la_verification_partielle_sans_perdre_le_reste(recette, session_factory, db):
-    recette.internet(contoso(), hibp(verified_domains=set()))
+    recette.internet(contoso(), xposedornot(verified_domains=set()))
     connection_id = onboard(recette)
 
     job_id, _ = run_sync(recette, session_factory, connection_id)
@@ -346,14 +348,14 @@ def test_un_domaine_non_verifie_rend_la_verification_partielle_sans_perdre_le_re
     connection = db.get(models.InventoryConnection, connection_id)
     assert db.get(models.ScanJob, job_id).status == "done"
     assert connection.leak_check_status == "partial" and "contoso.com" in connection.leak_check_message
-    assert connection.protection_check_status == "ok", "Microsoft's detections do not depend on HIBP"
+    assert connection.protection_check_status == "ok", "Microsoft's detections do not depend on XposedOrNot"
     recette.as_root()
     assert recette.post("/settings/leak-sources/check").json()["domains"][0]["verified"] is False
 
 
 def test_un_tenant_sans_p2_n_interroge_pas_identity_protection(recette, session_factory, db):
     tenant = contoso(skus=[efx.BUSINESS_PREMIUM])
-    recette.internet(tenant, hibp())
+    recette.internet(tenant, xposedornot())
     connection_id = onboard(recette)
 
     run_sync(recette, session_factory, connection_id)

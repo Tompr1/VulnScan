@@ -749,8 +749,8 @@ function ConnectionsModal({ close }) {
                        onChange={e => update("check_leaks", e.target.checked)} style={{marginTop: 4}}/>
                 <span>
                   Also check the <strong>mail domains</strong> of these accounts for <strong>data leaks</strong> and infostealer logs,
-                  with the providers set in Root (Have I Been Pwned, h8mail). The domains are sent to these providers;
-                  with HIBP, each domain must be verified in the HIBP dashboard.
+                  with the providers set in Root (XposedOrNot, h8mail). The domains are sent to the h8mail providers;
+                  with XposedOrNot, each domain must be verified in the XposedOrNot dashboard.
                 </span>
               </label>
               <div style={{display: "flex", justifyContent: "flex-end"}}>

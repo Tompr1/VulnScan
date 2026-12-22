@@ -1,16 +1,16 @@
 """
-Root's check of the leak providers: does the HIBP key work, which plan is
-it, and which client domains are verified in its dashboard — an unverified
-domain is refused by the domain search, so it is the first thing to fix.
+Root's check of the leak providers: does the XposedOrNot key work and which
+client domains are verified on its account — nothing is returned for an
+unverified domain, so it is the first thing to fix.
 
 The domains are those of the connections monitoring leaks, with the
-clients they belong to. Nothing is searched here: only the account's
-details are read (no client domain is sent to HIBP by this check).
+clients they belong to. None is sent to XposedOrNot: the key alone gives its
+verified domains. The check counts in the key's quota (50 requests a day).
 """
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -18,9 +18,9 @@ from sqlalchemy.orm import Session
 from app.db import models
 from app.identity.leaks.config import LeakSourceKeys
 from app.identity.leaks.h8mail import PROVIDER_KEYS, h8mail_installed
-from app.identity.leaks.hibp import HibpAccount, HibpClient, hibp_account
 from app.identity.leaks.repository import monitored_domains_of
 from app.identity.leaks.source import LeakSourceError
+from app.identity.leaks.xposedornot import XposedOrNotClient
 
 
 def monitoring_connections(db: Session) -> list[tuple[models.InventoryConnection, str]]:
@@ -37,29 +37,24 @@ def monitoring_connections(db: Session) -> list[tuple[models.InventoryConnection
 def check_leak_sources(
     db: Session,
     keys: LeakSourceKeys,
-    account_of: Callable[[str], HibpAccount] = lambda key: hibp_account(HibpClient(key)),
+    verified_domains_of: Callable[[str], Collection[str]] = lambda key: XposedOrNotClient(key).domain_breaches().verified_domains,
     installed: Callable[[], bool] = h8mail_installed,
 ) -> dict[str, Any]:
-    hibp: dict[str, Any] = {"configured": bool(keys.hibp_api_key), "ok": None, "message": None, "account": None}
+    xposedornot: dict[str, Any] = {"configured": bool(keys.xposedornot_api_key), "ok": None, "message": None, "verified_domains": []}
     verified: set[str] | None = None
-    if keys.hibp_api_key:
+    if keys.xposedornot_api_key:
         try:
-            account = account_of(keys.hibp_api_key)
+            verified = set(verified_domains_of(keys.xposedornot_api_key))
         except LeakSourceError as exc:
-            hibp.update(ok=False, message=str(exc))
+            xposedornot.update(ok=False, message=str(exc))
         else:
-            verified = set(account.verified_domains)
-            hibp.update(ok=True, account={
-                "subscription": account.subscription, "subscribed_until": account.subscribed_until,
-                "includes_stealer_logs": account.includes_stealer_logs,
-                "max_breached_accounts": account.max_breached_accounts, "verified_domains": list(account.verified_domains),
-            })
+            xposedornot.update(ok=True, verified_domains=sorted(verified))
     clients: dict[str, set[str]] = defaultdict(set)
     for connection, client in monitoring_connections(db):
         for domain in monitored_domains_of(db, connection.id):
             clients[domain].add(client)
     return {
-        "hibp": hibp,
+        "xposedornot": xposedornot,
         "h8mail": {"installed": installed(), "providers": [name for name in PROVIDER_KEYS if keys.h8mail.get(name)]},
         "domains": [
             {"domain": domain, "clients": sorted(names), "verified": None if verified is None else domain in verified}

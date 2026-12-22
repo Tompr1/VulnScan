@@ -57,10 +57,10 @@ def test_des_roles_illisibles_ne_donnent_pas_zero_administrateur():
 
 def test_les_comptes_exposes_combinent_fuites_infostealers_et_entra_id_protection():
     exposures = [
-        LeakExposure("user1@contoso.com", "hibp", "Adobe", "Adobe", password_exposed=False),
-        LeakExposure("user2@contoso.com", "hibp", "stealer_logs", "Stealer", kind=ExposureKind.STEALER_LOG, password_exposed=True),
-        LeakExposure("user5@contoso.com", "hibp", "Adobe", "Adobe", password_exposed=True),  # disabled: not counted
-        LeakExposure("ancien@contoso.com", "hibp", "Adobe", "Adobe"),
+        LeakExposure("user1@contoso.com", "xposedornot", "Adobe", "Adobe", password_exposed=False),
+        LeakExposure("user2@contoso.com", "xposedornot", "AlienStealerLogs", "Stealer", kind=ExposureKind.STEALER_LOG, password_exposed=True),
+        LeakExposure("user5@contoso.com", "xposedornot", "Adobe", "Adobe", password_exposed=True),  # disabled: not counted
+        LeakExposure("ancien@contoso.com", "xposedornot", "Adobe", "Adobe"),
     ]
     detections = [LeakedCredentialDetection("d1", "u3", "user3@contoso.com", AT, "atRisk"),
                   LeakedCredentialDetection("d2", "u4", "user4@contoso.com", AT, "remediated")]

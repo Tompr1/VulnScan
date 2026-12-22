@@ -694,7 +694,7 @@ class LeakExposure(Base):
     workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
     connection_id: Mapped[int] = mapped_column(ForeignKey("inventory_connections.id", ondelete="CASCADE"), index=True)
     email: Mapped[str] = mapped_column(String(255), index=True)
-    source: Mapped[str] = mapped_column(String(32))  # hibp, snusbase, dehashed…
+    source: Mapped[str] = mapped_column(String(32))  # xposedornot, snusbase, dehashed…
     leak: Mapped[str] = mapped_column(String(255))  # the provider's id of the leak
     title: Mapped[str] = mapped_column(String(512))
     kind: Mapped[str] = mapped_column(String(16), default="breach")  # breach | stealer_log

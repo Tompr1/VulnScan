@@ -23,12 +23,12 @@ def account(**overrides):
 
 
 def breach(email="j.martin@contoso.com", leak="Adobe", leaked_on=date(2026, 9, 1), password=True, **values):
-    return LeakExposure(email, values.pop("source", "hibp"), leak, values.pop("title", leak), leaked_on=leaked_on,
+    return LeakExposure(email, values.pop("source", "xposedornot"), leak, values.pop("title", leak), leaked_on=leaked_on,
                         password_exposed=password, **values)
 
 
-def stolen(email="j.martin@contoso.com", websites=("netflix.com",), source="hibp", leak="stealer_logs"):
-    return LeakExposure(email, source, leak, "Infostealer logs (HIBP)", kind=ExposureKind.STEALER_LOG,
+def stolen(email="j.martin@contoso.com", websites=("netflix.com",), source="xposedornot", leak="AlienStealerLogs"):
+    return LeakExposure(email, source, leak, "AlienStealerLogs", kind=ExposureKind.STEALER_LOG,
                         password_exposed=True, websites=websites)
 
 
@@ -66,12 +66,12 @@ def test_une_fuite_critique_dit_les_deux_dates_et_sa_source():
 
     assert "2026-09-01" in issue.description and "2026-06-01" in issue.description
     assert dict(issue.evidence) == {
-        "Addresses": "j.martin@contoso.com", "Leak": "Adobe (hibp)", "Leaked on": "2026-09-01",
+        "Addresses": "j.martin@contoso.com", "Leak": "Adobe (xposedornot)", "Leaked on": "2026-09-01",
         "Published by the provider": "2026-10-02", "Leaked data": "Email addresses, Passwords",
         "Password or hash leaked": "yes", "Account password last changed": "2026-06-01",
     }
-    assert issue.references == ("https://haveibeenpwned.com",)
-    assert issue.subject == "hibp:Adobe", "the leak identifies the issue: a new leak is a new alert"
+    assert issue.references == ("https://xposedornot.com",)
+    assert issue.subject == "xposedornot:Adobe", "the leak identifies the issue: a new leak is a new alert"
 
 
 def test_une_meme_fuite_sur_deux_adresses_du_compte_donne_un_seul_constat():
@@ -84,7 +84,7 @@ def test_une_meme_fuite_sur_deux_adresses_du_compte_donne_un_seul_constat():
 def test_deux_fuites_donnent_deux_constats():
     found = issues(BreachRule(), account(), breach(leak="Adobe"), breach(leak="RecentSaaS"))
 
-    assert [i.subject for i in found] == ["hibp:Adobe", "hibp:RecentSaaS"]
+    assert [i.subject for i in found] == ["xposedornot:Adobe", "xposedornot:RecentSaaS"]
 
 
 def test_l_adresse_d_un_administrateur_sans_mot_de_passe_est_moyenne():
@@ -113,7 +113,7 @@ def test_un_fournisseur_sans_reference_n_en_donne_pas():
 def test_un_infostealer_est_critique_et_signale_la_connexion_microsoft_capturee():
     [issue] = issues(InfostealerRule(), account(), stolen(websites=("netflix.com", "login.microsoftonline.com")))
 
-    assert (issue.rule, issue.severity, issue.subject) == ("infostealer_credentials", "critical", "hibp:stealer_logs")
+    assert (issue.rule, issue.severity, issue.subject) == ("infostealer_credentials", "critical", "xposedornot:AlienStealerLogs")
     assert dict(issue.evidence)["Microsoft 365 or company sign-in captured"] == "login.microsoftonline.com"
     assert "Microsoft 365 or company sign-in included" in issue.description
 

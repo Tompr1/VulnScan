@@ -247,7 +247,7 @@ async def test_les_fuites_sont_verifiees_apres_la_collecte_des_comptes_et_avant_
 async def test_une_verification_des_fuites_en_echec_n_empeche_pas_l_audit_des_comptes():
     calls = []
 
-    calls, events, findings = await run_with_leaks(StubDirectory(calls), StubLeaks(calls, error=RuntimeError("HIBP down")))
+    calls, events, findings = await run_with_leaks(StubDirectory(calls), StubLeaks(calls, error=RuntimeError("XposedOrNot down")))
 
     assert (2, 5, "identity.leaks", "error") in events
     assert findings == [DEVICE_ISSUE, ACCOUNT_ISSUE]

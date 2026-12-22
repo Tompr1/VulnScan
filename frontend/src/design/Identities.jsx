@@ -452,7 +452,7 @@ function AccountLeaks({ leaks, detections }) {
           </div>
         </div>
       )}
-      <div className="muted" style={{fontSize: 11.5}}>No password is ever stored: only whether the leak exposed one. Breach data from Have I Been Pwned (CC BY 4.0).</div>
+      <div className="muted" style={{fontSize: 11.5}}>No password is ever stored: only whether the leak exposed one. Breach data from XposedOrNot and the h8mail providers.</div>
     </div>
   );
 }

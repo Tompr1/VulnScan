@@ -382,7 +382,7 @@ def donnees(db, workspace, tmp_path):
         models.BusinessContext(workspace_id=VOISIN, network_zone_id=V.zone, source="manual", exposure="internet",
                                business_service="dmz-voisin"),
         models.LeakExposure(workspace_id=VOISIN, connection_id=V.connexion, email="compta@voisin.example",
-                            source="hibp", leak="fuite-voisin", title="Fuite voisin", password_exposed=True),
+                            source="xposedornot", leak="fuite-voisin", title="Fuite voisin", password_exposed=True),
         models.CredentialRiskDetection(workspace_id=VOISIN, connection_id=V.connexion, detection_id="det-voisin",
                                        user_external_id="u-1", user_principal_name="compta@voisin.example",
                                        risk_state="atRisk", detected_at=maintenant),

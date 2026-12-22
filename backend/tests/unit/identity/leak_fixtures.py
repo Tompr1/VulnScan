@@ -1,9 +1,9 @@
 """
 Leak provider payloads shaped like the real ones.
 
-- HIBP: breach model rows as GET /api/v3/breaches returns them (fields
-  checked against the live catalog), domain search and stealer log
-  answers as documented (alias -> breach names / websites).
+- XposedOrNot: catalog rows as GET /v1/breaches returns them (fields
+  checked against the live catalog), domain breaches as documented and as
+  its public source code builds them.
 - h8mail: a JSON file produced by h8mail 2.5.6's own save_results_json
   from what its Snusbase and Leak-Lookup modules append in domain mode
   (an address written once, a repeated database as "N/A", Leak-Lookup
@@ -14,30 +14,40 @@ from collections.abc import Callable
 import httpx
 
 ADOBE = {
-    "Name": "Adobe", "Title": "Adobe", "Domain": "adobe.com", "BreachDate": "2013-10-04",
-    "AddedDate": "2013-12-04T00:00:00Z", "ModifiedDate": "2022-05-15T23:52:49Z", "PwnCount": 152445165,
-    "Description": "In October 2013, 153 million Adobe accounts were breached…",
-    "DataClasses": ["Email addresses", "Password hints", "Passwords", "Usernames"],
-    "IsVerified": True, "IsFabricated": False, "IsSensitive": False, "IsRetired": False, "IsSpamList": False,
-    "IsMalware": False, "IsSubscriptionFree": False, "IsStealerLog": False, "LogoPath": "https://…/Adobe.png",
+    "breachID": "Adobe", "breachedDate": "2013-10-04T00:00:00+00:00", "addedDate": "2023-01-15T10:20:30+00:00",
+    "domain": "adobe.com", "industry": "Information Technology", "logo": "https://xposedornot.com/static/logos/Adobe.png",
+    "passwordRisk": "easytocrack", "searchable": True, "sensitive": False, "verified": True, "breachType": "DataBreach",
+    "exposedData": ["Email addresses", "Usernames", "Passwords"], "exposedRecords": 152375851,
+    "exposureDescription": "In October 2013, 153 million Adobe accounts were breached…", "referenceURL": "",
 }
-RECENT_SAAS = {**ADOBE, "Name": "RecentSaaS", "Title": "Recent SaaS", "BreachDate": "2026-09-01",
-               "AddedDate": "2026-10-02T08:00:00Z", "DataClasses": ["Email addresses", "Passwords"]}
-NEWSLETTER = {**ADOBE, "Name": "Newsletter", "Title": "Newsletter", "BreachDate": "2024-02-01",
-              "DataClasses": ["Email addresses", "Names", "Phone numbers"]}
-SPAM_LIST = {**ADOBE, "Name": "SpamList", "Title": "Spam list", "IsSpamList": True, "DataClasses": ["Email addresses"]}
-STEALER_CORPUS = {**ADOBE, "Name": "AlienStealerLogs", "Title": "Alien Stealer Logs", "BreachDate": "2025-02-15",
-                  "DataClasses": ["Email addresses", "Passwords"], "IsStealerLog": True}
-CATALOG = [ADOBE, RECENT_SAAS, NEWSLETTER, SPAM_LIST, STEALER_CORPUS]
+RECENT_SAAS = {**ADOBE, "breachID": "RecentSaaS", "breachedDate": "2026-09-01T00:00:00+00:00",
+               "addedDate": "2026-10-02T08:00:00+00:00", "exposedData": ["Email addresses", "Passwords"]}
+NEWSLETTER = {**ADOBE, "breachID": "Newsletter", "breachedDate": "2024-02-01T00:00:00+00:00", "passwordRisk": "unknown",
+              "exposedData": ["Email addresses", "Names", "Phone numbers"]}
+STEALER_CORPUS = {**ADOBE, "breachID": "AlienStealerLogs", "breachedDate": "2025-02-15T00:00:00+00:00",
+                  "passwordRisk": "plaintext", "breachType": "StealerLogs", "exposedData": ["Email addresses", "Passwords"]}
+CATALOG = [ADOBE, RECENT_SAAS, NEWSLETTER, STEALER_CORPUS]
 
 DOMAIN_SEARCH = {
-    "j.martin": ["Adobe", "RecentSaaS", "SpamList"],
-    "admin": ["Newsletter", "AlienStealerLogs"],
+    "j.martin": ["Adobe", "RecentSaaS", "AlienStealerLogs"],
+    "admin": ["Newsletter"],
     "ancien": ["Adobe"],
 }
-STEALER_LOGS = {"j.martin": ["login.microsoftonline.com", "netflix.com"]}
-PRO = {"SubscriptionName": "Pro 1", "IncludesStealerLogs": True, "Rpm": 50}
-BASIC = {"SubscriptionName": "Pwned 1", "IncludesStealerLogs": False, "Rpm": 10}
+
+
+def domain_breaches(found: dict[str, dict[str, list[str]]]) -> dict:
+    """The answer of POST /v1/domain-breaches/ for {verified domain: {alias: breaches}}."""
+    details = [{"email": f"{alias}@{domain}", "domain": domain, "breach": name}
+               for domain, aliases in found.items() for alias, names in aliases.items() for name in names]
+    names = [row["breach"] for row in details]
+    return {"status": "success", "metrics": {
+        "Yearly_Metrics": {"2025": 0, "2026": len(details)},
+        "Domain_Summary": {domain: sum(row["domain"] == domain for row in details) for domain in found},
+        "Breach_Summary": {name: names.count(name) for name in names},
+        "Breaches_Details": details,
+        "Top10_Breaches": {name: names.count(name) for name in names},
+        "Detailed_Breach_Info": {},
+    }}
 
 H8MAIL_RESULTS = {"targets": [{"target": "contoso.com", "pwn_num": 0, "data": [
     ["SNUS_RELATED:j.martin@contoso.com", "SNUS_PASSWORD:Winter2024!", "SNUS_NAME:X", "SNUS_SOURCE:canva_2019"],
@@ -48,7 +58,7 @@ H8MAIL_RESULTS = {"targets": [{"target": "contoso.com", "pwn_num": 0, "data": [
 ]}]}
 
 
-class FakeHibp:
+class FakeXposedOrNot:
     """httpx.MockTransport handler: {path: response, list of responses or callable}."""
 
     def __init__(self, routes: dict[str, object]):
@@ -57,7 +67,7 @@ class FakeHibp:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        path = request.url.path.removeprefix("/api/v3")
+        path = request.url.path.removeprefix("/v1")
         route = self.routes.get(path)
         if route is None:
             return httpx.Response(404)
@@ -68,18 +78,16 @@ class FakeHibp:
         return route
 
     def paths(self) -> list[str]:
-        return [r.url.path.removeprefix("/api/v3") for r in self.requests]
+        return [r.url.path.removeprefix("/v1") for r in self.requests]
 
 
 def ok(body) -> httpx.Response:
     return httpx.Response(200, json=body)
 
 
-def hibp(domain_search=None, stealer_logs=None, status=PRO, catalog=CATALOG, domain="contoso.com", **extra) -> FakeHibp:
-    return FakeHibp({
-        "/breaches": ok(catalog),
-        "/subscription/status": ok(status),
-        f"/breachedDomain/{domain}": ok(DOMAIN_SEARCH if domain_search is None else domain_search),
-        f"/stealerLogsByEmailDomain/{domain}": ok(STEALER_LOGS if stealer_logs is None else stealer_logs),
+def xposedornot(domain_search=None, catalog=CATALOG, domain="contoso.com", **extra) -> FakeXposedOrNot:
+    return FakeXposedOrNot({
+        "/breaches": ok({"exposedBreaches": catalog, "status": "success"}),
+        "/domain-breaches/": ok(domain_breaches({domain: DOMAIN_SEARCH if domain_search is None else domain_search})),
         **extra,
     })
