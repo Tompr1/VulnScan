@@ -4,7 +4,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Icons } from "./icons.jsx";
 import { networkDevicesApi, credentialsApi, canEdit } from "../api.js";
-import { checkSummary, deviceBody, isTesting, keyToApprove, sshCredentials } from "./networkDevicesModel.js";
+import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, sshCredentials } from "./networkDevicesModel.js";
 
 const TONE = { ok: "var(--ok)", warn: "var(--warn, #e8a03c)", err: "var(--err)", wait: "var(--brand)", idle: "var(--text-3)" };
 const TONE_ICON = { ok: Icons.Check, warn: Icons.Key, err: Icons.AlertTriangle, wait: Icons.Refresh, idle: Icons.Info };
@@ -69,7 +69,7 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
             <button className="btn btn-sm" onClick={edit} disabled={busy || testing}><Icons.Edit size={12}/> Settings</button>
             <button className="btn btn-sm btn-primary" onClick={test} disabled={busy || testing || !device.credential}
                     title={device.credential ? undefined : "Choose a credential in Settings first"}>
-              <Icons.Play size={12}/> Test connection
+              <Icons.Play size={12}/> {device.host_key ? "Read device" : "Test connection"}
             </button>
           </div>
         )}
@@ -105,6 +105,30 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
             : "None yet"}</Line>
         </div>
       </div>
+      {device.identity && <Identity identity={device.identity}/>}
+    </div>
+  );
+}
+
+function Identity({ identity }) {
+  return (
+    <div style={{borderTop: "1px solid var(--line)", padding: "14px 18px", fontSize: 12.5}}>
+      <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "12px 24px"}}>
+        {identityLines(identity).map(([label, value]) => (
+          <div key={label} style={{minWidth: 0}}>
+            <div style={{color: "var(--text-3)", fontSize: 11.5}}>{label}</div>
+            <div style={{color: value ? "var(--text-0)" : "var(--text-3)", fontWeight: label === "Version" ? 600 : undefined, overflowWrap: "anywhere"}}>
+              {value || "Not read"}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div style={{color: "var(--text-3)", marginTop: 10}}>Read on {new Date(identity.read_at).toLocaleString()}</div>
+      {identity.other_vendor && (
+        <div style={{color: "var(--warn)", marginTop: 6}}>
+          <Icons.AlertTriangle size={12}/> This is a {identity.other_vendor} device: correct the vendor in Settings.
+        </div>
+      )}
     </div>
   );
 }

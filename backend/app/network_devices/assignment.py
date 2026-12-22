@@ -2,8 +2,8 @@
 What the platform and a probe exchange about a connection test, as plain
 JSON documents. No database here: the probe imports this module.
 
-    platform -> probe   DeviceCheckAssignment   host, port, approved host key, credential, allowlist
-    probe -> platform   DeviceCheckReport       outcome, host key seen, SSH banner
+    platform -> probe   DeviceCheckAssignment   host, port, vendor, approved host key, credential, allowlist
+    probe -> platform   DeviceCheckReport       outcome, host key seen, SSH banner, what the device is
 
 The credential travels IN CLEAR (encrypted, authenticated channel only), and
 only once people approved the device's host key: without one there is nobody
@@ -15,7 +15,8 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from app.network_devices.domain import HostKey, Outcome
+from app.network_devices.domain import HostKey, Outcome, Vendor
+from app.network_devices.identity import DeviceIdentity
 from app.scanner.resources import ScanCredential
 
 KIND = "device_check"
@@ -38,6 +39,8 @@ class DeviceCheckAssignment:
     allowlist: str | None
     host_key: HostKey | None = None
     credential: ScanCredential | None = None
+    # Declared by people. None (an older platform): sign in, read nothing.
+    vendor: Vendor | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,6 +52,7 @@ class DeviceCheckAssignment:
             "allowlist": self.allowlist,
             "host_key": self.host_key.to_dict() if self.host_key else None,
             "credential": asdict(self.credential) if self.credential else None,
+            "vendor": self.vendor.value if self.vendor else None,
         }
 
     @classmethod
@@ -62,6 +66,7 @@ class DeviceCheckAssignment:
             allowlist=data.get("allowlist"),
             host_key=HostKey.from_dict(data.get("host_key")),
             credential=ScanCredential(**credential) if credential else None,
+            vendor=Vendor(data["vendor"]) if data.get("vendor") else None,
         )
 
 
@@ -73,6 +78,7 @@ class DeviceCheckReport:
     host_key: HostKey | None = None
     # What the SSH server says it is ("SSH-2.0-…"), before any sign-in.
     server_banner: str | None = None
+    identity: DeviceIdentity | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +88,7 @@ class DeviceCheckReport:
             "detail": self.detail,
             "host_key": self.host_key.to_dict() if self.host_key else None,
             "server_banner": self.server_banner,
+            "identity": self.identity.to_dict() if self.identity else None,
         }
 
     @classmethod
@@ -93,4 +100,5 @@ class DeviceCheckReport:
             detail=clean_text(data.get("detail")),
             host_key=HostKey.from_dict(data.get("host_key")),
             server_banner=clean_text(data.get("server_banner"), 255),
+            identity=DeviceIdentity.from_dict(data.get("identity")),
         )

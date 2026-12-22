@@ -1,7 +1,7 @@
 // Network devices — pure helpers (no React, no fetch), tested under `node --test`.
 
 const OUTCOMES = {
-  connected: { tone: "ok", title: "Connected", help: "The probe signed in and opened a session. No command was sent." },
+  connected: { tone: "ok", title: "Connected", help: "The probe signed in and read the version. It only sends commands that display." },
   host_key_unknown: {
     tone: "warn", title: "Approve this device's SSH key", approve: "Approve and sign in",
     help: "Nothing was sent to the device yet. Compare this fingerprint with the one shown on the device itself, then approve it.",
@@ -29,6 +29,8 @@ export function checkSummary(device) {
     return { tone: "wait", title: check.status === "queued" ? "Waiting for the probe…" : "The probe is testing the connection…", help: "" };
   }
   if (!check) return { tone: "idle", title: "Not tested yet", help: "Test the connection to check the address, the port and the credential." };
+  // Signed in, but the version was not read: the detail says why.
+  if (check.outcome === "connected" && check.detail) return { tone: "warn", title: "Connected, version not read", help: "" };
   return OUTCOMES[check.outcome] || { tone: "err", title: check.outcome || "Test failed", help: "" };
 }
 
@@ -38,6 +40,32 @@ export function keyToApprove(device) {
   const seen = device.check.host_key;
   // Approved since, the next test not run yet.
   return seen && seen.fingerprint !== device.host_key?.fingerprint ? seen : null;
+}
+
+/** "12 days 1 hour", the two largest units. */
+export function uptimeText(seconds) {
+  if (seconds == null) return null;
+  const units = [["day", 86400], ["hour", 3600], ["minute", 60]];
+  const parts = [];
+  for (const [name, size] of units) {
+    const n = Math.floor(seconds / size);
+    seconds %= size;
+    if (n) parts.push(`${n} ${name}${n > 1 ? "s" : ""}`);
+  }
+  return parts.slice(0, 2).join(" ") || "Less than a minute";
+}
+
+/** What the device said it is, as [label, value] pairs; unread ones are said so. */
+export function identityLines(identity) {
+  if (!identity) return [];
+  return [
+    ["Operating system", identity.platform_label],
+    ["Version", identity.version + (identity.build ? ` (build ${identity.build})` : "")],
+    ["Model", identity.model],
+    ["Serial number", identity.serial_number],
+    ["Host name", identity.hostname],
+    ["Uptime at that time", uptimeText(identity.uptime_seconds)],
+  ].map(([label, value]) => [label, value || null]);
 }
 
 /** The settings form → the API body; throws a message for the person. */

@@ -853,16 +853,23 @@ A target of the Assets can be declared a **network device** (Fortinet or HPE
 Aruba; firewall, switch, router, wireless controller, access point) from its
 page: *Set up as network device*, with an SSH port and a credential. *Test
 connection* then checks, **from the client's probe**, that the platform will be
-able to sign in. Reading the OS version and the configuration is not available
-yet.
+able to sign in, and reads **what the device is**: operating system, version and
+build, model, serial number, host name, uptime. Reading the configuration, and
+matching the version with known vulnerabilities, are not available yet.
 
 - **The password only goes to an approved device.** The first test reads the
   device's SSH host key and stops. Someone compares the fingerprint and approves
   it; only then does the platform send the credential to the probe, which signs
   in. If the key changes, the probe stops before signing in and the page
   shows both keys. Changing the SSH port forgets the approved key.
-- **One sign-in attempt** per test (devices lock accounts after a few), and no
-  command is sent: the probe opens a session and closes it.
+- **One sign-in attempt** per test (devices lock accounts after a few).
+- **Commands that only display**, taken from a closed list in the probe's own
+  code: the platform cannot make it send another one. What the device answers
+  stays on the probe; only the fields above leave the client's network.
+- A read-only account is enough. What it may not read shows as *Not read*.
+- Supported: FortiOS, FortiSwitchOS, AOS-CX, AOS-S (ProCurve), ArubaOS, Aruba
+  Instant, HPE Comware. The system is detected: a wrong vendor in the settings is
+  reported, not followed.
 - The device must be a single address inside the client's allowed networks, and
   inside the probe's own `--local-allowlist`.
 - A probe takes a test within a few seconds, even during a scan. A test no probe
@@ -870,10 +877,9 @@ yet.
   the probe first**.
 - Analysts and admins set up, test and approve; each is in the activity log.
 
-The commands the next phases will send are already listed, per operating system
-(FortiOS, FortiSwitchOS, AOS-CX, AOS-S, ArubaOS, Aruba Instant, HPE Comware), in
-`backend/app/network_devices/commands.py`. The list is closed and only displays.
-**No command is sent to a device yet.**
+The closed list, per operating system, is in
+`backend/app/network_devices/commands.py`; `drivers.py` says which of them are sent
+today.
 
 API: `GET|PUT /assets/{id}/device`, `GET|DELETE /assets/devices/{id}`,
 `POST /assets/devices/{id}/check`, `POST /assets/devices/{id}/host-key`. Code:

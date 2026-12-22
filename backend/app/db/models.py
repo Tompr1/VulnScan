@@ -227,8 +227,29 @@ class NetworkDevice(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class NetworkDeviceIdentity(Base):
+    """What a network device said it is, the last time it was read
+    (app.network_devices.identity)."""
+
+    __tablename__ = "network_device_identities"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), unique=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    # The operating system: app.network_devices.commands.Platform.
+    platform: Mapped[str] = mapped_column(String(32))
+    version: Mapped[str] = mapped_column(String(64))
+    build: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    serial_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # When it was read, not now.
+    uptime_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class DeviceCheck(Base):
-    """A connection test of a network device, run by the client's probe."""
+    """A connection test of a network device, which also reads its version,
+    run by the client's probe."""
 
     __tablename__ = "device_checks"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

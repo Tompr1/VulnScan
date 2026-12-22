@@ -4,7 +4,7 @@ Network devices, platform side.
     declare        user     vendor, kind, port, credential of a target
     start_check    user     -> queued, for the client's probe
     claim          probe    -> running (bound to that probe), its assignment
-    finish         probe    -> done, with an outcome
+    finish         probe    -> done, with an outcome; keeps what the device said it is
     approve_key    user     the host key the last test saw becomes the approved one
 
 A test answers someone waiting at the screen: one that no probe takes or
@@ -21,7 +21,9 @@ from sqlalchemy.orm import Session
 
 from app.db import models
 from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport
+from app.network_devices.commands import Platform
 from app.network_devices.domain import DeviceKind, HostKey, Outcome, Vendor, device_host
+from app.network_devices.identity import DeviceIdentity
 from app.scanner.resources import CredentialError, ScanCredential
 
 logger = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ def declare(db: Session, target: models.AssetTarget, vendor: Vendor, kind: Devic
         db.flush()
     elif device.ssh_port != ssh_port:
         _forget_key(device)
+        _forget_identity(db, device)
     device.vendor, device.kind, device.ssh_port = vendor.value, kind.value, ssh_port
     target.credential_id = credential_id
     _drop_checks(db, device)
@@ -79,6 +82,7 @@ def declare(db: Session, target: models.AssetTarget, vendor: Vendor, kind: Devic
 
 def remove(db: Session, device: models.NetworkDevice) -> None:
     _drop_checks(db, device)
+    _forget_identity(db, device)
     db.delete(device)
 
 
@@ -88,6 +92,25 @@ def _drop_checks(db: Session, device: models.NetworkDevice) -> None:
 
 def _forget_key(device: models.NetworkDevice) -> None:
     device.host_key_type = device.host_key_fingerprint = device.host_key_approved_at = None
+
+
+def _identity_of(db: Session, device: models.NetworkDevice) -> models.NetworkDeviceIdentity | None:
+    return db.query(models.NetworkDeviceIdentity).filter(models.NetworkDeviceIdentity.device_id == device.id).first()
+
+
+def _forget_identity(db: Session, device: models.NetworkDevice) -> None:
+    db.query(models.NetworkDeviceIdentity).filter(
+        models.NetworkDeviceIdentity.device_id == device.id).delete(synchronize_session=False)
+
+
+def _keep_identity(db: Session, device: models.NetworkDevice, identity: DeviceIdentity, now: datetime) -> None:
+    row = _identity_of(db, device)
+    if row is None:
+        row = models.NetworkDeviceIdentity(device_id=device.id, workspace_id=device.workspace_id)
+        db.add(row)
+    for field, value in identity.to_dict().items():
+        setattr(row, field, value)
+    row.read_at = now
 
 
 def approved_key(device: models.NetworkDevice) -> HostKey | None:
@@ -145,6 +168,8 @@ def approve_key(db: Session, device: models.NetworkDevice, fingerprint: str, now
             or not check.host_key_fingerprint or check.host_key_fingerprint != fingerprint):
         raise KeyNotSeenError()
     key = HostKey(check.host_key_type, check.host_key_fingerprint)
+    if key != approved_key(device):
+        _forget_identity(db, device)  # maybe another machine
     device.host_key_type, device.host_key_fingerprint, device.host_key_approved_at = key.type, key.fingerprint, now
     return key
 
@@ -157,6 +182,7 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
     target = db.get(models.AssetTarget, device.target_id)
     credential = db.get(models.Credential, target.credential_id) if target.credential_id else None
     key = approved_key(device)
+    identity = _identity_of(db, device)
     return {
         "id": device.id,
         "asset_id": target.asset_id,
@@ -169,6 +195,20 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
         "credential": {"id": credential.id, "name": credential.name, "username": credential.username} if credential else None,
         "host_key": {**key.to_dict(), "approved_at": iso(device.host_key_approved_at)} if key else None,
         "last_connected_at": iso(device.last_connected_at),
+        "identity": {
+            "platform": identity.platform,
+            "platform_label": Platform(identity.platform).label,
+            # Not the vendor people chose: the settings are to be corrected.
+            "other_vendor": (Platform(identity.platform).vendor.label
+                             if Platform(identity.platform).vendor.value != device.vendor else None),
+            "version": identity.version,
+            "build": identity.build,
+            "model": identity.model,
+            "serial_number": identity.serial_number,
+            "hostname": identity.hostname,
+            "uptime_seconds": identity.uptime_seconds,
+            "read_at": iso(identity.read_at),
+        } if identity else None,
         "check": {
             "id": check.id,
             "status": check.status,
@@ -223,7 +263,7 @@ def claim(db: Session, workspace_id: int, probe_id: int, now: datetime, credenti
                 db.commit()
                 continue
         return DeviceCheckAssignment(check.id, workspace_id, device_host(target.target), device.ssh_port,
-                                     allowlist, key, credential)
+                                     allowlist, key, credential, Vendor(device.vendor))
     return None
 
 
@@ -255,5 +295,7 @@ def finish(db: Session, check: models.DeviceCheck, data: Any, now: datetime) -> 
         check.host_key_type, check.host_key_fingerprint = report.host_key.type, report.host_key.fingerprint
     if report.outcome is Outcome.CONNECTED:
         device.last_connected_at = now
+        if report.identity is not None:
+            _keep_identity(db, device, report.identity, now)
     db.commit()
     return report

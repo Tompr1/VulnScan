@@ -36,13 +36,14 @@ def test_sans_cle_approuvee_on_lit_l_empreinte_sans_rien_envoyer():
         assert serveur.attempts == []
 
 
-def test_avec_la_cle_approuvee_on_se_connecte_sans_lancer_de_commande():
+def test_sans_constructeur_connu_on_se_connecte_sans_rien_taper():
     with SshServer([RSA]) as serveur:
         rapport = essayer(serveur, empreinte(RSA))
 
         assert (rapport.outcome, rapport.host_key) == (Outcome.CONNECTED, empreinte(RSA))
         assert serveur.attempts == [("audit", "bon-mdp")]
         assert (serveur.shells, serveur.commands) == (1, [])
+        assert (rapport.identity, serveur.console.saisies) == (None, [])
 
 
 @pytest.mark.parametrize("nouvelle", [RSA_2, ECDSA], ids=["même type", "autre type"])

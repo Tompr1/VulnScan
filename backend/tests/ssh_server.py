@@ -8,12 +8,15 @@ import paramiko
 class SshServer:
     """``interactive``: refuse la méthode « password », comme certains
     équipements, et pose la question lui-même. ``shell``: accepte d'ouvrir une
-    session. ``second_factor``: demande encore quelque chose après."""
+    session. ``second_factor``: demande encore quelque chose après.
+    ``console``: ce que l'équipement affiche (voir :class:`Console`)."""
 
-    def __init__(self, keys, password="bon-mdp", public_key=None, interactive=False, shell=True, second_factor=False):
+    def __init__(self, keys, password="bon-mdp", public_key=None, interactive=False, shell=True, second_factor=False,
+                 console=None):
         self.keys, self.password, self.public_key = list(keys), password, public_key
         self.interactive, self.shell, self.second_factor = interactive, shell, second_factor
         self.attempts: list[tuple[str, str]] = []  # (utilisateur, secret reçu)
+        self.console = console or Console()
         self.commands: list[bytes] = []
         self.shells = 0
         self._socket = socket.create_server(("127.0.0.1", 0))
@@ -43,6 +46,51 @@ class SshServer:
                 transport.start_server(server=_Session(self))
             except (paramiko.SSHException, EOFError, OSError):
                 pass
+
+
+class Console:
+    """Une session interactive scénarisée. ``accueil``: affiché à l'ouverture
+    (invite comprise). ``dialogue``: ce qui suit chaque saisie, dans l'ordre
+    où elles arrivent si une saisie est listée plusieurs fois. ``invite``:
+    ce qui revient après une saisie inconnue ; None pour rester muet."""
+
+    def __init__(self, accueil=None, dialogue=(), invite="fw # "):
+        self.accueil = invite if accueil is None else accueil
+        self.dialogue = [list(e) for e in (dialogue.items() if isinstance(dialogue, dict) else dialogue)]
+        self.invite = invite
+        self.saisies: list[str] = []
+
+    def serve(self, channel):
+        try:
+            channel.sendall((self.accueil or "").encode())
+            attendu = ""
+            while data := channel.recv(1024):
+                attendu += data.decode()
+                while (saisie := self._prochaine(attendu)) is not None:
+                    attendu = attendu[len(saisie):]
+                    self.saisies.append(saisie)
+                    self._repondre(channel, saisie)
+        except (OSError, EOFError, paramiko.SSHException):
+            pass
+
+    @staticmethod
+    def _prochaine(texte):
+        if texte[:1] in (" ", "a"):  # une touche, sans Entrée
+            return texte[0]
+        return texte[:texte.index("\n") + 1] if "\n" in texte else None
+
+    def _repondre(self, channel, saisie):
+        for i, (attendue, reponse) in enumerate(self.dialogue):
+            if attendue == saisie:
+                if any(a == saisie for a, _ in self.dialogue[i + 1:]):
+                    del self.dialogue[i]
+                # En morceaux : les équipements ne répondent pas d'un bloc.
+                octets = reponse.encode()
+                for debut in range(0, len(octets), 700):
+                    channel.sendall(octets[debut:debut + 700])
+                return
+        if self.invite is not None:
+            channel.sendall(f"{saisie.strip()}\r\n{self.invite}".encode())
 
 
 class _Session(paramiko.ServerInterface):
@@ -82,6 +130,8 @@ class _Session(paramiko.ServerInterface):
 
     def check_channel_shell_request(self, channel):
         self._s.shells += 1
+        if self._s.shell:
+            threading.Thread(target=self._s.console.serve, args=(channel,), daemon=True).start()
         return self._s.shell
 
     def check_channel_exec_request(self, channel, command):

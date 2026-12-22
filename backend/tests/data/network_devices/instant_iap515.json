@@ -1,0 +1,14 @@
+{
+ "source": "ytti/oxidized spec/model/data/arubainstant#IAP515_8.10.0.6_VWLC#simulation.yaml",
+ "greeting": "\nshow tech-support and show tech-support supplemental are the two most useful outputs to collect for any kind of troubleshooting session.\n\nOXRO-AP111117# ",
+ "dialogue": [
+  [
+   "show version\n",
+   "show version\nAruba Operating System Software.\nArubaOS (MODEL: 515), Version 8.10.0.6 LSR\nWebsite: http://www.arubanetworks.com\n(c) Copyright 2023 Hewlett Packard Enterprise Development LP.\nCompiled on 2023-02-14 at 18:20:29 PST (build 86193) by jenkins\nFIPS Mode :disabled\n\nAP uptime is 2 days 16 hours 32 minutes 26 seconds\nReboot Time and Cause: AP rebooted Fri Nov 15 14:59:50 UTC 2024; UI cmd at uptime 94D 5H 6M 31S: reload\nOXRO-AP111117# "
+  ],
+  [
+   "show activate status\n",
+   "show activate status\n\r\nIAP MAC Address          :54:d7:e3:00:11:22\nIAP Serial Number        :CNQHAAAAAM\nCloud Activation Key     :\nActivate Server          :device.arubanetworks.com\nActivate Status          :connection-failed\nActivate fail reason     :dns error\nProvision interval       :5 minutes\nOXRO-AP111117# "
+  ]
+ ]
+}

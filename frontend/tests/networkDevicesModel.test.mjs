@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { checkSummary, deviceBody, isTesting, keyToApprove, sshCredentials } from "../src/design/networkDevicesModel.js";
+import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, sshCredentials, uptimeText } from "../src/design/networkDevicesModel.js";
 
 const CLE = { type: "ssh-ed25519", fingerprint: "SHA256:aaa" };
 const AUTRE = { type: "ssh-ed25519", fingerprint: "SHA256:bbb" };
@@ -39,4 +39,22 @@ test("le formulaire donne le corps de la requête", () => {
 test("seuls les identifiants SSH sont proposés", () => {
   assert.deepEqual(sshCredentials([{ id: 1, kind: "ssh" }, { id: 2, kind: "web" }, { id: 3 }]).map(c => c.id), [1, 3]);
   assert.deepEqual(sshCredentials(null), []);
+});
+
+test("connecté sans avoir lu la version n'est pas un succès complet", () => {
+  assert.equal(checkSummary(appareil({ status: "done", outcome: "connected", detail: "Signed in, but…" })).tone, "warn");
+});
+
+test("la durée de fonctionnement garde les deux plus grandes unités", () => {
+  assert.equal(uptimeText(12 * 86400 + 3600 + 1800), "12 days 1 hour");
+  assert.equal(uptimeText(120), "2 minutes");
+  assert.equal(uptimeText(0), "Less than a minute");
+  assert.equal(uptimeText(null), null);
+});
+
+test("ce qui n'a pas été lu reste visible comme tel", () => {
+  const lignes = Object.fromEntries(identityLines({ platform_label: "FortiOS", version: "7.4.8", build: "2795", serial_number: null }));
+  assert.equal(lignes.Version, "7.4.8 (build 2795)");
+  assert.equal(lignes["Serial number"], null);
+  assert.deepEqual(identityLines(null), []);
 });

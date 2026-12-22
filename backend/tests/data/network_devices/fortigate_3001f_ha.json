@@ -1,0 +1,14 @@
+{
+ "source": "ytti/oxidized spec/model/data/fortigate#FortiGate-3001F_7.4.8_HA#simulation.yaml",
+ "greeting": "Firewall-1 # ",
+ "dialogue": [
+  [
+   "get system status\n",
+   "get system status\r\r\nVersion: FortiGate-3001F v7.4.8,build2795,250523 (GA.M)\r\nFirst GA patch build date: 230509\r\nCurrent Security Level: High\r\nFirmware Signature: certified\r\nVirus-DB: 1.00000(2018-04-09 18:07)\r\nSerial-Number: FG3K100000000000\r\n--More-- "
+  ],
+  [
+   " ",
+   "\r         \rBIOS version: 06000104\r\nSystem Part-Number: P27184-07\r\nLog hard disk: Available\r\nHostname: Firewall-1\r\nPrivate Encryption: Disable\r\nOperation Mode: NAT\r\nCurrent virtual domain: root\r\nMax number of virtual domains: 10\r\nVirtual domains status: 1 in NAT mode, 0 in TP mode\r\nVirtual domain configuration: disable\r\nFIPS-CC mode: disable\r\nCurrent HA mode: a-p, primary\r\nCluster uptime: 12 days, 12 hours, 42 minutes, 42 seconds\r\nCluster state change time: 2025-12-12 12:12:12\r\nBranch point: 2795\r\nRelease Version Information: GA\r\nFortiOS x86-64: Yes\r\nSystem time: Mon Feb  2 12:42:42 2026\r\nLast reboot reason: shutdown\r\n\r\nFirewall-1 # "
+  ]
+ ]
+}

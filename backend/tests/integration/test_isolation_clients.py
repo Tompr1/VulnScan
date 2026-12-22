@@ -397,6 +397,8 @@ def donnees(db, workspace, tmp_path):
                                        risk_state="atRisk", detected_at=maintenant),
     ])
     db.flush()
+    db.add(models.NetworkDeviceIdentity(workspace_id=VOISIN, device_id=V.equipement, platform="fortios", version="7.4.8",
+                                        hostname="fw-voisin", read_at=maintenant))
     db.add(models.DeviceCheck(id=V.test_connexion, workspace_id=VOISIN, device_id=V.equipement, status="done",
                               outcome="host_key_unknown", detail="voisin", host_key_type="ssh-ed25519",
                               host_key_fingerprint=EMPREINTE_DU_VOISIN, server_banner="SSH-2.0-voisin"))

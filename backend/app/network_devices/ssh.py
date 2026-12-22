@@ -1,11 +1,12 @@
 """
-The connection test, run by the client's probe.
+The connection test and the reading of the version, run by the client's probe.
 
     1. TCP and SSH handshake: the device shows its host key.
     2. The key is not the approved one (or none is approved yet): stop there.
        Nothing was sent, not even the user name.
     3. Sign in, ONCE: devices lock an account after a few refusals.
-    4. Open a shell and close it. No command is sent.
+    4. Open a shell and read what the device is, with the display commands of
+       app.network_devices.drivers.
 """
 from __future__ import annotations
 
@@ -15,13 +16,17 @@ import socket
 import paramiko
 
 from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport, clean_text
-from app.network_devices.domain import HostKey, Outcome
+from app.network_devices.domain import HostKey, Outcome, Vendor
+from app.network_devices.drivers import read_identity
+from app.network_devices.identity import DeviceIdentity
+from app.network_devices.shell import DeviceShell
 from app.scanner.resources import PASSWORD, ScanCredential
 from app.scanner.ssh_client import _load_pkey
 
 logger = logging.getLogger("v0cday.network_devices")
 
 TIMEOUT_SECONDS = 15.0
+PTY_WIDTH = 1000  # no line folded in the middle of a value
 # One RSA host key is offered under several signature algorithms.
 _ALGORITHMS_OF = {"ssh-rsa": ("rsa-sha2-512", "rsa-sha2-256", "ssh-rsa")}
 
@@ -39,13 +44,14 @@ def run_check(assignment: DeviceCheckAssignment, timeout: float = TIMEOUT_SECOND
     seen: dict = {}
     try:
         _check(assignment, timeout, seen)
-        outcome, detail = Outcome.CONNECTED, None
+        outcome, detail = Outcome.CONNECTED, seen.get("unread")
     except _Ended as ended:
         outcome, detail = ended.outcome, str(ended)
     except Exception as exc:  # noqa: BLE001 — people must hear about it
         logger.warning("Test of %s:%d failed: %s", assignment.host, assignment.port, exc)
         outcome, detail = Outcome.ERROR, f"{type(exc).__name__}: {exc}"
-    return DeviceCheckReport(assignment.check_id, outcome, clean_text(detail), seen.get("host_key"), seen.get("banner"))
+    return DeviceCheckReport(assignment.check_id, outcome, clean_text(detail), seen.get("host_key"),
+                             seen.get("banner"), seen.get("identity"))
 
 
 def _check(assignment: DeviceCheckAssignment, timeout: float, seen: dict) -> None:
@@ -71,7 +77,9 @@ def _check(assignment: DeviceCheckAssignment, timeout: float, seen: dict) -> Non
         if assignment.credential is None:
             raise _Ended(Outcome.CREDENTIAL_UNUSABLE, "The platform sent no credential")
         _sign_in(transport, assignment.credential, timeout)
-        _open_shell(transport, timeout)
+        channel = _open_shell(transport, timeout)
+        if assignment.vendor is not None:
+            seen["identity"], seen["unread"] = _identity(channel, assignment.vendor, timeout)
     finally:
         transport.close()
 
@@ -136,12 +144,22 @@ def _sign_in(transport: paramiko.Transport, credential: ScanCredential, timeout:
         raise _Ended(Outcome.AUTH_FAILED, "The device asks for a second factor: use an account without one")
 
 
-def _open_shell(transport: paramiko.Transport, timeout: float) -> None:
+def _open_shell(transport: paramiko.Transport, timeout: float) -> paramiko.Channel:
     try:
         channel = transport.open_session(timeout=timeout)
         channel.settimeout(timeout)
-        channel.get_pty()
+        channel.get_pty(width=PTY_WIDTH)
         channel.invoke_shell()
-        channel.close()
+        return channel
     except (paramiko.SSHException, EOFError, OSError) as exc:
         raise _Ended(Outcome.SESSION_REFUSED, str(exc)) from None
+
+
+def _identity(channel: paramiko.Channel, vendor: Vendor, timeout: float) -> tuple[DeviceIdentity | None, str | None]:
+    """What the device is, else why it could not be read: the sign-in worked
+    all the same. What the device answered stays on the probe."""
+    try:
+        identity = read_identity(DeviceShell(channel, answer_seconds=timeout), vendor)
+    except (paramiko.SSHException, EOFError, OSError) as exc:
+        return None, f"Signed in, but the version could not be read: {exc}"
+    return identity, None if identity else "Signed in, but this operating system is not one the platform knows"

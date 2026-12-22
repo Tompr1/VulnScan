@@ -1,0 +1,213 @@
+"""
+Lire la version d'un équipement : les sessions enregistrées sur de vrais
+équipements (tests/data/network_devices) sont rejouées par un vrai serveur
+SSH, invites, pagination et codes de terminal compris.
+"""
+import json
+from pathlib import Path
+
+import paramiko
+import pytest
+
+from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport
+from app.network_devices.commands import COMMAND_SETS, Platform
+from app.network_devices.domain import HostKey, Outcome, Vendor
+from app.network_devices.drivers import _ALLOWED, _FIRST, _NEXT, run
+from app.network_devices.identity import DeviceIdentity, details, identify, uptime_seconds
+from app.network_devices.shell import plain
+from app.network_devices.ssh import run_check
+from app.scanner.resources import ScanCredential
+from tests.ssh_server import Console, SshServer
+
+ENREGISTREMENTS = Path(__file__).parents[2] / "data" / "network_devices"
+CLE = paramiko.ECDSAKey.generate()
+JOUR = 86400
+
+
+def console(nom, invite, en_plus=()):
+    session = json.loads((ENREGISTREMENTS / f"{nom}.json").read_text())
+    return Console(session["greeting"], [*session["dialogue"], *en_plus], invite)
+
+
+def lire(console, vendor, timeout=3.0):
+    with SshServer([CLE], console=console) as serveur:
+        rapport = run_check(DeviceCheckAssignment(
+            1, 1, "127.0.0.1", serveur.port, "*", HostKey.of(CLE.get_name(), CLE.asbytes()),
+            ScanCredential(1, "fw", "audit", "password", "bon-mdp", None), vendor), timeout=timeout)
+    assert rapport.outcome is Outcome.CONNECTED
+    return rapport
+
+
+PERFORMANCES = ("get system performance status\n",
+                "get system performance status\r\nCPU states: 0% user\r\nUptime: 12 days,  1 hours,  30 minutes\r\n\r\n")
+
+EQUIPEMENTS = [
+    ("fortigate_3001f_ha", Vendor.FORTINET, "Firewall-1 # ", [(PERFORMANCES[0], PERFORMANCES[1] + "Firewall-1 # ")],
+     DeviceIdentity(Platform.FORTIOS, "7.4.8", "2795", "FortiGate-3001F", "FG3K100000000000", "Firewall-1",
+                    12 * JOUR + 5400)),
+    ("aoscx_8325h", Vendor.HPE_ARUBA, "xx-xxxx-sw01# ", [],
+     DeviceIdentity(Platform.AOS_CX, "HL.10.15.1020", None, "S4B21A HPE ANW 8325H 18Y 4C BF 4Fs 2PS Sw", "TW00000000",
+                    "xx-xxxx-sw01", 74 * JOUR + 11 * 3600 + 58 * 60)),
+    ("aoscx_6300m", Vendor.HPE_ARUBA, "loc0-ms-sw1# ", [],
+     DeviceIdentity(Platform.AOS_CX, "FL.10.13.1101", None, "JL762A 6300M 48G 4SFP56 BF Swch", "VN00000000", "loc0-ms-sw1",
+                    284 * JOUR + 22 * 3600 + 32 * 60)),
+    ("aos_s_2930m", Vendor.HPE_ARUBA, "XXXXXXXXX# ", [],
+     DeviceIdentity(Platform.AOS_S, "WC.16.11.0028", None, "2930M-48G-PoE+ JL322A", "XXXXXXXXXX", "XXXXXXXXX", 89 * JOUR)),
+    ("arubaos_7210", Vendor.HPE_ARUBA, "(OXID-IZE01) [mynode] #", [],
+     DeviceIdentity(Platform.ARUBAOS, "8.10.0.7", "87023", "Aruba7210", "CV0010001", "OXID-IZE01",
+                    275 * JOUR + 3600 + 56 * 60 + 34)),
+    ("instant_iap515", Vendor.HPE_ARUBA, "OXRO-AP111117# ", [],
+     DeviceIdentity(Platform.ARUBA_INSTANT, "8.10.0.6", "86193", "515", "CNQHAAAAAM", "OXRO-AP111117",
+                    2 * JOUR + 16 * 3600 + 32 * 60 + 26)),
+]
+
+
+@pytest.mark.parametrize("nom, vendor, invite, en_plus, attendu", EQUIPEMENTS, ids=[e[0] for e in EQUIPEMENTS])
+def test_les_sessions_de_vrais_equipements(nom, vendor, invite, en_plus, attendu):
+    session = console(nom, invite, en_plus)
+
+    rapport = lire(session, vendor)
+
+    assert (rapport.identity, rapport.detail) == (attendu, None)
+    assert {s.strip() for s in session.saisies} <= _ALLOWED | {"", "a"}
+    assert DeviceCheckReport.from_dict(json.loads(json.dumps(rapport.to_dict()))) == rapport
+
+
+def test_une_lecture_partielle_garde_ce_qu_elle_a():
+    lu = lire(console("fortiswitch_124f", "example-fsw01 # "), Vendor.FORTINET).identity
+
+    assert (lu.platform, lu.version, lu.uptime_seconds) == (Platform.FORTISWITCH, "8.0.1", None)
+    assert lu.model.startswith("FortiSwitch-124F") and lu.serial_number and lu.hostname
+
+
+def test_avec_des_domaines_virtuels_la_partie_globale_est_ouverte_puis_refermee():
+    """La session enregistrée fait de même : « config global », puis « end »."""
+    session = console("fortigate_501e_vdoms", "OXI-FW121 # ", [
+        ("get system performance status\n", "Command fail. Return code -1\r\nOXI-FW121 # "),
+        ("get system performance status\n", PERFORMANCES[1] + "OXI-FW121 (global) # ")])
+
+    lu = lire(session, Vendor.FORTINET).identity
+
+    assert (lu.model, lu.hostname, lu.uptime_seconds) == ("FortiGate-501E", "OXI-FW121", 12 * JOUR + 5400)
+    commandes = [s.strip() for s in session.saisies if s.strip()]
+    assert commandes == ["get system status", "get system performance status", "config global",
+                         "get system performance status", "end"]
+
+
+def test_sans_domaine_virtuel_on_ne_referme_rien():
+    session = console("fortigate_3001f_ha", "Firewall-1 # ")
+
+    lire(session, Vendor.FORTINET)
+
+    assert "end\n" not in session.saisies
+
+
+def test_un_mauvais_constructeur_declare_n_empeche_pas_la_lecture():
+    lu = lire(console("aoscx_8325h", "xx-xxxx-sw01# "), Vendor.FORTINET).identity
+
+    assert (lu.platform, lu.platform.vendor) == (Platform.AOS_CX, Vendor.HPE_ARUBA)
+
+
+def test_une_banniere_a_accepter_et_un_message_qui_ressemble_a_une_invite():
+    session = Console("Reserved #\r\nAccess monitored\r\n(Press 'a' to accept):",
+                      [("a", "\r\n### maintenance #\r\n\r\nfw1 $ "),
+                       ("get system status\n", "get system status\r\nVersion: FortiGate-60F v7.0.7,build0367,221005 (GA.F)\r\nfw1 $ ")],
+                      "fw1 $ ")
+
+    lu = lire(session, Vendor.FORTINET).identity
+
+    assert (lu.version, lu.model, lu.hostname) == ("7.0.7", "FortiGate-60F", "fw1")
+    assert session.saisies.count("a") == 1
+
+
+def test_un_fortimanager_n_est_pas_pris_pour_un_fortigate():
+    assert lire(console("fortimanager", "FortiMgr2 # "), Vendor.FORTINET).identity is None
+
+
+def test_un_systeme_inconnu_est_annonce_sans_repeter_ce_qu_il_affiche():
+    rapport = lire(Console(dialogue=[("get system status\n", "secret-du-routeur\r\nfw # ")]), Vendor.FORTINET)
+
+    assert rapport.identity is None
+    assert "not one the platform knows" in rapport.detail
+    assert "secret-du-routeur" not in json.dumps(rapport.to_dict())
+
+
+@pytest.mark.parametrize("muet", [Console("", invite=None), Console("fw # ", invite=None)], ids=["dès l'ouverture", "ensuite"])
+def test_un_equipement_muet_ne_bloque_pas(muet):
+    rapport = lire(muet, Vendor.FORTINET, timeout=0.6)
+
+    assert rapport.identity is None
+    assert "could not be read" in rapport.detail
+
+
+def test_un_silence_apres_la_version_garde_la_version():
+    session = Console("sw1# ", [("\n", "\r\nsw1# "), ("show version\n", "ArubaOS-CX\r\nVersion      : FL.10.13.1101  \r\nsw1# ")], None)
+
+    lu = lire(session, Vendor.HPE_ARUBA, timeout=0.6).identity
+
+    assert (lu.version, lu.hostname, lu.serial_number) == ("FL.10.13.1101", "sw1", None)
+
+
+def test_une_commande_hors_liste_n_est_jamais_envoyee():
+    class Espion:
+        def send(self, line):
+            raise AssertionError(line)
+
+    for commande in ("execute reboot", "show version\n", "configure terminal", ""):
+        with pytest.raises(ValueError):
+            run(Espion(), commande)
+
+
+def test_les_pilotes_n_utilisent_que_la_liste_fermee():
+    assert set(_FIRST) == set(Vendor) and set(_NEXT) == set(Platform)
+    for vendor, commandes in _FIRST.items():
+        connues = {c.text for p, s in COMMAND_SETS.items() if p.vendor is vendor for c in s.commands}
+        assert set(commandes) <= connues
+    for plateforme, etapes in _NEXT.items():
+        connues = {c.text for c in COMMAND_SETS[plateforme].commands}
+        assert {c for _, commandes in etapes for c in commandes} <= connues
+
+
+# ── Textes ───────────────────────────────────────────────────────────────────
+
+def test_comware():
+    """Écrit d'après la documentation : aucun enregistrement disponible."""
+    lu = identify("HPE Comware Software, Version 7.1.070, Release 3507P02\r\nCopyright (c) 2010-2018\r\n"
+                  "HPE 5130-24G-4SFP+ EI Switch uptime is 1 week, 2 days, 3 hours, 4 minutes\r\n")
+    lu = lu.completed(**details("Slot 1 CPU 0:\nDEVICE_NAME : 5130 JG932A\nDEVICE_SERIAL_NUMBER : CN00XXXXXX\n"))
+
+    assert lu == DeviceIdentity(Platform.COMWARE, "7.1.070", "Release 3507P02", "HPE 5130-24G-4SFP+ EI Switch",
+                                "CN00XXXXXX", None, 9 * JOUR + 3 * 3600 + 4 * 60)
+
+
+@pytest.mark.parametrize("texte", ["", "Unknown action 0", "Cisco IOS Software, Version 15.2(4)E7",
+                                   "Version: FortiManager-VM64 v7.4.6-build2588", "Version : 3"])
+def test_ce_qui_n_est_pas_connu(texte):
+    assert identify(texte) is None
+
+
+@pytest.mark.parametrize("texte, secondes", [
+    ("1 day, 23 hours, 32 minutes", JOUR + 23 * 3600 + 32 * 60), ("2 weeks, 22 hours under a minute", 14 * JOUR + 22 * 3600),
+    ("under a minute", 0), ("89 days", 89 * JOUR), ("unknown", None), (None, None),
+])
+def test_durees(texte, secondes):
+    assert uptime_seconds(texte) == secondes
+
+
+def test_le_pagineur_s_efface():
+    assert plain("a\r\n--More-- \r         \rb\r\n-- MORE --, next page: Space, next line: Enter, quit: Control-C\r\x1b[2Kc") == "a\nb\nc"
+
+
+@pytest.mark.parametrize("donnees", [
+    {"platform": "ios", "version": "1"}, {"platform": "fortios"}, {"platform": "fortios", "version": "  "}, ["fortios"],
+    {"platform": "fortios", "version": "7", "uptime_seconds": -1}, {"platform": "fortios", "version": "7", "uptime_seconds": 2**40},
+])
+def test_une_identite_illisible_est_refusee(donnees):
+    with pytest.raises((ValueError, KeyError)):
+        DeviceIdentity.from_dict(donnees)
+
+
+def test_une_identite_recue_est_nettoyee():
+    lu = DeviceIdentity.from_dict({"platform": "fortios", "version": "7.4\x00.8", "hostname": "h" * 999, "autre": 1})
+
+    assert (lu.version, len(lu.hostname)) == ("7.4.8", 255)

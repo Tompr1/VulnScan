@@ -1,0 +1,18 @@
+{
+ "source": "ytti/oxidized spec/model/data/aoscx#6300M-48G-4SFP56_10.13.1101#simulation.yaml",
+ "greeting": "Last login: 2026-04-15 06:55:16 from 192.168.61.5\r\nUser \"rancid\" has logged in 49 times in the past 30 days\r\nloc0-ms-sw1# ",
+ "dialogue": [
+  [
+   "no page\n",
+   "no page\r\nloc0-ms-sw1# "
+  ],
+  [
+   "show version\n",
+   "show version\r\n-----------------------------------------------------------------------------\r\nArubaOS-CX\r\n(c) Copyright 2017-2025 Hewlett Packard Enterprise Development LP\r\n-----------------------------------------------------------------------------\r\nVersion      : FL.10.13.1101                                                 \r\nBuild Date   : 2025-05-09 22:44:18 UTC                                       \r\nBuild ID     : ArubaOS-CX:FL.10.13.1101:594be74c336e:202505092217            \r\nBuild SHA    : 594be74c336e02b26077185fb14e90aa09f9f95e                      \r\nHot Patches  :                                                               \r\nActive Image : primary                       \r\n\r\nService OS Version : FL.01.14.0002                 \r\nBIOS Version       : FL.01.0007                    \r\nloc0-ms-sw1# "
+  ],
+  [
+   "show system\n",
+   "show system\r\nHostname               : loc0-ms-sw1                   \r\nSystem Description     : loc0-ms-sw1                   \r\nSystem Contact         : noc@example.com               \r\nSystem Location        : LOCATION                      \r\n\r\nVendor                 : Aruba                         \r\nProduct Name           : JL762A 6300M 48G 4SFP56 BF Swch      \r\nChassis Serial Nbr     : VN00000000                    \r\nBase MAC Address       : 34c515-000000                 \r\nArubaOS-CX Version     : FL.10.13.1101                 \r\n\r\nTime Zone              : Europe/Zurich                 \r\n\r\nUp Time                : 40 weeks, 4 days, 22 hours, 32 minutes                      \r\nCPU Util (%)           : 3                             \r\nCPU Util (% avg 1 min) : 6                             \r\nCPU Util (% avg 5 min) : 7                             \r\nMemory Usage (%)       : 21                            \r\nloc0-ms-sw1# "
+  ]
+ ]
+}

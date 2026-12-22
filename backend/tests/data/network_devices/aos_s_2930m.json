@@ -1,0 +1,30 @@
+{
+ "source": "ytti/oxidized spec/model/data/procurve#2930M-48G-PoE+_JL322A_WC.16.11.0028#simulation.yaml",
+ "greeting": "Aruba JL322A 2930M-48G-PoE+ Switch\r\r\nSoftware revision WC.16.11.0028\r\r\n\r\r\n (C) Copyright 2025 Hewlett Packard Enterprise Development LP\r\n\r\n                      RESTRICTED RIGHTS LEGEND\r\n Confidential computer software. Valid license from Hewlett Packard Enterprise\r\n Development LP required for possession, use or copying. Consistent with FAR\r\n 12.211 and 12.212, Commercial Computer Software, Computer Software\r\n Documentation, and Technical Data for Commercial Items are licensed to the\r\n U.S. Government under vendor's standard commercial license.\r\n\r\n\u001b[1;13r\u001b[1;1H\u001b[24;1HPress any key to continue\u001b[13;1H\u001b[?25h\u001b[24;27H",
+ "dialogue": [
+  [
+   "\n",
+   "\u001b[?6l\u001b[1;24r\u001b[?7h\u001b[2J\u001b[1;1H\u001b[1920;1920H\u001b[6n\u001b[1;1HYour previous successful login (as manager) was on 2026-06-09 12:53:55     \r\n from 10.12.123.2\r\n\u001b[1;24r\u001b[24;1H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[24;1HXXXXXXXXX# \u001b[24;1H\u001b[24;12H\u001b[24;1H\u001b[?25h\u001b[24;12H"
+  ],
+  [
+   "no page\n",
+   "\u001b[24;12Hno page\u001b[24;12H\u001b[?25h\u001b[24;19H\u001b[1;0H\u001b[1M\u001b[24;1H\u001b[1L\u001b[24;19H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[1;24r\u001b[24;1H\u001b[1;24r\u001b[24;1H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[24;1HXXXXXXXXX# \u001b[24;1H\u001b[24;12H\u001b[24;1H\u001b[?25h\u001b[24;12H"
+  ],
+  [
+   "show version\n",
+   "\u001b[24;12Hshow versi\u001b[24;12H\u001b[?25h\u001b[24;22H\u001b[24;22Hon\u001b[24;22H\u001b[?25h\u001b[24;24H\u001b[1;0H\u001b[1M\u001b[24;1H\u001b[1L\u001b[24;24H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[1;24r\u001b[24;1H\r\nImage stamp:   \r\n /ws/swbuildm/rel_beluru_qaoff/code/build/lvm(swbuildm_rel_beluru_qaoff_rel_belu\r\nru)\r\n                Nov 10 2025 02:09:28\r\n                WC.16.11.0028\r\n                530\r\nBoot Image:     Secondary\r\n\r\nBoot ROM Version:    WC.17.02.0007\r\nActive Boot ROM:     Primary\r\n\r\n\u001b[1;24r\u001b[24;1H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[24;1HXXXXXXXXX# \u001b[24;1H\u001b[24;12H\u001b[24;1H\u001b[?25h\u001b[24;12H"
+  ],
+  [
+   "show modules\n",
+   "\u001b[24;12Hshow modul\u001b[24;12H\u001b[?25h\u001b[24;22H\u001b[24;22Hes\u001b[24;22H\u001b[?25h\u001b[24;24H\u001b[1;0H\u001b[1M\u001b[24;1H\u001b[1L\u001b[24;24H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[1;24r\u001b[24;1H\r\n Status and Counters - Module Information\r\n\r\n  Chassis: 2930M-48G-PoE+  JL322A         Serial Number:   XXXXXXXXXX\r\n\r\n\r\n  Slot  Module Description                         Serial Number    Status    \r\n  ----- ------------------------------------------ ---------------- ----------\r\n  A     Aruba JL083A 4p 10GbE SFP+ Module          XXXXXXXXXX       Up        \r\n\r\n\r\n\u001b[1;24r\u001b[24;1H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[24;1HXXXXXXXXX# \u001b[24;1H\u001b[24;12H\u001b[24;1H\u001b[?25h\u001b[24;12H"
+  ],
+  [
+   "show system-information\n",
+   "\u001b[24;12Hshow syste\u001b[24;12H\u001b[?25h\u001b[24;22H\u001b[24;22Hm-informat\u001b[24;22H\u001b[?25h\u001b[24;32H\u001b[24;32Hion\u001b[24;32H\u001b[?25h\u001b[24;35H\u001b[1;0H\u001b[1M\u001b[24;1H\u001b[1L\u001b[24;35H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[1;24r\u001b[24;1HInvalid input: system-information\r\n\u001b[1;24r\u001b[24;1H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[24;1HXXXXXXXXX# \u001b[24;1H\u001b[24;12H\u001b[24;1H\u001b[?25h\u001b[24;12H"
+  ],
+  [
+   "show system information\n",
+   "\u001b[24;12Hshow syste\u001b[24;12H\u001b[?25h\u001b[24;22H\u001b[24;22Hm informat\u001b[24;22H\u001b[?25h\u001b[24;32H\u001b[24;32Hion\u001b[24;32H\u001b[?25h\u001b[24;35H\u001b[1;0H\u001b[1M\u001b[24;1H\u001b[1L\u001b[24;35H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[1;24r\u001b[24;1H\r\n Status and Counters - General System Information\r\n\r\n  System Name        : XXXXXXXXX                                       \r\n  System Contact     : xxxxxxxx@xxxxxxxx.xxx\r\n  System Location    : XXXXXXXXX\r\n\r\n  MAC Age Time (sec) : 300    \r\n\r\n  Time Zone          : -480 \r\n  Daylight Time Rule : Continental-US-and-Canada \r\n\r\n  Software revision  : WC.16.11.0028        Base MAC Addr      : aaaaaa-aaaaaa \r\n   \r\n  ROM Version        : WC.17.02.0007        Serial Number      : XXXXXXXXXX  \r\n\r\n  Up Time            : 89 days              Memory   - Total   : 333,443,584 \r\n  CPU Util (%)       : 0                               Free    : 170,530,252 \r\n\r\n  IP Mgmt  - Pkts Rx : 28,098,956           Packet   - Total   : 6600        \r\n             Pkts Tx : 26,876,607           Buffers    Free    : 4320        \r\n                                                       Lowest  : 4275        \r\n                                                       Missed  : 0           \r\n\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[1;24r\u001b[24;1H\r\n\u001b[1;24r\u001b[24;1H\u001b[24;1H\u001b[2K\u001b[24;1H\u001b[?25h\u001b[24;1H\u001b[24;1HXXXXXXXXX# \u001b[24;1H\u001b[24;12H\u001b[24;1H\u001b[?25h\u001b[24;12H"
+  ]
+ ]
+}

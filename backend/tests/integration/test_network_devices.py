@@ -31,7 +31,7 @@ from app.scan_jobs.repository import SqlScanJobRepository
 from app.scanner.client_allowlists import SqlClientAllowlists
 from app.scanner.sql_resources import SqlCredentialVault
 from tests.fakes import SpyCancellationSignal, SpyJobQueue
-from tests.ssh_server import SshServer
+from tests.ssh_server import Console, SshServer
 
 pytestmark = pytest.mark.integration
 
@@ -148,6 +148,54 @@ def test_le_secret_ne_quitte_pas_la_plateforme_sans_cle_approuvee(banc, db):
 
     assert (sans_cle.host_key, sans_cle.credential, sans_cle.port) == (None, None, 22)
     assert banc.client_sonde.next_device_check() is None  # pris une seule fois
+
+
+def approuver_directement(db):
+    db.query(models.NetworkDevice).update({"host_key_type": EMPREINTE.type, "host_key_fingerprint": EMPREINTE.fingerprint})
+    db.commit()
+
+
+VERSION = ("get system status\n", "Version: FortiGate-60F v7.4.8,build2795,250523 (GA.M)\r\nSerial-Number: FGT60F1\r\n"
+                                  "Hostname: fw-siege\r\nfw-siege # ")
+
+
+def test_la_version_est_lue_et_gardee(banc, db):
+    with SshServer([CLE], console=Console(dialogue=[VERSION], invite="fw-siege # ")) as fw:
+        device = banc.declarer(ssh_port=fw.port, vendor="hpe_aruba").json()
+        assert device["identity"] is None
+        approuver_directement(db)
+        banc.tester(device["id"])
+        banc.sonde()
+
+        lu = banc.lire()["identity"]
+        assert (lu["platform"], lu["version"], lu["build"], lu["model"], lu["serial_number"], lu["hostname"]) == (
+            "fortios", "7.4.8", "2795", "FortiGate-60F", "FGT60F1", "fw-siege")
+        assert (lu["platform_label"], lu["other_vendor"]) == ("FortiOS (FortiGate)", "Fortinet")
+        assert lu["read_at"]
+
+        # Corriger le constructeur garde ce qui a été lu ; un test raté aussi.
+        assert banc.declarer(ssh_port=fw.port).json()["identity"]["other_vendor"] is None
+        fw.password = "change"
+        banc.tester(device["id"])
+        banc.sonde()
+        assert (banc.lire()["check"]["outcome"], banc.lire()["identity"]["version"]) == ("auth_failed", "7.4.8")
+
+    # Un autre port : peut-être un autre équipement.
+    assert banc.declarer(ssh_port=2222).json()["identity"] is None
+
+
+def test_une_autre_cle_approuvee_oublie_la_version(banc, db):
+    device = banc.declarer().json()
+    approuver_directement(db)
+    db.add(models.NetworkDeviceIdentity(device_id=device["id"], workspace_id=1, platform="fortios", version="7.4.8",
+                                        read_at=datetime.now(timezone.utc)))
+    nouvelle = HostKey.of(CLE_2.get_name(), CLE_2.asbytes())
+    db.add(models.DeviceCheck(workspace_id=1, device_id=device["id"], status="done", outcome="host_key_changed",
+                              host_key_type=nouvelle.type, host_key_fingerprint=nouvelle.fingerprint))
+    db.commit()
+
+    assert banc.lire()["identity"]["version"] == "7.4.8"
+    assert banc.approuver(device["id"], nouvelle.fingerprint).json()["identity"] is None
 
 
 # ── Déclaration ──────────────────────────────────────────────────────────────
@@ -278,7 +326,7 @@ def test_on_n_approuve_que_la_cle_vue_par_le_dernier_test(banc, db):
 
 @pytest.mark.parametrize("rapport", [
     {"outcome": "connected"}, {"outcome": "connected", "host_key": EMPREINTE.to_dict()},
-    {"outcome": "host_key_unknown"}, {"outcome": "bizarre"}, {"outcome": "error", "check_id": 999},
+    {"outcome": "host_key_unknown"}, {"outcome": "bizarre"}, {"outcome": "error", "identity": {"platform": "ios", "version": "1"}}, {"outcome": "error", "check_id": 999},
 ])
 def test_un_rapport_incoherent_est_refuse(banc, db, rapport):
     device = banc.declarer().json()

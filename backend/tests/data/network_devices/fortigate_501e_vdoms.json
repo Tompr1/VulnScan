@@ -1,0 +1,22 @@
+{
+ "source": "ytti/oxidized spec/model/data/fortigate#FortiGate-501E_vdomHAdown#simulation.yaml",
+ "greeting": "OXI-FW121 # ",
+ "dialogue": [
+  [
+   "get system status\n",
+   "get system status\r\r\nVersion: FortiGate-501E v7.4.8,build2795,250523 (GA.M)\r\nFirst GA patch build date: 230509\r\nCurrent Security Level: High\r\nFirmware Signature: certified\r\nVirus-DB: 93.06535(2026-01-28 06:31)\r\nExtended DB: 93.06535(2026-01-28 06:31)\r\nSerial-Number: FG5H1E0000000000\r\n--More-- "
+  ],
+  [
+   " ",
+   "\r         \rBIOS version: 05000006\r\nSystem Part-Number: P21592-09\r\nLog hard disk: Available\r\nHostname: OXI-FW121\r\nPrivate Encryption: Disable\r\nOperation Mode: NAT\r\nCurrent virtual domain: root\r\nMax number of virtual domains: 10\r\nVirtual domains status: 3 in NAT mode, 0 in TP mode\r\nVirtual domain configuration: multiple\r\nFIPS-CC mode: disable\r\nCurrent HA mode: a-p, primary\r\nCluster uptime: 12 days, 12 hours, 42 minutes, 42 seconds\r\nCluster state change time: 2026-01-12 12:12:12\r\nBranch point: 2795\r\nRelease Version Information: GA\r\nFortiOS x86-64: Yes\r\nSystem time: Wed Jan 12 12:12:12 2026\r\nLast reboot reason: warm reboot\r\n\r\nOXI-FW121 # "
+  ],
+  [
+   "config global\n",
+   "config global\r\r\n\r\nOXI-FW121 (global) # "
+  ],
+  [
+   "end\n",
+   "end\r\r\n\r\nOXI-FW121 # "
+  ]
+ ]
+}
