@@ -870,6 +870,11 @@ yet.
   the probe first**.
 - Analysts and admins set up, test and approve; each is in the activity log.
 
+The commands the next phases will send are already listed, per operating system
+(FortiOS, FortiSwitchOS, AOS-CX, AOS-S, ArubaOS, Aruba Instant, HPE Comware), in
+`backend/app/network_devices/commands.py`. The list is closed and only displays.
+**No command is sent to a device yet.**
+
 API: `GET|PUT /assets/{id}/device`, `GET|DELETE /assets/devices/{id}`,
 `POST /assets/devices/{id}/check`, `POST /assets/devices/{id}/host-key`. Code:
 `backend/app/network_devices/`.
