@@ -337,6 +337,10 @@ export function outdatedNodes(nodes) {
 export function updaterLabel(node) {
   const updater = node?.updater;
   if (!updater) return { text: "not installed: run the current installer once", tone: "muted" };
+  if (updater.silent) {
+    const why = updater.check === "no-contact" ? "it could not reach the platform" : "run the current installer again on this device";
+    return { text: `the update program ${updater.seen_at ? "stopped calling" : "never called"}, so no update can happen: ${why}`, tone: "bad", at: updater.seen_at };
+  }
   if (node.updating) return { text: `updating to ${node.osquery_target}…`, tone: "ok" };
   if (node.update_asked) return { text: `asked to update to ${node.osquery_target}: at its next visit, within about 5 minutes while it is on`, tone: "ok" };
   if (updater.result && updater.result !== "updated")

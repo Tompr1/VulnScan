@@ -65,6 +65,9 @@ IN_PROGRESS_FOR = timedelta(hours=6)
 # on devices whose installer is older).
 _SILENCE = timedelta(minutes=30)
 _VISITS_ALONE = 2
+# The other way round: osquery calls, its update program does not. Longer than
+# the hourly visit of older installers.
+_PROGRAM_SILENCE = timedelta(hours=2)
 # The update program does not try a version that failed before that.
 RETRY_AFTER = timedelta(hours=23)
 
@@ -137,6 +140,16 @@ def visits_alone(row: Any) -> int:
     if before is None or (heard is not None and heard >= before):
         return 0
     return (row.updater_visits_alone or 0) + 1
+
+
+def program_silent(row: Any) -> bool:
+    """osquery still calls, but its update program has not for a while, or
+    never did since the device enrolled: its scheduled task is missing or
+    cannot reach the platform. No update can happen there."""
+    if row.updater_key_hash is None or row.last_seen_at is None:
+        return False
+    since = max((utc(at) for at in (row.updater_seen_at, row.last_enrolled_at) if at is not None), default=None)
+    return since is not None and utc(row.last_seen_at) - since >= _PROGRAM_SILENCE
 
 
 def _went_silent(device: Device, version: str) -> bool:

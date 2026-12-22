@@ -154,7 +154,7 @@ def test_l_installateur_met_le_programme_en_place_avant_de_lancer_osquery(platef
 @pytest.mark.parametrize("plateforme, rythmes", [
     ("linux-deb-x64", ["OnUnitActiveSec=5min\n", "OnBootSec=2min\n", "'*/5 * * * * root %s -n "]),
     ("macos", ["<key>StartInterval</key><integer>300</integer>"]),
-    ("windows-x64", ["-RepetitionInterval (New-TimeSpan -Minutes 5)", "-MultipleInstances IgnoreNew"]),
+    ("windows-x64", ["-RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)", "-MultipleInstances IgnoreNew"]),
 ])
 def test_le_programme_passe_toutes_les_cinq_minutes(plateforme, rythmes):
     script = install_script(PLATFORM_BY_ID[plateforme], asset("5.24.1", plateforme), "5.24.1", "Client")

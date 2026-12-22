@@ -195,7 +195,7 @@ def test_la_fiche_dit_ce_que_le_programme_a_fait(plateforme, admin):
 
     assert avant is None
     assert fiche(admin)["updater"] == {"check": "ok", "checked_at": quand.isoformat(), "result": "signature",
-                                       "version": NOUVELLE, "at": quand.isoformat()}
+                                       "version": NOUVELLE, "at": quand.isoformat(), "silent": False, "seen_at": None}
     assert admin.get("/osquery/settings").json()["updaters"] == {"installed": 1, "missing": 0, "failed": 1}
 
 
