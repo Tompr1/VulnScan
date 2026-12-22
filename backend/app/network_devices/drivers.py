@@ -1,6 +1,6 @@
 """
 One driver per vendor: which commands of the closed list read a device's
-identity, and in which order. The first ones tell the system; the next ones,
+identity, then its configuration, and in which order. The first ones tell the system; the next ones,
 which depend on it, complete what is missing.
 
 A command the account may not run, or the device does not know, costs a
@@ -17,6 +17,7 @@ from app.network_devices.commands import (
     FORTIOS_LEAVE_GLOBAL,
     Platform,
 )
+from app.network_devices.configuration import Configuration
 from app.network_devices.domain import Vendor
 from app.network_devices.identity import DeviceIdentity, details, identify
 
@@ -40,6 +41,18 @@ _NEXT: dict[Platform, tuple[tuple[str, tuple[str, ...]], ...]] = {
     Platform.ARUBAOS: (("serial_number", ("show inventory",)), ("hostname", ("show hostname",))),
     Platform.ARUBA_INSTANT: (("serial_number", ("show activate status",)),),
     Platform.COMWARE: (("serial_number", ("display device manuinfo",)),),
+}
+
+# What shows the whole configuration. On FortiOS, what differs from the factory
+# settings, as in its own backups: with the defaults it is ten times longer.
+_CONFIGURATION: dict[Platform, str] = {
+    Platform.FORTIOS: "show",
+    Platform.FORTISWITCH: "show",
+    Platform.AOS_CX: "show running-config",
+    Platform.AOS_S: "show running-config",
+    Platform.ARUBAOS: "show running-config",
+    Platform.ARUBA_INSTANT: "show running-config",
+    Platform.COMWARE: "display current-configuration",
 }
 
 _ALLOWED = frozenset(
@@ -73,6 +86,12 @@ def read_identity(shell: Shell, declared: Vendor) -> DeviceIdentity | None:
             if identity is not None:
                 return _complete(shell, identity)
     return None
+
+
+def read_configuration(shell: Shell, platform: Platform) -> Configuration:
+    """The configuration, its secrets masked. After :func:`read_identity`,
+    which turned the pager off. Raises NotAConfiguration, or OSError."""
+    return Configuration.of(run(shell, _CONFIGURATION[platform]), platform)
 
 
 def _complete(shell: Shell, identity: DeviceIdentity) -> DeviceIdentity:

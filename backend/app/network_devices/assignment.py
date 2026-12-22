@@ -2,8 +2,10 @@
 What the platform and a probe exchange about a connection test, as plain
 JSON documents. No database here: the probe imports this module.
 
-    platform -> probe   DeviceCheckAssignment   host, port, vendor, approved host key, credential, allowlist
-    probe -> platform   DeviceCheckReport       outcome, host key seen, SSH banner, what the device is
+    platform -> probe   DeviceCheckAssignment   host, port, vendor, approved host key, credential, allowlist,
+                                                    whether to read the configuration
+    probe -> platform   DeviceCheckReport       outcome, host key seen, SSH banner, what the device is,
+                                                    its configuration without its secrets
 
 The credential travels IN CLEAR (encrypted, authenticated channel only), and
 only once people approved the device's host key: without one there is nobody
@@ -15,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from app.network_devices.configuration import Configuration
 from app.network_devices.domain import HostKey, Outcome, Vendor
 from app.network_devices.identity import DeviceIdentity
 from app.scanner.resources import ScanCredential
@@ -41,6 +44,8 @@ class DeviceCheckAssignment:
     credential: ScanCredential | None = None
     # Declared by people. None (an older platform): sign in, read nothing.
     vendor: Vendor | None = None
+    # Off unless the client's administrators turned it on. Older probes ignore it.
+    read_configuration: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +58,7 @@ class DeviceCheckAssignment:
             "host_key": self.host_key.to_dict() if self.host_key else None,
             "credential": asdict(self.credential) if self.credential else None,
             "vendor": self.vendor.value if self.vendor else None,
+            "read_configuration": self.read_configuration,
         }
 
     @classmethod
@@ -67,6 +73,7 @@ class DeviceCheckAssignment:
             host_key=HostKey.from_dict(data.get("host_key")),
             credential=ScanCredential(**credential) if credential else None,
             vendor=Vendor(data["vendor"]) if data.get("vendor") else None,
+            read_configuration=data.get("read_configuration") is True,
         )
 
 
@@ -79,6 +86,8 @@ class DeviceCheckReport:
     # What the SSH server says it is ("SSH-2.0-…"), before any sign-in.
     server_banner: str | None = None
     identity: DeviceIdentity | None = None
+    configuration: Configuration | None = None
+    configuration_problem: str | None = None  # why it was asked for and is not there
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -89,6 +98,8 @@ class DeviceCheckReport:
             "host_key": self.host_key.to_dict() if self.host_key else None,
             "server_banner": self.server_banner,
             "identity": self.identity.to_dict() if self.identity else None,
+            "configuration": self.configuration.to_dict() if self.configuration else None,
+            "configuration_problem": self.configuration_problem,
         }
 
     @classmethod
@@ -101,4 +112,6 @@ class DeviceCheckReport:
             host_key=HostKey.from_dict(data.get("host_key")),
             server_banner=clean_text(data.get("server_banner"), 255),
             identity=DeviceIdentity.from_dict(data.get("identity")),
+            configuration=Configuration.from_dict(data.get("configuration")),
+            configuration_problem=clean_text(data.get("configuration_problem")),
         )

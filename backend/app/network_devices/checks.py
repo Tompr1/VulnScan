@@ -4,7 +4,8 @@ Network devices, platform side.
     declare        user     vendor, kind, port, credential of a target
     start_check    user     -> queued, for the client's probe
     claim          probe    -> running (bound to that probe), its assignment
-    finish         probe    -> done, with an outcome; keeps what the device said it is,
+    finish         probe    -> done, with an outcome; keeps what the device said it is, and its
+                               configuration when asked for (app.network_devices.configurations),
                                and leads to the scan of that version (app.network_devices.audit)
     approve_key    user     the host key the last test saw becomes the approved one
 
@@ -23,6 +24,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.db import models
+from app.network_devices import configurations
 from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport
 from app.network_devices.commands import Platform
 from app.network_devices.domain import DeviceKind, HostKey, Outcome, Vendor, device_host
@@ -37,12 +39,14 @@ QUEUED, RUNNING, DONE = "queued", "running", "done"
 ACTIVE = (QUEUED, RUNNING)
 UNCLAIMED_AFTER = timedelta(seconds=90)
 UNREPORTED_AFTER = timedelta(seconds=150)
+CONFIGURATION_TAKES = timedelta(seconds=300)  # more, when it is read too
 
 NOT_TAKEN = (
     "No probe of this client took the test. Check in Root > Scan probes that the probe is online and "
     "up to date (older probes do not test network devices)."
 )
 VERSIONS_SHOWN = 20
+OLD_PROBE = "Configuration not read: update the client's probe, this one does not read configurations."
 NOT_REPORTED = "The probe took the test but never sent its result."
 
 
@@ -60,6 +64,10 @@ def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def iso(moment: datetime | None) -> str | None:
+    return _utc(moment).isoformat() if moment else None
+
+
 # ── User side ───────────────────────────────────────────────────────────────
 
 def device_of(db: Session, target_id: int) -> models.NetworkDevice | None:
@@ -67,10 +75,11 @@ def device_of(db: Session, target_id: int) -> models.NetworkDevice | None:
 
 
 def declare(db: Session, target: models.AssetTarget, vendor: Vendor, kind: DeviceKind, ssh_port: int,
-            credential_id: int | None) -> models.NetworkDevice:
+            credential_id: int | None, read_configuration: bool | None = None) -> models.NetworkDevice:
     """Creates or updates the device of a target (committed by the caller).
     The approved host key belongs to an address and a port: another port
-    forgets it. Past tests spoke of the former settings: they go."""
+    forgets it. Past tests spoke of the former settings: they go.
+    ``read_configuration``: None leaves it as it is."""
     device = device_of(db, target.id)
     if device is None:
         device = models.NetworkDevice(workspace_id=target.workspace_id, target_id=target.id,
@@ -81,6 +90,8 @@ def declare(db: Session, target: models.AssetTarget, vendor: Vendor, kind: Devic
         _forget_key(device)
         _forget_identity(db, device)
     device.vendor, device.kind, device.ssh_port = vendor.value, kind.value, ssh_port
+    if read_configuration is not None:
+        device.read_configuration = read_configuration
     target.credential_id = credential_id
     _drop_checks(db, device)
     return device
@@ -91,6 +102,7 @@ def remove(db: Session, device: models.NetworkDevice) -> None:
     _forget_identity(db, device)
     db.query(models.NetworkDeviceVersion).filter(
         models.NetworkDeviceVersion.device_id == device.id).delete(synchronize_session=False)
+    configurations.drop(db, device)
     db.delete(device)
 
 
@@ -162,9 +174,10 @@ def latest_check(db: Session, device: models.NetworkDevice, now: datetime) -> mo
     if check is None or check.status == DONE:
         return check
     overdue = None
+    reported_within = UNREPORTED_AFTER + (CONFIGURATION_TAKES if device.read_configuration else timedelta())
     if check.status == QUEUED and _utc(check.created_at) < now - UNCLAIMED_AFTER:
         overdue = NOT_TAKEN
-    elif check.status == RUNNING and _utc(check.started_at) < now - UNREPORTED_AFTER:
+    elif check.status == RUNNING and _utc(check.started_at) < now - reported_within:
         overdue = NOT_REPORTED
     if overdue:
         # Conditional: its report may be arriving.
@@ -210,9 +223,6 @@ def approve_key(db: Session, device: models.NetworkDevice, fingerprint: str, now
 
 
 def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[str, Any]:
-    def iso(moment: datetime | None) -> str | None:
-        return _utc(moment).isoformat() if moment else None
-
     check = latest_check(db, device, now)
     target = db.get(models.AssetTarget, device.target_id)
     credential = db.get(models.Credential, target.credential_id) if target.credential_id else None
@@ -230,6 +240,7 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
         "credential": {"id": credential.id, "name": credential.name, "username": credential.username} if credential else None,
         "host_key": {**key.to_dict(), "approved_at": iso(device.host_key_approved_at)} if key else None,
         "last_connected_at": iso(device.last_connected_at),
+        "read_configuration": device.read_configuration,
         "identity": {
             "platform": identity.platform,
             "platform_label": Platform(identity.platform).label,
@@ -261,6 +272,7 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
             "host_key": ({"type": check.host_key_type, "fingerprint": check.host_key_fingerprint}
                          if check.host_key_fingerprint else None),
             "server_banner": check.server_banner,
+            "configuration_problem": check.configuration_problem,
             "created_at": iso(check.created_at),
             "finished_at": iso(check.finished_at),
         } if check else None,
@@ -307,7 +319,8 @@ def claim(db: Session, workspace_id: int, probe_id: int, now: datetime, credenti
                 db.commit()
                 continue
         return DeviceCheckAssignment(check.id, workspace_id, device_host(target.target), device.ssh_port,
-                                     allowlist, key, credential, Vendor(device.vendor))
+                                     allowlist, key, credential, Vendor(device.vendor),
+                                     read_configuration=device.read_configuration)
     return None
 
 
@@ -358,6 +371,11 @@ def finish(db: Session, check: models.DeviceCheck, data: Any, now: datetime) -> 
         device.last_connected_at = now
         if report.identity is not None:
             _keep_identity(db, device, report.identity, now)
+            if device.read_configuration:  # may have been turned off since
+                if report.configuration is not None:
+                    configurations.keep(db, device, report.identity.platform, report.configuration, now)
+                else:
+                    check.configuration_problem = report.configuration_problem or OLD_PROBE
             # Saved together: a page that sees the test done sees its scan.
             scan = _version_scan(db, check, device, now)
             db.add(scan)

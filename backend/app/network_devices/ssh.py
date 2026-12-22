@@ -7,6 +7,8 @@ The connection test and the reading of the version, run by the client's probe.
     3. Sign in, ONCE: devices lock an account after a few refusals.
     4. Open a shell and read what the device is, with the display commands of
        app.network_devices.drivers.
+    5. When the client's administrators asked for it, read its configuration
+       and mask its secrets, here: what the device showed goes no further.
 """
 from __future__ import annotations
 
@@ -16,8 +18,9 @@ import socket
 import paramiko
 
 from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport, clean_text
-from app.network_devices.domain import HostKey, Outcome, Vendor
-from app.network_devices.drivers import read_identity
+from app.network_devices.configuration import MAX_LENGTH, Configuration, NotAConfiguration
+from app.network_devices.domain import HostKey, Outcome
+from app.network_devices.drivers import read_configuration, read_identity
 from app.network_devices.identity import DeviceIdentity
 from app.network_devices.shell import DeviceShell
 from app.scanner.resources import PASSWORD, ScanCredential
@@ -26,6 +29,7 @@ from app.scanner.ssh_client import _load_pkey
 logger = logging.getLogger("v0cday.network_devices")
 
 TIMEOUT_SECONDS = 15.0
+CONFIGURATION_SECONDS = 240.0  # a large one, page after page
 PTY_WIDTH = 1000  # no line folded in the middle of a value
 # One RSA host key is offered under several signature algorithms.
 _ALGORITHMS_OF = {"ssh-rsa": ("rsa-sha2-512", "rsa-sha2-256", "ssh-rsa")}
@@ -51,7 +55,8 @@ def run_check(assignment: DeviceCheckAssignment, timeout: float = TIMEOUT_SECOND
         logger.warning("Test of %s:%d failed: %s", assignment.host, assignment.port, exc)
         outcome, detail = Outcome.ERROR, f"{type(exc).__name__}: {exc}"
     return DeviceCheckReport(assignment.check_id, outcome, clean_text(detail), seen.get("host_key"),
-                             seen.get("banner"), seen.get("identity"))
+                             seen.get("banner"), seen.get("identity"), seen.get("configuration"),
+                             clean_text(seen.get("configuration_problem")))
 
 
 def _check(assignment: DeviceCheckAssignment, timeout: float, seen: dict) -> None:
@@ -79,7 +84,7 @@ def _check(assignment: DeviceCheckAssignment, timeout: float, seen: dict) -> Non
         _sign_in(transport, assignment.credential, timeout)
         channel = _open_shell(transport, timeout)
         if assignment.vendor is not None:
-            seen["identity"], seen["unread"] = _identity(channel, assignment.vendor, timeout)
+            _read(channel, assignment, timeout, seen)
     finally:
         transport.close()
 
@@ -155,11 +160,33 @@ def _open_shell(transport: paramiko.Transport, timeout: float) -> paramiko.Chann
         raise _Ended(Outcome.SESSION_REFUSED, str(exc)) from None
 
 
-def _identity(channel: paramiko.Channel, vendor: Vendor, timeout: float) -> tuple[DeviceIdentity | None, str | None]:
+def _read(channel: paramiko.Channel, assignment: DeviceCheckAssignment, timeout: float, seen: dict) -> None:
     """What the device is, else why it could not be read: the sign-in worked
-    all the same. What the device answered stays on the probe."""
+    all the same."""
     try:
-        identity = read_identity(DeviceShell(channel, answer_seconds=timeout), vendor)
+        shell = DeviceShell(channel, answer_seconds=timeout)
+        identity = read_identity(shell, assignment.vendor)
     except (paramiko.SSHException, EOFError, OSError) as exc:
-        return None, f"Signed in, but the version could not be read: {exc}"
-    return identity, None if identity else "Signed in, but this operating system is not one the platform knows"
+        seen["unread"] = f"Signed in, but the version could not be read: {exc}"
+        return
+    if identity is None:
+        seen["unread"] = "Signed in, but this operating system is not one the platform knows"
+        return
+    seen["identity"] = identity
+    if assignment.read_configuration:
+        seen["configuration"], seen["configuration_problem"] = _configuration(shell, identity)
+
+
+def _configuration(shell: DeviceShell, identity: DeviceIdentity) -> tuple[Configuration | None, str | None]:
+    """The masked configuration, else why there is none. All of it or nothing:
+    half a configuration would look like removed settings."""
+    try:
+        shell.allow(CONFIGURATION_SECONDS, MAX_LENGTH)
+        return read_configuration(shell, identity.platform), None
+    except NotAConfiguration as exc:
+        return None, f"Configuration not read: {exc}"
+    except (paramiko.SSHException, EOFError, OSError) as exc:
+        return None, f"Configuration not read: {exc}"
+    except Exception as exc:  # noqa: BLE001 — its message may quote the configuration
+        logger.error("Configuration not read: %s", type(exc).__name__)
+        return None, "Configuration not read: the probe could not process it"

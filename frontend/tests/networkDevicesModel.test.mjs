@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, uptimeText } from "../src/design/networkDevicesModel.js";
+import { changesSummary, checkSummary, configurationSize, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, uptimeText, withPrevious } from "../src/design/networkDevicesModel.js";
 
 const CLE = { type: "ssh-ed25519", fingerprint: "SHA256:aaa" };
 const AUTRE = { type: "ssh-ed25519", fingerprint: "SHA256:bbb" };
@@ -66,4 +66,19 @@ test("les versions précédentes, sans celle en place", () => {
   assert.equal(pastVersions({ identity: null, versions }).length, 3);
   assert.deepEqual(pastVersions({ identity: {}, versions: [v("7.4.9")] }), []);
   assert.deepEqual(pastVersions(null), []);
+});
+
+test("seul un administrateur envoie le choix de lire la configuration", () => {
+  const form = { vendor: "fortinet", kind: "firewall", ssh_port: "22", credential_id: "", read_configuration: true };
+  assert.equal(deviceBody("10.0.0.1", form, true).read_configuration, true);
+  assert.equal("read_configuration" in deviceBody("10.0.0.1", form), false);
+});
+
+test("les configurations gardées et leurs différences", () => {
+  assert.deepEqual(withPrevious([{ id: 9 }, { id: 4 }]).map(c => c.previous), [4, null]);
+  assert.deepEqual(withPrevious(undefined), []);
+  assert.equal(configurationSize({ lines: 412, masked: 1 }), "412 lines, 1 secret hidden");
+  assert.equal(configurationSize({ lines: 1, masked: 0 }), "1 line, no secret found");
+  assert.equal(changesSummary({ added: 1, removed: 0 }), "1 line added, 0 lines removed");
+  assert.equal(changesSummary({ added: 0, removed: 0 }), "No difference");
 });

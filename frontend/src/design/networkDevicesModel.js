@@ -79,15 +79,30 @@ export function pastVersions(device) {
 }
 
 /** The settings form → the API body; throws a message for the person. */
-export function deviceBody(target, form) {
+export function deviceBody(target, form, admin = false) {
   const text = String(form.ssh_port ?? "").trim();
   const port = Number(text);
   if (!/^\d+$/.test(text) || port < 1 || port > 65535) throw new Error("SSH port: a number from 1 to 65535");
   return {
     target, vendor: form.vendor, kind: form.kind, ssh_port: port,
     credential_id: form.credential_id ? Number(form.credential_id) : null,
+    // Only an administrator chooses; left out, it stays as it is.
+    ...(admin ? { read_configuration: !!form.read_configuration } : {}),
   };
 }
 
 /** Credentials that can open an SSH session. */
 export const sshCredentials = (credentials) => (credentials || []).filter(c => (c.kind || "ssh") === "ssh");
+
+/** The configurations kept, each with the id of the one before it (null for the oldest). */
+export const withPrevious = (configurations) =>
+  (configurations || []).map((c, i, all) => ({ ...c, previous: all[i + 1]?.id ?? null }));
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** "412 lines, 9 secrets hidden" */
+export const configurationSize = (c) => plural(c.lines, "line") + (c.masked ? `, ${plural(c.masked, "secret")} hidden` : ", no secret found");
+
+/** "3 lines added, 1 line removed" */
+export const changesSummary = (changes) =>
+  (changes.added || changes.removed ? `${plural(changes.added, "line")} added, ${plural(changes.removed, "line")} removed` : "No difference");

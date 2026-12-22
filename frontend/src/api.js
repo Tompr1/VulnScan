@@ -322,6 +322,10 @@ export const networkDevicesApi = {
   remove:  (id)              => api(`/assets/devices/${id}`, { method: "DELETE" }),
   test:    (id)              => api(`/assets/devices/${id}/check`, { method: "POST" }),
   approveKey: (id, fingerprint) => api(`/assets/devices/${id}/host-key`, { method: "POST", body: { fingerprint } }),
+  // Administrators only.
+  configurations: (id)       => api(`/assets/devices/${id}/configurations`),
+  configuration:  (id, configurationId) => api(`/assets/devices/${id}/configurations/${configurationId}`),
+  configurationChanges: (id, configurationId, since) => api(`/assets/devices/${id}/configurations/${configurationId}/changes?since=${since}`),
 };
 
 // ── Business context & priorities ───────────────────────────────────

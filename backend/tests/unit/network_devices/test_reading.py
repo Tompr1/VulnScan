@@ -4,6 +4,7 @@ Lire la version d'un équipement : les sessions enregistrées sur de vrais
 SSH, invites, pagination et codes de terminal compris.
 """
 import json
+from types import SimpleNamespace
 from pathlib import Path
 
 import paramiko
@@ -14,7 +15,8 @@ from app.network_devices.commands import COMMAND_SETS, Platform
 from app.network_devices.domain import HostKey, Outcome, Vendor
 from app.network_devices.drivers import _ALLOWED, _FIRST, _NEXT, run
 from app.network_devices.identity import DeviceIdentity, details, identify, uptime_seconds
-from app.network_devices.shell import plain
+from app.network_devices import ssh
+from app.network_devices.shell import MAX_OUTPUT, plain
 from app.network_devices.ssh import run_check
 from app.scanner.resources import ScanCredential
 from tests.ssh_server import Console, SshServer
@@ -22,6 +24,7 @@ from tests.ssh_server import Console, SshServer
 ENREGISTREMENTS = Path(__file__).parents[2] / "data" / "network_devices"
 CLE = paramiko.ECDSAKey.generate()
 JOUR = 86400
+STATUT = "Version: FortiGate-60F v7.4.8,build2795,250523 (GA.M)\r\nUptime: 1 days,  1 hours,  1 minutes\r\nfw # "
 
 
 def console(nom, invite, en_plus=()):
@@ -169,6 +172,42 @@ def test_les_pilotes_n_utilisent_que_la_liste_fermee():
 
 
 # ── Textes ───────────────────────────────────────────────────────────────────
+
+def test_une_longue_configuration_est_lue_page_apres_page():
+    regles = [f"    edit {i}\r\n        set name \"regle-{i}\"\r\n    next\r\n" for i in range(24000)]
+    debut = "show\r\nconfig firewall policy\r\n" + "".join(regles[:8000]) + "--More-- "
+    page = "\r         \r" + "".join(regles[8000:16000]) + "--More-- "
+    fin = "\r         \r" + "".join(regles[16000:]) + "end\r\n\r\nfw # "
+    session = Console(dialogue=[("show\n", debut), (" ", page), (" ", fin)], invite="fw # ")
+    with SshServer([CLE], console=Console(dialogue=session.dialogue + [["get system status\n", STATUT]], invite="fw # ")) as serveur:
+        rapport = run_check(DeviceCheckAssignment(
+            1, 1, "127.0.0.1", serveur.port, "*", HostKey.of(CLE.get_name(), CLE.asbytes()),
+            ScanCredential(1, "fw", "audit", "password", "bon-mdp", None), Vendor.FORTINET, read_configuration=True), timeout=3)
+
+    texte = rapport.configuration.text
+    assert rapport.configuration_problem is None and len(texte) > MAX_OUTPUT
+    assert texte.count("set name") == 24000 and "More" not in texte and texte.endswith("end")
+
+
+def test_un_equipement_muet_sur_sa_configuration_garde_la_version():
+    session = Console(dialogue=[("get system status\n", STATUT), ("show\n", "show\r\nconfig system global\r\n")], invite="fw # ")
+    with SshServer([CLE], console=session) as serveur:
+        rapport = run_check(DeviceCheckAssignment(
+            1, 1, "127.0.0.1", serveur.port, "*", HostKey.of(CLE.get_name(), CLE.asbytes()),
+            ScanCredential(1, "fw", "audit", "password", "bon-mdp", None), Vendor.FORTINET, read_configuration=True), timeout=1)
+
+    assert (rapport.outcome, rapport.identity.version, rapport.configuration) == (Outcome.CONNECTED, "7.4.8", None)
+    assert "did not come back to its prompt" in rapport.configuration_problem
+
+
+def test_une_panne_du_masquage_ne_cite_jamais_la_configuration(monkeypatch):
+    def panne(*_):
+        raise RuntimeError("set password fuite")
+    monkeypatch.setattr(ssh, "read_configuration", panne)
+
+    configuration, probleme = ssh._configuration(SimpleNamespace(allow=lambda *a: None), SimpleNamespace(platform=Platform.FORTIOS))
+    assert configuration is None and "fuite" not in probleme
+
 
 def test_comware():
     """Écrit d'après la documentation : aucun enregistrement disponible."""

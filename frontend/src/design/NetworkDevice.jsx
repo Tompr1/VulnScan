@@ -3,8 +3,8 @@
 // Data: /assets/{id}/device and /assets/devices/{id} (routes_network_devices).
 import React, { useState, useEffect, useCallback } from "react";
 import { Icons } from "./icons.jsx";
-import { networkDevicesApi, credentialsApi, canEdit } from "../api.js";
-import { checkSummary, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials } from "./networkDevicesModel.js";
+import { networkDevicesApi, credentialsApi, canEdit, isAdmin } from "../api.js";
+import { changesSummary, checkSummary, configurationSize, deviceBody, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, withPrevious } from "./networkDevicesModel.js";
 
 const TONE = { ok: "var(--ok)", warn: "var(--warn, #e8a03c)", err: "var(--err)", wait: "var(--brand)", idle: "var(--text-3)" };
 const TONE_ICON = { ok: Icons.Check, warn: Icons.Key, err: Icons.AlertTriangle, wait: Icons.Refresh, idle: Icons.Info };
@@ -80,6 +80,9 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
           <div style={{minWidth: 0}}>
             <div style={{fontWeight: 600, fontSize: 13, color: "var(--text-0)"}}>{summary.title}</div>
             {!testing && device.check?.detail && <div style={{color: "var(--text-1)", marginTop: 4}}>{device.check.detail}</div>}
+            {!testing && device.check?.configuration_problem && (
+              <div style={{color: "var(--warn)", marginTop: 4}}><Icons.AlertTriangle size={12}/> {device.check.configuration_problem}</div>
+            )}
             {summary.help && <div style={{color: "var(--text-2)", marginTop: 4, lineHeight: 1.5}}>{summary.help}</div>}
             {toApprove && (
               <div style={{marginTop: 10}}>
@@ -107,9 +110,113 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
       </div>
       {device.identity && <Identity identity={device.identity}/>}
       <PastVersions versions={pastVersions(device)}/>
+      {isAdmin() && <Configurations device={device}/>}
     </div>
   );
 }
+
+/** The configurations kept, for administrators. */
+function Configurations({ device }) {
+  const [kept, setKept] = useState([]);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(null);  // { configuration, changes: bool }
+  const readAt = device.identity?.read_at;
+
+  useEffect(() => {
+    let current = true;
+    networkDevicesApi.configurations(device.id)
+      .then(c => { if (current) { setKept(withPrevious(c)); setError(""); } })
+      .catch(e => { if (current) setError(e.message); });
+    return () => { current = false; };
+  }, [device.id, readAt]);
+
+  if (!device.read_configuration && !kept.length) return null;
+  const when = (iso) => new Date(iso).toLocaleString();
+  return (
+    <div style={{borderTop: "1px solid var(--line)", padding: "14px 18px", fontSize: 12.5}}>
+      <div style={{color: "var(--text-3)", fontSize: 11.5, marginBottom: 6}}>
+        Configurations{!device.read_configuration && " (no longer read: turned off in Settings)"}
+      </div>
+      {error && <div style={{color: "var(--err)"}}><Icons.AlertTriangle size={12}/> {error}</div>}
+      {!kept.length && !error && <div style={{color: "var(--text-2)"}}>None yet: read the device to get the first one.</div>}
+      {kept.map((c, i) => (
+        <div key={c.id} style={{display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", padding: "3px 0"}}>
+          <span style={{color: "var(--text-1)", minWidth: 150}}>{when(c.first_read_at)}</span>
+          <span style={{color: "var(--text-3)", flex: 1}}>
+            {configurationSize(c)}{c.last_read_at !== c.first_read_at && `, unchanged on ${when(c.last_read_at)}`}
+          </span>
+          {c.previous && <button className="btn btn-sm" onClick={() => setOpen({ configuration: c, changes: true })}>What changed</button>}
+          <button className="btn btn-sm" onClick={() => setOpen({ configuration: c, changes: false })}>{i === 0 ? "View current" : "View"}</button>
+        </div>
+      ))}
+      {open && <ConfigurationModal deviceId={device.id} {...open} close={() => setOpen(null)}/>}
+    </div>
+  );
+}
+
+function ConfigurationModal({ deviceId, configuration, changes, close }) {
+  const [content, setContent] = useState(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let current = true;
+    const request = changes
+      ? networkDevicesApi.configurationChanges(deviceId, configuration.id, configuration.previous)
+      : networkDevicesApi.configuration(deviceId, configuration.id);
+    request.then(c => { if (current) setContent(c); }).catch(e => { if (current) setError(e.message); });
+    return () => { current = false; };
+  }, [deviceId, configuration, changes]);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
+
+  const code = {margin: 0, fontSize: 12, lineHeight: 1.55, whiteSpace: "pre-wrap", overflowWrap: "anywhere"};
+  return (
+    <>
+      <div className="drawer-backdrop" onClick={close}/>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={changes ? "What changed" : "Configuration"}
+           style={{width: "min(1000px, 94vw)", maxWidth: "none", maxHeight: "88vh", display: "flex", flexDirection: "column"}}>
+        <div className="drawer-head">
+          <Icons.Server size={16} color="var(--brand)"/>
+          <span style={{fontSize: 14, fontWeight: 600, color: "var(--text-0)"}}>{changes ? "What changed" : "Configuration"}</span>
+          <span className="muted" style={{fontSize: 12}}>read on {new Date(configuration.first_read_at).toLocaleString()}</span>
+          <button className="btn btn-ghost btn-icon btn-sm" onClick={close} aria-label="Close" style={{marginLeft: "auto"}}><Icons.X size={14}/></button>
+        </div>
+        <div style={{padding: "14px 20px", overflow: "auto", minHeight: 0}}>
+          {error && <div style={{color: "var(--err)", fontSize: 12.5}}><Icons.AlertTriangle size={12}/> {error}</div>}
+          {!content && !error && <div className="muted">Loading…</div>}
+          {content && !changes && <pre className="mono" style={{...code, color: "var(--text-1)"}}>{content.text}</pre>}
+          {content && changes && <>
+            <div style={{fontSize: 12.5, color: "var(--text-1)", marginBottom: 10}}>
+              {changesSummary(content)}. A secret that changed does not show: only its place is kept.
+            </div>
+            {content.hunks.map((h, i) => (
+              <div key={i} style={{border: "1px solid var(--line)", borderRadius: 6, marginBottom: 12, overflow: "hidden"}}>
+                <div className="mono" style={{padding: "5px 10px", fontSize: 11.5, color: "var(--text-2)", borderBottom: "1px solid var(--line)"}}>
+                  Line {h.after_line}{h.within.length > 0 && ` · ${h.within.join(" › ")}`}
+                </div>
+                <pre className="mono" style={code}>
+                  {h.lines.map((l, n) => (
+                    <div key={n} style={{padding: "0 10px", ...LINE_STYLE[l.change]}}>{l.change} {l.text}</div>
+                  ))}
+                </pre>
+              </div>
+            ))}
+            {content.truncated && <div className="muted" style={{fontSize: 12.5}}>Too many differences to show them all.</div>}
+          </>}
+        </div>
+      </div>
+    </>
+  );
+}
+
+const LINE_STYLE = {
+  "+": { color: "var(--ok)", background: "color-mix(in srgb, var(--ok) 10%, transparent)" },
+  "-": { color: "var(--err)", background: "color-mix(in srgb, var(--err) 10%, transparent)" },
+  " ": { color: "var(--text-2)" },
+};
 
 function Identity({ identity }) {
   return (
@@ -172,6 +279,7 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
   const [form, setForm] = useState({
     vendor: device?.vendor || vendors[0]?.id || "", kind: device?.kind || kinds[0]?.id || "",
     ssh_port: device?.ssh_port ?? 22, credential_id: device?.credential?.id ?? "",
+    read_configuration: device?.read_configuration ?? false,
   });
   const [credentials, setCredentials] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -190,10 +298,10 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
   };
   const submit = (e) => {
     e.preventDefault();
-    run(async () => networkDevicesApi.save(assetId, deviceBody(target, form)));
+    run(async () => networkDevicesApi.save(assetId, deviceBody(target, form, isAdmin())));
   };
   const remove = () => {
-    if (window.confirm("Remove the network device settings of this target? The target and its scans stay.")) {
+    if (window.confirm("Remove the network device settings of this target? Its versions and configurations are deleted; the target and its scans stay.")) {
       run(async () => { await networkDevicesApi.remove(device.id); return null; });
     }
   };
@@ -229,6 +337,17 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
           </div>
           <div className="form-help">
             Use a read-only account of the device, saved in Configuration → Credentials with the kind SSH.
+          </div>
+          <div>
+            <label style={{display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--text-0)"}}>
+              <input id="nd-configuration" type="checkbox" checked={form.read_configuration} disabled={!isAdmin()}
+                     onChange={e => update("read_configuration", e.target.checked)}/>
+              Also read the configuration
+            </label>
+            <div className="form-help">
+              The probe hides passwords and keys before sending it. The last 10 are kept encrypted, for administrators
+              only, and are never given to the AI.{!isAdmin() && " An administrator chooses this."}
+            </div>
           </div>
           {error && <div style={{color: "var(--err)", fontSize: 12.5}}><Icons.AlertTriangle size={12}/> {error}</div>}
           <div style={{display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 6}}>

@@ -26,7 +26,10 @@ from app.cve.matcher import InMemoryCveCatalog
 from app.db import models
 from app.inventory.audit.base import ReferenceData
 from app.inventory.audit.lifecycle import SupportCycle
+from app.network_devices import checks, configurations
 from app.network_devices.audit import NetworkDeviceAudit
+from app.network_devices.commands import Platform
+from app.network_devices.configuration import Configuration
 from app.network_devices.domain import HostKey
 from app.probe_agent.agent import ProbeAgent, ReportOutbox
 from app.probe_agent.platform import PlatformClient
@@ -105,7 +108,7 @@ def banc(session_factory, db, workspace, session_de, monkeypatch, tmp_path):
         with session_factory() as session:
             yield session
 
-    sessions = {role: session_de(1, role, email=f"{role}@client.example") for role in ("admin", "viewer")}
+    sessions = {role: session_de(1, role, email=f"{role}@client.example") for role in ("admin", "analyst", "viewer")}
     app.dependency_overrides.update({
         get_db: test_db, require_auth: lambda: sessions[claims["role"]],
         routes_probe_agent.get_probe_gateway: lambda: gateway,
@@ -308,6 +311,171 @@ def test_une_autre_cle_approuvee_oublie_la_version(banc, db):
 
     assert banc.lire()["identity"]["version"] == "7.4.8"
     assert banc.approuver(device["id"], nouvelle.fingerprint).json()["identity"] is None
+
+
+# ── Configuration ───────────────────────────────────────────────────────────
+
+CONFIG = ("#config-version=FGT60F-7.4.8:opmode=0:vdom=0:user={qui}\r\n#conf_file_ver={compteur}\r\n"
+          "config system global\r\n    set hostname \"fw-siege\"\r\n    set admintimeout {delai}\r\nend\r\n"
+          "config system admin\r\n    edit \"admin\"\r\n        set password ENC SH2{secret}==\r\n    next\r\nend\r\nfw-siege # ")
+
+
+def lire_configuration(banc, db, delai=5, compteur=1, reponse=None):
+    """La sonde lit un équipement ; le mot de passe chiffré, le compteur et le
+    lecteur changent à chaque affichage, comme sur un vrai FortiGate."""
+    texte = reponse or CONFIG.format(qui=f"u{compteur}", compteur=compteur, delai=delai, secret=f"fuite{compteur}")
+    console = Console(dialogue=[VERSION, ("show\n", "show\r\n" + texte)], invite="fw-siege # ")
+    with SshServer([CLE], console=console) as fw:
+        db.query(models.NetworkDevice).update({"ssh_port": fw.port})
+        db.commit()
+        banc.tester(banc.lire()["id"])
+        banc.sonde()
+    return console.saisies
+
+
+def configurations_de(banc):
+    return banc.api.get(f"/assets/devices/{banc.lire()['id']}/configurations")
+
+
+def test_la_configuration_n_est_pas_lue_sans_le_demander(banc, db):
+    assert banc.declarer().json()["read_configuration"] is False
+    approuver_directement(db)
+
+    assert "show\n" not in lire_configuration(banc, db)
+    assert configurations_de(banc).json() == [] and banc.lire()["check"]["configuration_problem"] is None
+
+
+def test_la_configuration_est_masquee_chiffree_et_comparee(banc, db):
+    banc.declarer(read_configuration=True)
+    approuver_directement(db)
+    lire_configuration(banc, db, compteur=1)
+    lire_configuration(banc, db, compteur=2)
+
+    [une] = configurations_de(banc).json()  # rien n'a été modifié : une seule ligne, datée des deux lectures
+    assert (une["lines"], une["masked"], une["platform_label"]) == (10, 1, "FortiOS (FortiGate)")
+    assert une["first_read_at"] < une["last_read_at"]
+    url = f"/assets/devices/{banc.lire()['id']}/configurations"
+    texte = banc.api.get(f"{url}/{une['id']}").json()["text"]
+    assert "set admintimeout 5" in texte and "set password <masked>" in texte
+    ligne = db.query(models.NetworkDeviceConfiguration).one()
+    assert "admintimeout" not in ligne.content_enc
+
+    lire_configuration(banc, db, delai=60, compteur=3)
+    derniere, premiere = configurations_de(banc).json()
+    changements = banc.api.get(f"{url}/{derniere['id']}/changes", params={"since": premiere["id"]}).json()
+    assert (changements["added"], changements["removed"], changements["truncated"]) == (1, 1, False)
+    [bloc] = changements["hunks"]
+    assert bloc["within"] == ["config system global"]
+    assert [x["text"].strip() for x in bloc["lines"] if x["change"] != " "] == ["set admintimeout 5", "set admintimeout 60"]
+
+    # Le secret n'est nulle part dans la base ni dans ce que l'API montre.
+    db.expire_all()
+    assert "fuite" not in json.dumps([banc.lire(), texte, changements])
+    for table in models.Base.metadata.sorted_tables:
+        assert "fuite" not in repr(db.execute(table.select()).fetchall())
+
+    banc.api.delete(url.removesuffix("/configurations"))
+    assert db.query(models.NetworkDeviceConfiguration).count() == 0
+
+
+def test_les_dix_dernieres_configurations_sont_gardees(banc, db):
+    banc.declarer(read_configuration=True)
+    device, now = db.query(models.NetworkDevice).one(), datetime.now(timezone.utc)
+    for i in range(13):
+        configurations.keep(db, device, Platform.FORTIOS, Configuration(f"config a\nset b {i}", 0), now)
+        db.commit()
+
+    gardees = configurations.kept(db, device)
+    assert [configurations.text_of(c)[-2:].strip() for c in gardees] == [str(i) for i in range(12, 2, -1)]
+
+
+def test_seul_un_administrateur_lit_les_configurations_et_en_decide(banc, db):
+    device = banc.declarer(read_configuration=True).json()
+    approuver_directement(db)
+    lire_configuration(banc, db)
+    [une] = configurations_de(banc).json()
+    url = f"/assets/devices/{device['id']}/configurations"
+
+    for role in ("analyst", "viewer"):
+        banc.role["role"] = role
+        for adresse in (url, f"{url}/{une['id']}", f"{url}/{une['id']}/changes?since={une['id']}"):
+            assert banc.api.get(adresse).status_code == 403
+    banc.role["role"] = "analyst"
+    assert banc.declarer(read_configuration=False).status_code == 403
+    assert banc.declarer(kind="router").json()["read_configuration"] is True  # le reste lui est permis
+    assert banc.declarer(read_configuration=True).status_code == 200
+
+    banc.role["role"] = "admin"
+    assert banc.declarer(read_configuration=False).json()["read_configuration"] is False
+    assert banc.api.get(f"{url}/999").status_code == 404
+    assert banc.api.get(f"{url}/{une['id']}/changes?since=999").status_code == 404
+
+
+def test_un_refus_de_configuration_garde_la_version(banc, db):
+    banc.declarer(read_configuration=True)
+    approuver_directement(db)
+    lire_configuration(banc, db, reponse="Unknown action 0\r\nfw-siege # ")
+
+    lu = banc.lire()
+    assert (lu["check"]["outcome"], lu["identity"]["version"]) == ("connected", "7.4.8")
+    assert "the device refused the command" in lu["check"]["configuration_problem"]
+    assert configurations_de(banc).json() == []
+
+
+def rendre(banc, db, **rapport):
+    """Ce que renverrait une sonde, écrit à la main."""
+    banc.tester(banc.lire()["id"])
+    test = banc.client_sonde.next_device_check()
+    return test, {"check_id": test.check_id, "outcome": "connected", "host_key": EMPREINTE.to_dict(),
+                  "identity": {"platform": "fortios", "version": "7.4.8"}, **rapport}
+
+
+def test_une_sonde_ancienne_ou_un_choix_retire_entre_temps(banc, db):
+    banc.declarer(read_configuration=True)
+    approuver_directement(db)
+    finir = lambda rapport: checks.finish(db, db.query(models.DeviceCheck).one(), rapport, datetime.now(timezone.utc))
+    test, rapport = rendre(banc, db)
+    assert test.read_configuration is True
+    finir(rapport)
+    assert "update the client's probe" in banc.lire()["check"]["configuration_problem"]
+
+    # Masquée de nouveau à l'arrivée.
+    _, rapport = rendre(banc, db, configuration={"text": "config a\n    set password fuite", "masked": 0})
+    finir(rapport)
+    assert "fuite" not in configurations.text_of(db.query(models.NetworkDeviceConfiguration).one())
+
+    _, rapport = rendre(banc, db, configuration={"text": "config b", "masked": 0})
+    db.query(models.NetworkDevice).update({"read_configuration": False})
+    db.commit()
+    db.expire_all()
+    finir(rapport)
+    assert db.query(models.NetworkDeviceConfiguration).count() == 1
+
+
+def test_une_cle_de_plateforme_changee_est_dite(banc, db, monkeypatch):
+    device = banc.declarer(read_configuration=True).json()
+    ligne = db.query(models.NetworkDevice).one()
+    configurations.keep(db, ligne, Platform.FORTIOS, Configuration("config a", 0), datetime.now(timezone.utc))
+    db.commit()
+    [une] = configurations_de(banc).json()
+    monkeypatch.setattr(settings, "SECRET_KEY", "une-autre-cle-de-plus-de-32-caracteres")
+
+    reponse = banc.api.get(f"/assets/devices/{device['id']}/configurations/{une['id']}")
+    assert reponse.status_code == 409 and "SECRET_KEY changed" in reponse.json()["detail"]
+    # La lecture suivante, au même contenu, la répare.
+    configurations.keep(db, ligne, Platform.FORTIOS, Configuration("config a", 0), datetime.now(timezone.utc))
+    assert configurations.text_of(db.query(models.NetworkDeviceConfiguration).one()) == "config a"
+
+
+def test_une_lecture_de_configuration_a_plus_de_temps(banc, db):
+    banc.declarer(read_configuration=True)
+    device = db.query(models.NetworkDevice).one()
+    debut = datetime.now(timezone.utc)
+    db.add(models.DeviceCheck(workspace_id=1, device_id=device.id, status="running", started_at=debut))
+    db.commit()
+
+    assert checks.latest_check(db, device, debut + timedelta(seconds=400)).status == "running"
+    assert checks.latest_check(db, device, debut + timedelta(seconds=460)).outcome == "no_answer"
 
 
 # ── Déclaration ──────────────────────────────────────────────────────────────

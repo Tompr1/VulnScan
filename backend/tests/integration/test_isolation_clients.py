@@ -75,6 +75,7 @@ class Ids:
     cible_asset: int = 914
     decouverte: int = 915
     equipement: int = 923
+    configuration: int = 926
     test_connexion: int = 924
     job: int = 905
     finding: int = 906
@@ -128,6 +129,7 @@ VALEURS_DE_CHEMIN = {
     "workspace_id": VOISIN,
     "discovery_id": V.decouverte,
     "network_device_id": V.equipement,
+    "configuration_id": V.configuration,
     "check_id": V.test_connexion,
     "finding_id": V.finding,
     "subject_kind": "asset",
@@ -141,7 +143,8 @@ VALEURS_DE_CHEMIN = {
 }
 
 # Paramètres de requête → objet du voisin visé.
-VALEURS_DE_REQUETE = {"job_a": V.job, "job_b": V.job, "template_id": V.modele_rapport, "node_id": V.noeud_osquery}
+VALEURS_DE_REQUETE = {"job_a": V.job, "job_b": V.job, "template_id": V.modele_rapport, "node_id": V.noeud_osquery,
+                      "since": V.configuration}
 
 # Corps valides des routes qui modifient un objet désigné dans le chemin : sans
 # eux, la validation (422) répondrait avant le contrôle d'appartenance.
@@ -401,6 +404,9 @@ def donnees(db, workspace, tmp_path):
                                         hostname="fw-voisin", read_at=maintenant))
     db.add(models.NetworkDeviceVersion(workspace_id=VOISIN, device_id=V.equipement, platform="fortios", version="7.4.8",
                                        serial_number="serie-voisin", first_read_at=maintenant, last_read_at=maintenant))
+    db.add(models.NetworkDeviceConfiguration(id=V.configuration, workspace_id=VOISIN, device_id=V.equipement,
+                                             platform="fortios", content_enc=encrypt_str("voisin"), digest="4" * 64,
+                                             line_count=1, masked_count=0, first_read_at=maintenant, last_read_at=maintenant))
     db.add(models.DeviceCheck(id=V.test_connexion, workspace_id=VOISIN, device_id=V.equipement, status="done",
                               outcome="host_key_unknown", detail="voisin", host_key_type="ssh-ed25519",
                               host_key_fingerprint=EMPREINTE_DU_VOISIN, server_banner="SSH-2.0-voisin"))

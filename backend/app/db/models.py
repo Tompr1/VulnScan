@@ -224,6 +224,8 @@ class NetworkDevice(Base):
     host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     host_key_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the probe also reads the configuration: an administrator's choice.
+    read_configuration: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -263,6 +265,23 @@ class NetworkDeviceVersion(Base):
     last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class NetworkDeviceConfiguration(Base):
+    """A configuration of a network device, its secrets masked by the probe,
+    from its first to its last reading (app.network_devices.configurations)."""
+
+    __tablename__ = "network_device_configurations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(32))
+    content_enc: Mapped[str] = mapped_column(Text)  # compressed, then encrypted
+    digest: Mapped[str] = mapped_column(String(64))  # of the masked text
+    line_count: Mapped[int] = mapped_column(Integer)
+    masked_count: Mapped[int] = mapped_column(Integer)
+    first_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class DeviceCheck(Base):
     """A connection test of a network device, which also reads its version,
     run by the client's probe."""
@@ -279,6 +298,8 @@ class DeviceCheck(Base):
     host_key_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     server_banner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Why the configuration was asked for and not read.
+    configuration_problem: Mapped[str | None] = mapped_column(Text, nullable=True)
     probe_id: Mapped[int | None] = mapped_column(ForeignKey("probes.id", ondelete="SET NULL"), nullable=True)
     # Who asked: the scan the reading leads to is theirs.
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

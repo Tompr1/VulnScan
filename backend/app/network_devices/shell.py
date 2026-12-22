@@ -53,6 +53,7 @@ class DeviceShell:
         self._channel = channel
         self._answer_seconds = answer_seconds
         self._deadline = time.monotonic() + total_seconds
+        self._max_output = MAX_OUTPUT
         self.prompt = ""
         self.name: str | None = None
         self._prompt_like = _PROMPT
@@ -64,6 +65,11 @@ class DeviceShell:
         self.name = found[1]
         self._prompt_like = re.compile(rf"^[(<\[]?{re.escape(self.name)}(?![\w.-]).{{0,80}}[#>$]$")
 
+    def allow(self, total_seconds: float, max_output: int) -> None:
+        """More time from now on, and longer answers."""
+        self._deadline = time.monotonic() + total_seconds
+        self._max_output = max_output
+
     def send(self, line: str) -> str:
         """Types a line; returns what the device answered."""
         self._channel.sendall(line.encode() + b"\n")
@@ -73,7 +79,8 @@ class DeviceShell:
 
     def _read(self) -> str:
         """Until the prompt is back. Returns the text before it."""
-        done, pending = "", ""
+        done: list[str] = []  # pieces: a long answer comes in thousands of pages
+        pending, received = "", 0
         while True:
             last = plain(pending[-_TAIL:]).rpartition("\n")[2].strip()
             at_prompt = bool(self._prompt_like.match(last))
@@ -82,16 +89,18 @@ class DeviceShell:
                 if not at_prompt:
                     raise ShellTimeout("The device did not come back to its prompt")
                 self.prompt = last
-                return plain(done + pending).rpartition("\n")[0]
+                return plain("".join(done) + pending).rpartition("\n")[0]
             pending += chunk
-            if len(done) + len(pending) > MAX_OUTPUT:
+            received += len(chunk)
+            if received > self._max_output:
                 raise ShellTimeout("The device's answer is too long")
             tail = _CODES.sub("", pending[-_TAIL:])
             key = (b" " if _PAGER.search(tail) else b"\n" if _PRESS_KEY.search(tail)
                    else b"a" if _ACCEPT.search(tail) else None)
             if key is not None:
                 # Answered once: what asked for it must not be seen again.
-                done, pending = done + pending, ""
+                done.append(pending)
+                pending = ""
                 self._channel.sendall(key)
 
     def _receive(self, seconds: float) -> str | None:

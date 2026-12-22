@@ -855,7 +855,8 @@ page: *Set up as network device*, with an SSH port and a credential. *Test
 connection* then checks, **from the client's probe**, that the platform will be
 able to sign in, and reads **what the device is**: operating system, version and
 build, model, serial number, host name, uptime. Each reading leads to a **scan of
-that version** (below). Reading the configuration is not available yet.
+that version** (below). On request it also
+reads the **configuration** (below).
 
 - **The password only goes to an approved device.** The first test reads the
   device's SSH host key and stops. Someone compares the fingerprint and approves
@@ -865,7 +866,8 @@ that version** (below). Reading the configuration is not available yet.
 - **One sign-in attempt** per test (devices lock accounts after a few).
 - **Commands that only display**, taken from a closed list in the probe's own
   code: the platform cannot make it send another one. What the device answers
-  stays on the probe; only the fields above leave the client's network.
+  stays on the probe; only the fields above leave the client's network, and the
+  configuration, without its secrets, when an administrator turned it on.
 - A read-only account is enough. What it may not read shows as *Not read*.
 - Supported: FortiOS, FortiSwitchOS, AOS-CX, AOS-S (ProCurve), ArubaOS, Aruba
   Instant, HPE Comware. The system is detected: a wrong vendor in the settings is
@@ -876,6 +878,26 @@ that version** (below). Reading the configuration is not available yet.
   takes ends after 90 s: probes older than this feature do not run them, **update
   the probe first**.
 - Analysts and admins set up, test and approve; each is in the activity log.
+
+**Configuration.** Off by default. An administrator of the client turns it on per device
+(*Settings → Also read the configuration*); each reading of the device then brings it too.
+
+- **Secrets are masked on the probe**, before the configuration leaves the client's
+  network: passwords and their hashes, shared keys, SNMP communities, private keys and
+  certificates, webhook addresses. When in doubt it masks. The platform masks again on arrival.
+  Free text (a comment, a banner) is only masked where it looks like a secret: do not
+  write passwords there. An SNMP community left at `public` or `private` shows as
+  `<masked:default>`.
+- **The last 10 different configurations** are kept, encrypted with `SECRET_KEY`. An
+  unchanged one only moves its date. *What changed* compares one with the one before; a
+  changed password does not show.
+- **Administrators of the client only** can read them; each viewing is in the activity log.
+  They are in no report, and are **never given to the AI**.
+- Turning it off stops the readings and keeps the copies; removing the network device
+  settings deletes them.
+- A FortiGate gives what differs from its factory settings (`show`). An account that may
+  not see the configuration still gives the version, and the page says why.
+- Limits: 8 MB and 4 minutes. Beyond, nothing is kept rather than half a configuration.
 
 **Version checks.** The platform's worker compares the version read with published
 data; the device is not contacted again. The scan (type `network_device`) reports:
