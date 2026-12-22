@@ -264,8 +264,8 @@ def test_aucune_configuration_ne_laisse_de_secret_dans_le_journal(api, root):
         "url": "https://glpi.example", "user_token": SECRET, "app_token": SECRET, "mapping": {"name": "Nom"}})
     assert details["replaced"] == ["user_token", "app_token"]
 
-    _, details = root.appel("PUT", "/settings/leak-sources", json={"hibp_api_key": SECRET, "dehashed_key": ""})
-    assert details == {"replaced": ["hibp_api_key"], "removed": ["dehashed_key"]}
+    _, details = root.appel("PUT", "/settings/leak-sources", json={"xposedornot_api_key": SECRET, "dehashed_key": ""})
+    assert details == {"replaced": ["xposedornot_api_key"], "removed": ["dehashed_key"]}
 
     assert SECRET not in "".join(r.details_json + r.resource + r.action for r in api.lignes())
 

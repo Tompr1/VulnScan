@@ -34,7 +34,7 @@ from app.identity.domain import DirectoryAccount
 from app.identity.leaks.domain import ExposureKind, LeakExposure
 from app.identity.protection.domain import CONFIRMED_COMPROMISED, SOURCE_NAME, LeakedCredentialDetection
 
-HIBP_REF = "https://haveibeenpwned.com"
+XPOSEDORNOT_REF = "https://xposedornot.com"
 REVOKE_REF = "https://learn.microsoft.com/entra/identity/users/users-revoke-access"
 ENTRA_LEAK_REF = "https://learn.microsoft.com/entra/id-protection/concept-identity-protection-risks#leaked-credentials"
 ENTRA_REMEDIATE_REF = "https://learn.microsoft.com/entra/id-protection/howto-identity-protection-remediate-unblock"
@@ -66,7 +66,7 @@ class _Leak:
 
     @property
     def references(self) -> tuple[str, ...]:
-        return (HIBP_REF,) if self.first.source == "hibp" else ()
+        return (XPOSEDORNOT_REF,) if self.first.source == "xposedornot" else ()
 
 
 def _leaks_of(account: DirectoryAccount, context: AuditContext) -> list[_Leak]:

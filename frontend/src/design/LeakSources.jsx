@@ -8,8 +8,8 @@ import { leakSourcesApi } from "../api.js";
 // connection ticks "Data leaks".
 
 // [request field, stored name, label]
-const HIBP_FIELD = ["hibp_api_key", "hibp_api_key", "API key"];
-const HIBP_HINT = "From haveibeenpwned.com/API/Key — a paid subscription (Pro or above for infostealer logs).";
+const XON_FIELD = ["xposedornot_api_key", "xposedornot_api_key", "API key"];
+const XON_HINT = "From the xposedornot.com dashboard, once a domain is verified (API key management). A free key allows 25 requests per hour and 50 per day: one per client sync or check.";
 // h8mail's providers, named as in its configuration file (backend: app/identity/leaks/h8mail.py PROVIDER_KEYS).
 const H8MAIL_PROVIDERS = [
   ["Snusbase", [["snusbase_token", "snusbase_token", "API token"]]],
@@ -28,7 +28,7 @@ export function LeakSources() {
 
   useEffect(() => { leakSourcesApi.get().then(setConfigured).catch(e => setError(e.message)); }, []);
 
-  const isSet = (stored) => (stored === "hibp_api_key" ? configured?.hibp : configured?.h8mail?.[stored]);
+  const isSet = (stored) => (stored === "xposedornot_api_key" ? configured?.xposedornot : configured?.h8mail?.[stored]);
 
   const save = async (changes, message) => {
     setBusy("save"); setError(""); setNotice("");
@@ -83,13 +83,13 @@ export function LeakSources() {
         <div className="grid-2-eq" style={{alignItems: "start"}}>
           <div className="card">
             <div className="card-head">
-              <span className="card-title">Have I Been Pwned</span>
-              <Configured set={configured?.hibp}/>
+              <span className="card-title">XposedOrNot</span>
+              <Configured set={configured?.xposedornot}/>
             </div>
             <div className="card-body" style={{display: "flex", flexDirection: "column", gap: 12, fontSize: 13}}>
-              {field(HIBP_FIELD, HIBP_HINT)}
+              {field(XON_FIELD, XON_HINT)}
               <div className="muted" style={{fontSize: 12}}>
-                Searched by domain: each client domain must be verified in the HIBP dashboard of this key, and fit the subscription's size. Use Check to see which are.
+                Searched by domain: each client domain must be verified in the XposedOrNot dashboard of this key. Use Check to see which are.
               </div>
             </div>
           </div>
@@ -106,7 +106,7 @@ export function LeakSources() {
                 </div>
               ))}
               <div className="muted" style={{fontSize: 12}}>
-                h8mail 2.5.6 (unmaintained since 2021): its results carry no leak date, and Leak-Lookup errors are silent. Prefer HIBP.
+                h8mail 2.5.6 (unmaintained since 2021): its results carry no leak date, and Leak-Lookup errors are silent. Prefer XposedOrNot.
               </div>
             </div>
           </div>
@@ -147,26 +147,22 @@ function KeyField({ label, hint, set, value, onChange, onRemove, disabled }) {
 }
 
 function CheckResult({ check }) {
-  const { hibp, h8mail, domains } = check;
-  const account = hibp.account;
+  const { xposedornot: xon, h8mail, domains } = check;
   const unverified = domains.filter(d => d.verified === false).length;
   return (
     <div className="card" style={{marginTop: 16}}>
       <div className="card-head"><span className="card-title">Check</span></div>
       <div className="card-body" style={{fontSize: 13, display: "flex", flexDirection: "column", gap: 14}}>
         <dl className="dl" style={{gridTemplateColumns: "200px 1fr"}}>
-          <dt>Have I Been Pwned</dt>
+          <dt>XposedOrNot</dt>
           <dd>
-            {!hibp.configured ? <span className="muted">no key</span>
-              : hibp.ok ? <span style={{color: "var(--ok)"}}><Icons.Check size={12}/> key accepted — {account.subscription || "subscription"}
-                  {account.subscribed_until ? `, until ${new Date(account.subscribed_until).toLocaleDateString()}` : ""}</span>
-              : <span style={{color: "var(--err)"}}><Icons.AlertTriangle size={12}/> {hibp.message}</span>}
+            {!xon.configured ? <span className="muted">no key</span>
+              : xon.ok ? <span style={{color: "var(--ok)"}}><Icons.Check size={12}/> key accepted</span>
+              : <span style={{color: "var(--err)"}}><Icons.AlertTriangle size={12}/> {xon.message}</span>}
           </dd>
-          {hibp.ok && <>
-            <dt>Infostealer logs</dt>
-            <dd>{account.includes_stealer_logs == null ? "unknown" : account.includes_stealer_logs ? "included" : "not included (Pro and above)"}</dd>
+          {xon.ok && <>
             <dt>Verified domains</dt>
-            <dd className="mono" style={{fontSize: 12}}>{account.verified_domains.length ? account.verified_domains.join(", ") : "none"}</dd>
+            <dd className="mono" style={{fontSize: 12}}>{xon.verified_domains.length ? xon.verified_domains.join(", ") : "none"}</dd>
           </>}
           <dt>h8mail</dt>
           <dd>
@@ -175,17 +171,17 @@ function CheckResult({ check }) {
           </dd>
         </dl>
         <div>
-          <div className="eyebrow" style={{marginBottom: 6}}>Client domains monitored{unverified ? ` — ${unverified} not verified in HIBP` : ""}</div>
+          <div className="eyebrow" style={{marginBottom: 6}}>Client domains monitored{unverified ? ` — ${unverified} not verified in XposedOrNot` : ""}</div>
           {domains.length === 0 ? <div className="muted">No client monitors leaks yet, or their directories have not been collected.</div> : (
             <table className="tbl">
-              <thead><tr><th>Domain</th><th>Clients</th><th style={{width: 200}}>HIBP</th></tr></thead>
+              <thead><tr><th>Domain</th><th>Clients</th><th style={{width: 200}}>XposedOrNot</th></tr></thead>
               <tbody>
                 {domains.map(d => (
                   <tr key={d.domain}>
                     <td className="mono" style={{fontSize: 12.5}}>{d.domain}</td>
                     <td style={{fontSize: 12.5}}>{d.clients.join(", ")}</td>
                     <td style={{fontSize: 12.5, color: d.verified ? "var(--ok)" : d.verified === false ? "var(--err)" : "var(--text-3)"}}>
-                      {d.verified == null ? "not checked" : d.verified ? "verified" : "not verified: searches refused"}
+                      {d.verified == null ? "not checked" : d.verified ? "verified" : "not verified: not searched"}
                     </td>
                   </tr>
                 ))}

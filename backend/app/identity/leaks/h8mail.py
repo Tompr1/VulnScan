@@ -1,9 +1,9 @@
 """
 h8mail (https://github.com/khast3x/h8mail, 2.5.6) as a leak source, for the
 paid providers it knows how to search by domain: Snusbase, Dehashed,
-Leak-Lookup (private key) and BreachDirectory. HIBP is not asked through
-h8mail: it searches HIBP address by address, without breach dates nor
-infostealer logs (app.identity.leaks.hibp does).
+Leak-Lookup (private key) and BreachDirectory. XposedOrNot,
+which h8mail does not know, has its own client
+(app.identity.leaks.xposedornot), with breach dates.
 
 How it is run, and why:
 - from its own directory (H8MAIL_PATH, /opt/h8mail in the image, see the

@@ -1,5 +1,5 @@
 """
-Leak providers: the domain model, HIBP (fake HTTP) and h8mail (canned
+Leak providers: the domain model, XposedOrNot (fake HTTP) and h8mail (canned
 runs; one real run when h8mail is installed, without any key so without
 network).
 """
@@ -11,26 +11,26 @@ import pytest
 
 from app.identity.leaks.domain import ExposureKind, LeakExposure, monitored_domain
 from app.identity.leaks.h8mail import H8mailLeakSource, H8mailRun, failed_providers, parse_results, run_h8mail
-from app.identity.leaks.hibp import HibpClient, HibpLeakSource
 from app.identity.leaks.source import LeakSourceError
+from app.identity.leaks.xposedornot import XposedOrNotClient, XposedOrNotLeakSource
 from tests.unit.identity import leak_fixtures as fx
 
 # ── Domain ────────────────────────────────────────────────────────────────────
 
 def test_une_exposition_normalise_l_adresse_et_ses_listes():
-    exposure = LeakExposure(" J.Martin@Contoso.COM ", "hibp", "Adobe", "", data_classes=("Passwords", "Email addresses", "Passwords"),
+    exposure = LeakExposure(" J.Martin@Contoso.COM ", "xposedornot", "Adobe", "", data_classes=("Passwords", "Email addresses", "Passwords"),
                             websites=("Netflix.com ", "", "netflix.com"))
 
     assert (exposure.email, exposure.title, exposure.domain) == ("j.martin@contoso.com", "Adobe", "contoso.com")
     assert (exposure.data_classes, exposure.websites) == (("Email addresses", "Passwords"), ("netflix.com",))
-    assert exposure.key == ("hibp", "Adobe", "j.martin@contoso.com")
+    assert exposure.key == ("xposedornot", "Adobe", "j.martin@contoso.com")
 
 
 @pytest.mark.parametrize("values", [{"email": "pas-une-adresse"}, {"source": " "}, {"leak": ""},
                                     {"published_at": datetime(2026, 1, 1)}])
 def test_une_exposition_invalide_ne_peut_pas_etre_creee(values):
     with pytest.raises(ValueError):
-        LeakExposure(**{"email": "a@contoso.com", "source": "hibp", "leak": "Adobe", "title": "Adobe", **values})
+        LeakExposure(**{"email": "a@contoso.com", "source": "xposedornot", "leak": "Adobe", "title": "Adobe", **values})
 
 
 @pytest.mark.parametrize(
@@ -50,125 +50,152 @@ def test_seuls_les_vrais_domaines_de_messagerie_sont_surveilles(address, domain)
     assert monitored_domain(address) == domain
 
 
-# ── HIBP ──────────────────────────────────────────────────────────────────────
+# ── XposedOrNot ───────────────────────────────────────────────────────────────
+
+def client_for(fake, sleeps=None):
+    sleep = sleeps.append if sleeps is not None else (lambda seconds: None)
+    return XposedOrNotClient("k" * 32, httpx.Client(transport=httpx.MockTransport(fake)), sleep=sleep)
+
 
 def search(fake, domains=("contoso.com",), sleeps=None):
-    sleep = sleeps.append if sleeps is not None else (lambda seconds: None)
-    client = HibpClient("k" * 32, httpx.Client(transport=httpx.MockTransport(fake)), sleep=sleep)
-    return HibpLeakSource(client).search_domains(list(domains))
+    return XposedOrNotLeakSource(client_for(fake, sleeps)).search_domains(list(domains))
 
 
 def by_key(report):
     return {(e.leak, e.email): e for e in report.exposures}
 
 
-def test_une_recherche_par_domaine_donne_chaque_adresse_et_ses_fuites_datees():
-    report = search(fx.hibp())
-
-    adobe = by_key(report)["Adobe", "j.martin@contoso.com"]
-    assert (adobe.source, adobe.title, adobe.kind) == ("hibp", "Adobe", ExposureKind.BREACH)
-    assert (adobe.leaked_on, adobe.published_at) == (date(2013, 10, 4), datetime(2013, 12, 4, tzinfo=timezone.utc))
-    assert adobe.password_exposed is True and "Passwords" in adobe.data_classes
-    assert by_key(report)["Newsletter", "admin@contoso.com"].password_exposed is False
-    assert report.unavailable == ()
-
-
-def test_les_listes_de_spam_ne_sont_pas_des_fuites():
-    assert ("SpamList", "j.martin@contoso.com") not in by_key(search(fx.hibp()))
-
-
-def test_un_corpus_d_infostealer_du_catalogue_est_une_exposition_infostealer():
-    assert by_key(search(fx.hibp()))["AlienStealerLogs", "admin@contoso.com"].kind is ExposureKind.STEALER_LOG
-
-
-def test_les_journaux_d_infostealers_donnent_les_sites_captures():
-    stolen = by_key(search(fx.hibp()))["stealer_logs", "j.martin@contoso.com"]
-
-    assert (stolen.kind, stolen.password_exposed) == (ExposureKind.STEALER_LOG, True)
-    assert stolen.websites == ("login.microsoftonline.com", "netflix.com")
-
-
-def test_une_fuite_absente_du_catalogue_garde_son_nom():
-    unknown = by_key(search(fx.hibp(domain_search={"j.martin": ["BrandNew"]})))["BrandNew", "j.martin@contoso.com"]
-
-    assert (unknown.title, unknown.leaked_on, unknown.password_exposed) == ("BrandNew", None, None)
-
-
-def test_la_cle_et_l_agent_utilisateur_sont_envoyes():
-    fake = fx.hibp()
-
-    search(fake)
-
-    assert {r.headers["hibp-api-key"] for r in fake.requests} == {"k" * 32}
-    assert {r.headers["user-agent"] for r in fake.requests} == {"v0cday-leak-monitor"}
-
-
-def test_sans_abonnement_pro_les_infostealers_ne_sont_pas_demandes_et_c_est_dit():
-    fake = fx.hibp(status=fx.BASIC)
+def test_un_appel_donne_chaque_adresse_du_domaine_et_ses_fuites_datees():
+    fake = fx.xposedornot()
 
     report = search(fake)
 
-    assert not any("stealerLogs" in path for path in fake.paths())
-    assert report.unavailable == ("Infostealer logs not checked: the HIBP Pwned 1 subscription does not include them (Pro and above).",)
+    adobe = by_key(report)["Adobe", "j.martin@contoso.com"]
+    assert (adobe.source, adobe.title, adobe.kind) == ("xposedornot", "Adobe", ExposureKind.BREACH)
+    assert (adobe.leaked_on, adobe.published_at) == (date(2013, 10, 4), datetime(2023, 1, 15, 10, 20, 30, tzinfo=timezone.utc))
+    assert adobe.password_exposed is True and "Passwords" in adobe.data_classes
+    assert by_key(report)["Newsletter", "admin@contoso.com"].password_exposed is False
+    assert (len(report.exposures), report.unavailable) == (5, ())
+    assert fake.paths() == ["/breaches", "/domain-breaches/"]
+
+
+def test_un_corpus_d_infostealer_du_catalogue_est_une_exposition_infostealer():
+    stolen = by_key(search(fx.xposedornot()))["AlienStealerLogs", "j.martin@contoso.com"]
+
+    assert (stolen.kind, stolen.password_exposed, stolen.websites) == (ExposureKind.STEALER_LOG, True, ())
+
+
+def test_un_stockage_de_mot_de_passe_connu_suffit_a_dire_qu_il_a_fuite():
+    forgotten = {**fx.ADOBE, "passwordRisk": "plaintext", "exposedData": ["Email addresses"]}
+
+    report = search(fx.xposedornot({"j.martin": ["Adobe"]}, catalog=[forgotten]))
+
+    assert report.exposures[0].password_exposed is True
+
+
+def test_une_fuite_absente_ou_invalide_dans_le_catalogue_garde_son_nom():
+    fake = fx.xposedornot({"j.martin": ["BrandNew", "Adobe"]}, catalog=[{**fx.ADOBE, "breachedDate": "?"}])
+
+    found = by_key(search(fake))
+
+    for name in ("BrandNew", "Adobe"):
+        unknown = found[name, "j.martin@contoso.com"]
+        assert (unknown.title, unknown.leaked_on, unknown.password_exposed) == (name, None, None)
+
+
+def test_les_domaines_des_autres_clients_du_meme_compte_sont_ecartes():
+    answer = fx.domain_breaches({"contoso.com": {"j.martin": ["Adobe"]}, "fabrikam.com": {"x": ["Adobe"]}})
+
+    report = search(fx.xposedornot(**{"/domain-breaches/": fx.ok(answer)}))
+
+    assert [e.email for e in report.exposures] == ["j.martin@contoso.com"] and report.unavailable == ()
 
 
 def test_un_domaine_non_verifie_est_signale_sans_arreter_les_autres():
-    refused = httpx.Response(403, json={"statusCode": 403, "message": "Domain not verified"})
-    fake = fx.hibp(**{"/breachedDomain/fabrikam.com": refused})
-
-    report = search(fake, ("fabrikam.com", "contoso.com"))
+    report = search(fx.xposedornot(), ("fabrikam.com", "contoso.com"))
 
     assert {e.domain for e in report.exposures} == {"contoso.com"}
-    assert len(report.unavailable) == 1 and report.unavailable[0].startswith("fabrikam.com: HIBP refused the domain search (Domain not verified)")
-    assert "/stealerLogsByEmailDomain/fabrikam.com" not in fake.paths()
+    assert len(report.unavailable) == 1 and report.unavailable[0].startswith("fabrikam.com: not verified on the XposedOrNot account")
 
 
-def test_un_domaine_sans_fuite_ne_donne_rien():
-    fake = fx.hibp(**{"/breachedDomain/contoso.com": httpx.Response(404), "/stealerLogsByEmailDomain/contoso.com": httpx.Response(404)})
+def test_un_domaine_verifie_sans_fuite_ne_donne_rien():
+    report = search(fx.xposedornot({}))
 
-    assert search(fake).exposures == ()
+    assert (report.exposures, report.unavailable) == ((), ())
 
 
-def test_une_cle_refusee_rend_hibp_inutilisable():
-    fake = fx.FakeHibp({"/breaches": httpx.Response(401, json={"statusCode": 401, "message": "Access denied"})})
+def test_une_adresse_invalide_est_ignoree():
+    answer = fx.domain_breaches({"contoso.com": {"j.martin": ["Adobe"]}})
+    answer["metrics"]["Breaches_Details"] += [{"email": None, "breach": "Adobe"}, {"email": "x@contoso.com"}, "?"]
+
+    assert len(search(fx.xposedornot(**{"/domain-breaches/": fx.ok(answer)})).exposures) == 1
+
+
+def test_la_cle_n_est_envoyee_qu_aux_domaines_et_aucun_domaine_n_est_transmis():
+    fake = fx.xposedornot()
+
+    search(fake)
+
+    catalog, domains = fake.requests
+    assert (catalog.method, "x-api-key" in catalog.headers) == ("GET", False)
+    assert (domains.method, domains.headers["x-api-key"], domains.headers["content-length"], domains.content) == ("POST", "k" * 32, "0", b"")
+    assert {r.headers["user-agent"] for r in fake.requests} == {"v0cday-leak-monitor"}
+    assert not any("contoso" in str(r.url) for r in fake.requests)
+
+
+def test_une_cle_refusee_rend_xposedornot_inutilisable():
+    refused = httpx.Response(401, json={"detail": "Invalid or missing API key"})
 
     with pytest.raises(LeakSourceError, match="refused the API key"):
-        search(fake)
+        search(fx.xposedornot(**{"/domain-breaches/": refused}))
+
+
+@pytest.mark.parametrize(("path", "answer"), [
+    ("/breaches", fx.ok({"status": "success"})),
+    ("/domain-breaches/", fx.ok({"status": "success"})),
+    ("/domain-breaches/", fx.ok({"metrics": {"Domain_Summary": {"contoso.com": 0}}})),
+    ("/domain-breaches/", httpx.Response(200, text="<html>")),
+    ("/domain-breaches/", httpx.Response(503, text="down")),
+    ("/domain-breaches/", httpx.Response(404, json={"Error": "Not found"})),
+])
+def test_une_reponse_inattendue_n_est_jamais_prise_pour_une_absence_de_fuite(path, answer):
+    with pytest.raises(LeakSourceError):
+        search(fx.xposedornot(**{path: answer}))
 
 
 def test_la_limite_de_debit_est_respectee_puis_la_requete_rejouee():
-    limited = httpx.Response(429, headers={"retry-after": "3"}, json={"statusCode": 429, "message": "Rate limit"})
-    fake = fx.hibp(**{"/breachedDomain/contoso.com": [limited, fx.ok(fx.DOMAIN_SEARCH)]})
+    limited = httpx.Response(429, headers={"retry-after": "3"}, json={"message": "Rate limit"})
+    answer = fx.ok(fx.domain_breaches({"contoso.com": fx.DOMAIN_SEARCH}))
     sleeps = []
 
-    report = search(fake, sleeps=sleeps)
+    report = search(fx.xposedornot(**{"/domain-breaches/": [limited, answer]}), sleeps=sleeps)
 
     assert sleeps == [3.0] and report.exposures
 
 
-def test_une_limite_de_debit_persistante_finit_en_erreur():
-    limited = httpx.Response(429, headers={"retry-after": "1000"})
+@pytest.mark.parametrize(("retry_after", "waited"), [("1", [1.0] * 3), ("1800", [])])
+def test_une_limite_persistante_finit_en_erreur_sans_attendre_le_quota_horaire(retry_after, waited):
     sleeps = []
 
     with pytest.raises(LeakSourceError, match="rate limit"):
-        search(fx.hibp(**{"/breaches": limited}), sleeps=sleeps)
-    assert sleeps == [60.0] * 3, "never waits more than a minute"
+        search(fx.xposedornot(**{"/domain-breaches/": httpx.Response(429, headers={"retry-after": retry_after})}), sleeps=sleeps)
+    assert sleeps == waited
 
 
-def test_un_hibp_injoignable_est_une_erreur_de_source():
+def test_un_xposedornot_injoignable_est_une_erreur_de_source():
     def down(request):
         raise httpx.ConnectError("no route to host")
 
     with pytest.raises(LeakSourceError, match="unreachable"):
-        search(fx.FakeHibp({"/breaches": down}))
+        search(fx.xposedornot(**{"/breaches": down}))
 
 
-def test_un_statut_d_abonnement_illisible_n_empeche_pas_de_demander_les_infostealers():
-    fake = fx.hibp(**{"/subscription/status": httpx.Response(503, text="down")})
+def test_les_domaines_verifies_du_compte_sont_normalises():
+    answer = fx.domain_breaches({"Contoso.com": {}, "fabrikam.fr": {"x": ["Adobe"]}})
 
-    report = search(fake)
+    found = client_for(fx.xposedornot(**{"/domain-breaches/": fx.ok(answer)})).domain_breaches()
 
-    assert ("stealer_logs", "j.martin@contoso.com") in by_key(report)
+    assert found.verified_domains == {"contoso.com", "fabrikam.fr"}
 
 
 # ── h8mail ────────────────────────────────────────────────────────────────────
@@ -294,14 +321,6 @@ def test_le_vrai_h8mail_tourne_sans_cle_et_ecrit_son_json():
     assert "api.github.com" not in run.stdout and "Not running latest" not in run.stdout
 
 
-def test_un_statut_d_abonnement_qui_ne_dit_rien_des_infostealers_ne_les_exclut_pas():
-    fake = fx.hibp(status={"SubscriptionName": "Pro 1"})
-
-    search(fake)
-
-    assert "/stealerLogsByEmailDomain/contoso.com" in fake.paths()
-
-
 @pytest.mark.parametrize(("groups", "expected"), [
     ([["DHASHD_RELATED:a@contoso.com", "DHASHD_HASH:abc", "DHASHD_SOURCE:x"], ["DHASHD_RELATED:a@contoso.com", "DHASHD_SOURCE:y"]], True),
     ([["DHASHD_RELATED:a@contoso.com", "DHASHD_SOURCE:x"]], False),
@@ -318,45 +337,3 @@ def test_une_base_deja_citee_n_apparait_pas_comme_n_a():
     exposures = {e.email: e for e in parse_results(fx.H8MAIL_RESULTS, "contoso.com")}
 
     assert exposures["a.durand@contoso.com"].title == "Snusbase"
-
-
-# ── HIBP account (Root check) ─────────────────────────────────────────────────
-
-from app.identity.leaks.hibp import hibp_account  # noqa: E402
-
-SUBSCRIBED = [{"DomainName": "Contoso.com", "PwnCount": 12, "PwnCountExcludingSpamLists": 10,
-               "PwnCountExcludingSpamListsAtLastSubscriptionRenewal": 10, "NextSubscriptionRenewal": "2027-01-01T00:00:00Z"},
-              {"DomainName": "fabrikam.fr", "PwnCount": None, "PwnCountExcludingSpamLists": None,
-               "PwnCountExcludingSpamListsAtLastSubscriptionRenewal": None, "NextSubscriptionRenewal": None}]
-PRO_STATUS = {"SubscriptionName": "Pro 1", "Description": "…", "SubscribedUntil": "2027-01-01T00:00:00",
-              "Rpm": 50, "DomainSearchMaxBreachedAccounts": 2147483647, "IncludesStealerLogs": True}
-
-
-def client_for(fake):
-    return HibpClient("k" * 32, httpx.Client(transport=httpx.MockTransport(fake)), sleep=lambda s: None)
-
-
-def test_le_compte_hibp_donne_son_offre_et_ses_domaines_verifies():
-    fake = fx.FakeHibp({"/subscription/status": fx.ok(PRO_STATUS), "/subscribedDomains": fx.ok(SUBSCRIBED)})
-
-    account = hibp_account(client_for(fake))
-
-    assert (account.subscription, account.includes_stealer_logs, account.max_breached_accounts) == ("Pro 1", True, 2147483647)
-    assert account.verified_domains == ("contoso.com", "fabrikam.fr")
-    assert account.subscribed_until == "2027-01-01T00:00:00"
-
-
-def test_un_compte_sans_domaine_verifie_n_en_donne_aucun():
-    fake = fx.FakeHibp({"/subscription/status": fx.ok({"SubscriptionName": "Core 1", "IncludesStealerLogs": "?"}),
-                        "/subscribedDomains": fx.ok([])})
-
-    account = hibp_account(client_for(fake))
-
-    assert (account.verified_domains, account.includes_stealer_logs, account.max_breached_accounts) == ((), None, None)
-
-
-@pytest.mark.parametrize("response", [httpx.Response(401, text="Access denied due to invalid hibp-api-key."),
-                                      httpx.Response(403, json={"message": "Your subscription does not include it"})])
-def test_une_cle_refusee_est_une_erreur_lisible(response):
-    with pytest.raises(LeakSourceError):
-        hibp_account(client_for(fx.FakeHibp({"/subscription/status": response})))

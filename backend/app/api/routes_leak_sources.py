@@ -1,10 +1,10 @@
 """
 /settings/leak-sources — the leak providers' keys (Root, global admins).
 
-The MSP's own subscriptions, shared by every client: Have I Been Pwned and
+The MSP's own subscriptions, shared by every client: XposedOrNot and
 the providers h8mail searches. Keys are write-only: stored encrypted, the
 API only says which are set. A client opts in per Intune connection
-(check_leaks); its mail domains are then sent to these providers.
+(check_leaks); its mail domains are then searched with these providers.
 """
 from __future__ import annotations
 
@@ -48,8 +48,8 @@ def check_leak_sources_route(
     db: Session = Depends(get_db),
     check: Callable[[Session, LeakSourceKeys], dict[str, Any]] = Depends(get_leak_check),
 ):
-    """Whether the HIBP key works, its plan, and which client domains are
-    verified in its dashboard. Reads the account only: no domain search."""
+    """Whether the XposedOrNot key works and which client domains are
+    verified on its account. No client domain is sent."""
     return check(db, load_keys(db, decrypt_str))
 
 

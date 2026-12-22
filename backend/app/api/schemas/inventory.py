@@ -104,7 +104,7 @@ class LeakSourceKeysRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    hibp_api_key: SecretStr | None = Field(default=None, max_length=128)
+    xposedornot_api_key: SecretStr | None = Field(default=None, max_length=256)
     snusbase_token: SecretStr | None = Field(default=None, max_length=512)
     dehashed_email: SecretStr | None = Field(default=None, max_length=255)
     dehashed_key: SecretStr | None = Field(default=None, max_length=512)

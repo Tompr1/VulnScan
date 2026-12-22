@@ -500,7 +500,7 @@ class FakePlatform:
 # ── The outside world, at the network level (acceptance tests) ────────────────
 #
 # Fakes of the cloud services a client tenant is read from, answering the HTTP
-# requests the production clients send (GraphClient, HibpClient): status
+# requests the production clients send (GraphClient, XposedOrNotClient): status
 # codes, error bodies and paging as the real services document them. Installed
 # under httpx's transport, so the code under test runs unchanged, with its
 # default factories, from the keys and secrets stored in the database.
@@ -628,48 +628,34 @@ class FakeMicrosoftTenant:
 
 
 @dataclass
-class FakeHibp:
-    """haveibeenpwned.com/api/v3 for one API key: 401 for any other key, and
-    the domain searches refused (403) for a domain not verified on it."""
+class FakeXposedOrNot:
+    """api.xposedornot.com for one API key: 401 on the domain breaches for
+    any other key, which answer for the domains verified on it only."""
 
     api_key: str
     catalog: list[dict] = field(default_factory=list)
-    subscription: dict = field(default_factory=lambda: {"SubscriptionName": "Pro 1", "IncludesStealerLogs": True,
-                                                        "SubscribedUntil": "2027-06-01T00:00:00",
-                                                        "DomainSearchMaxBreachedAccounts": 1000})
-    breached_domains: dict[str, dict[str, list[str]]] = field(default_factory=dict)
-    stealer_logs: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    breached_domains: dict[str, dict[str, list[str]]] = field(default_factory=dict)  # domain -> alias -> breach ids
     verified_domains: set[str] = field(default_factory=set)
     requests: list[httpx.Request] = field(default_factory=list)
-    hosts = ("haveibeenpwned.com",)
+    hosts = ("api.xposedornot.com",)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if not request.headers.get("user-agent"):
-            return _json(403, {"statusCode": 403, "message": "Requests must include a user agent."})
-        if request.headers.get("hibp-api-key") != self.api_key:
-            return _json(401, {"statusCode": 401, "message": "Access denied due to invalid hibp-api-key."})
-        path = request.url.path.removeprefix("/api/v3")
-        if path == "/breaches":
-            return _json(200, self.catalog)
-        if path == "/subscription/status":
-            return _json(200, self.subscription)
-        if path == "/subscribedDomains":
-            return _json(200, [{"DomainName": d, "PwnCount": None, "PwnCountExcludingSpamLists": None,
-                                "NextSubscriptionRenewal": None} for d in sorted(self.verified_domains)])
-        for prefix, answers in (("/breachedDomain/", self.breached_domains), ("/stealerLogsByEmailDomain/", self.stealer_logs)):
-            if path.startswith(prefix):
-                domain = path[len(prefix):]
-                if domain not in self.verified_domains:
-                    return _json(403, {"statusCode": 403, "message": "This domain has not been verified for this API key."})
-                if prefix.startswith("/stealer") and not self.subscription.get("IncludesStealerLogs"):
-                    return _json(403, {"statusCode": 403, "message": "Your subscription does not include stealer logs."})
-                found = answers.get(domain)
-                return _json(200, found) if found else httpx.Response(404)
-        return httpx.Response(404)
+        route = (request.method, request.url.path)
+        if route == ("GET", "/v1/breaches"):
+            return _json(200, {"exposedBreaches": self.catalog, "status": "success"})
+        if route != ("POST", "/v1/domain-breaches/"):
+            return _json(404, {"Error": "Not found"})
+        if request.headers.get("x-api-key") != self.api_key:
+            return _json(401, {"detail": "Invalid or missing API key"})
+        details = [{"email": f"{alias}@{domain}", "domain": domain, "breach": name}
+                   for domain in sorted(self.verified_domains)
+                   for alias, names in self.breached_domains.get(domain, {}).items() for name in names]
+        summary = {domain: sum(row["domain"] == domain for row in details) for domain in sorted(self.verified_domains)}
+        return _json(200, {"status": "success", "metrics": {"Domain_Summary": summary, "Breaches_Details": details}})
 
     def paths(self) -> list[str]:
-        return [r.url.path.removeprefix("/api/v3") for r in self.requests]
+        return [r.url.path.removeprefix("/v1") for r in self.requests]
 
 
 class FakeInternet:

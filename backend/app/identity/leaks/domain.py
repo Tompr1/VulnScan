@@ -1,7 +1,7 @@
 """
 Leak domain — what a leak provider says about the client's addresses.
 
-Provider-independent: HIBP, the h8mail providers or a future one all produce
+Provider-independent: XposedOrNot, the h8mail providers or a future one all produce
 LeakExposure objects, so the storage and the audit rules never depend on a
 provider's data model. A password is never part of it: only whether the
 leak exposed one (None when the provider does not say).
@@ -25,8 +25,8 @@ class LeakExposure:
     """An address found in leaked data. (source, leak, email) identifies it."""
 
     email: str
-    source: str  # the provider: hibp, snusbase, dehashed…
-    leak: str  # the provider's stable id of the leak: "Adobe", "stealer_logs"…
+    source: str  # the provider: xposedornot, snusbase, dehashed…
+    leak: str  # the provider's stable id of the leak: "Adobe", "AlienStealerLogs"…
     title: str
     kind: ExposureKind = ExposureKind.BREACH
     leaked_on: date | None = None  # when the leak happened

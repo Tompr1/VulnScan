@@ -1,5 +1,5 @@
 """
-The port every leak provider implements (HIBP, h8mail…).
+The port every leak provider implements (XposedOrNot, h8mail…).
 
 search_domains() looks for every address of the given mail domains. A
 domain the provider cannot search (not verified, subscription, error) goes

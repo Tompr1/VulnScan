@@ -48,7 +48,7 @@ _LEAKED_CREDENTIALS_FILTER = f"riskEventType eq '{LEAKED_CREDENTIALS}'"
 _PAGE_SIZE = 500  # Graph's maximum for riskDetections
 
 NO_P2 = ("the tenant has no Microsoft Entra ID P2: the credentials Microsoft found in leaks cannot be read "
-         "(the HIBP and h8mail checks still run)")
+         "(the XposedOrNot and h8mail checks still run)")
 
 
 class _GraphModel(BaseModel):

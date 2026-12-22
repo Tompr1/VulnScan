@@ -208,7 +208,7 @@ from app.identity.audit.base import UserDevice  # noqa: E402
 from app.identity.audit.service import LeakState  # noqa: E402
 from app.identity.leaks.domain import ExposureKind, LeakExposure  # noqa: E402
 
-STOLEN = LeakExposure("j.martin@contoso.com", "hibp", "stealer_logs", "Infostealer logs (HIBP)",
+STOLEN = LeakExposure("j.martin@contoso.com", "xposedornot", "AlienStealerLogs", "AlienStealerLogs",
                       kind=ExposureKind.STEALER_LOG, password_exposed=True, websites=("netflix.com",))
 JMARTIN = stored(5, "j.martin@contoso.com", mail="j.martin@contoso.com")
 
@@ -241,20 +241,20 @@ def test_sans_exposition_les_appareils_ne_sont_pas_lus():
 
 
 def test_une_verification_des_fuites_incomplete_ou_en_echec_est_dite():
-    partial = LeakState(NOW, "partial", "1 domain checked. Not checked: hibp — fabrikam.com: not verified", ())
-    failed = LeakState(NOW, "error", "HIBP refused the API key", (STOLEN,))
+    partial = LeakState(NOW, "partial", "1 domain checked. Not checked: xposedornot — fabrikam.com: not verified", ())
+    failed = LeakState(NOW, "error", "XposedOrNot refused the API key", (STOLEN,))
     never = LeakState(None, "error", "No leak provider is configured", ())
 
     notes = {name: next(f for f in leak_findings(state) if f.severity == "info").description
              for name, state in (("partial", partial), ("failed", failed), ("never", never))}
 
-    assert "Data leak check incomplete: 1 domain checked. Not checked: hibp — fabrikam.com" in notes["partial"]
-    assert "last data leak check failed (HIBP refused the API key): the leaks found until 2026-12-04" in notes["failed"]
+    assert "Data leak check incomplete: 1 domain checked. Not checked: xposedornot — fabrikam.com" in notes["partial"]
+    assert "last data leak check failed (XposedOrNot refused the API key): the leaks found until 2026-12-04" in notes["failed"]
     assert "Data leaks were not checked (No leak provider is configured)." in notes["never"]
 
 
 def test_les_fuites_deja_connues_restent_signalees_quand_la_verification_echoue():
-    findings = leak_findings(LeakState(NOW, "error", "HIBP down", (STOLEN,)))
+    findings = leak_findings(LeakState(NOW, "error", "XposedOrNot down", (STOLEN,)))
 
     assert "identity.infostealer_credentials" in {f.plugin_id for f in findings}
 
