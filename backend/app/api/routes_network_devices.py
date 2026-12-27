@@ -1,20 +1,22 @@
 """
 Network devices of the Assets: declare a target as one, test the connection
 from the client's probe, approve its SSH host key, and, for administrators,
-read its configurations (app.network_devices).
+read its configurations; and all of a client's devices together: their state,
+their readings, their report (app.network_devices).
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.activity.record import changed, describe
 from app.api.deps import get_db, require_role
 from app.db import models
-from app.network_devices import checks, configurations
+from app.network_devices import checks, configurations, fleet, fleet_report, unattended
 from app.network_devices.commands import Platform
 from app.network_devices.comparison import compare
 from app.network_devices.domain import DEFAULT_SSH_PORT, DeviceKind, Vendor, device_host
@@ -30,6 +32,9 @@ _EDITORS = ("admin", "analyst")
 _ADMINS = ("admin",)
 
 
+ReadEvery = Literal[0, 1, 7, 30]
+
+
 class DeviceBody(BaseModel):
     target: str = Field(min_length=1, max_length=512)
     vendor: Vendor
@@ -38,6 +43,16 @@ class DeviceBody(BaseModel):
     credential_id: int | None = None
     # Administrators only. Left out: unchanged.
     read_configuration: bool | None = None
+    # Days between two readings, 0 for none. Left out: unchanged.
+    read_every_days: ReadEvery | None = None
+
+
+class DevicesBody(BaseModel):
+    device_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+class ScheduleBody(DevicesBody):
+    read_every_days: ReadEvery
 
 
 class HostKeyBody(BaseModel):
@@ -77,7 +92,7 @@ def _said(device: models.NetworkDevice | None, target: models.AssetTarget) -> di
     if device is None:
         return {}
     return {"vendor": device.vendor, "kind": device.kind, "ssh_port": device.ssh_port, "credential_id": target.credential_id,
-            "read_configuration": device.read_configuration}
+            "read_configuration": device.read_configuration, "read_every_days": device.read_every_days}
 
 
 @router.get("/{asset_id}/device")
@@ -124,9 +139,60 @@ def declare_device(request: Request, asset_id: int, body: DeviceBody, user=Depen
         raise HTTPException(403, "Only an administrator of this client chooses whether configurations are read")
     before = _said(known, registered)
     device = checks.declare(db, registered, body.vendor, body.kind, body.ssh_port, body.credential_id, body.read_configuration)
+    if body.read_every_days is not None:
+        checks.schedule(db, device, body.read_every_days, _now())
     describe(request, resource_id=device.id, folder=asset.name, changes=changed(before, _said(device, registered)))
     db.commit()
     return checks.serialize(db, device, _now())
+
+
+# ── All the devices of the client ───────────────────────────────────────────
+
+def _devices(db: Session, workspace_id: int, device_ids: list[int]) -> list[models.NetworkDevice]:
+    wanted = set(device_ids)
+    devices = db.query(models.NetworkDevice).filter(
+        models.NetworkDevice.workspace_id == workspace_id, models.NetworkDevice.id.in_(wanted),
+    ).order_by(models.NetworkDevice.id).all()
+    if len(devices) != len(wanted):
+        raise HTTPException(404, "Network device not found")
+    return devices
+
+
+@router.get("/devices")
+def list_devices(user=Depends(require_role(*_READERS)), db: Session = Depends(get_db)):
+    return [d.to_dict() for d in fleet.devices_of(db, user["ws"], _now())]
+
+
+@router.post("/devices/check", status_code=202)
+def read_devices(request: Request, body: DevicesBody, user=Depends(require_role(*_EDITORS)), db: Session = Depends(get_db)):
+    """Asks the client's probe to read these devices, one after the other.
+    Those that cannot sign in yet are named, with why."""
+    devices = _devices(db, user["ws"], body.device_ids)
+    started, skipped = unattended.read_many(db, devices, _now(), user.get("uid"))
+    describe(request, resource=f"{started} device{'' if started == 1 else 's'}", started=started, skipped=len(skipped))
+    return {"started": started, "skipped": [{"id": s.device_id, "target": s.target, "reason": s.reason} for s in skipped]}
+
+
+@router.put("/devices/schedule")
+def schedule_devices(request: Request, body: ScheduleBody, user=Depends(require_role(*_EDITORS)),
+                     db: Session = Depends(get_db)):
+    devices = _devices(db, user["ws"], body.device_ids)
+    for device in devices:
+        checks.schedule(db, device, body.read_every_days, _now())
+    db.commit()
+    describe(request, resource=f"{len(devices)} device{'' if len(devices) == 1 else 's'}", every_days=body.read_every_days,
+             device_ids=[d.id for d in devices])
+    return {"updated": len(devices)}
+
+
+@router.get("/devices/report")
+def download_report(request: Request, format: str = Query("pdf", pattern="^(pdf|xlsx|csv)$"),
+                    user=Depends(require_role(*_READERS)), db: Session = Depends(get_db)):
+    client = db.get(models.Workspace, user["ws"])
+    report = fleet_report.FleetReport(client.name if client else "", fleet.devices_of(db, user["ws"], _now()), _now())
+    describe(request, resource="Network devices", format=format, devices=len(report.devices))
+    return Response(fleet_report.render(report, format), media_type=fleet_report.FORMATS[format],
+                    headers={"Content-Disposition": f'attachment; filename="{report.file_name(format)}"'})
 
 
 @router.get("/devices/{network_device_id}")

@@ -1,6 +1,7 @@
 """Les configurations ne vont qu'aux administrateurs : aucun autre code (IA,
 rapports, recherche…) ne lit leur table ni leur contenu. L'audit les lit pour
-les noter, sans rien en citer (voir test_les_constats_ne_citent_pas…)."""
+les noter, sans rien en citer (voir
+test_la_configuration_est_notee_sans_que_les_constats_la_citent)."""
 import re
 from pathlib import Path
 

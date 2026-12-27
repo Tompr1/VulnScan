@@ -226,6 +226,9 @@ class NetworkDevice(Base):
     last_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Whether the probe also reads the configuration: an administrator's choice.
     read_configuration: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Readings on a schedule (app.network_devices.unattended); None: never.
+    read_every_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -302,6 +305,8 @@ class DeviceCheck(Base):
     host_key_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     server_banner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Asked by a schedule or for several devices: nobody waits at the screen.
+    unattended: Mapped[bool] = mapped_column(Boolean, default=False)
     # Why the configuration was asked for and not read.
     configuration_problem: Mapped[str | None] = mapped_column(Text, nullable=True)
     probe_id: Mapped[int | None] = mapped_column(ForeignKey("probes.id", ondelete="SET NULL"), nullable=True)

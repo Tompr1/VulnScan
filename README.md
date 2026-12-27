@@ -941,11 +941,27 @@ data; the device is not contacted again. The scan (type `network_device`) report
 - On the page of the target, these findings add to those of its network scans; one
   never marks the other's as fixed. The card lists the previous versions.
 
+**All the devices together.** *Assets → Network devices* lists every network device of the
+client, the most urgent first: version, support, known CVEs, what to fix, configuration
+score, last and next reading. It filters what needs attention, and acts on the rows selected.
+
+- *Read selected* asks the probe for all of them; it reads them **one after the other**, after
+  the tests people wait for on a page. One not taken within 2 hours is given up. Devices
+  without a credential or an approved SSH key are named and left out.
+- *Read automatically*: every day, week or 30 days, **from the last successful reading**;
+  also in the settings of each device. A reading that fails is tried again the next day, with
+  one sign-in attempt; while the probe is offline, every hour. Each reading makes a scan, so
+  the integrations that ask for finished scans hear of each one.
+- *Download report* (PDF, Excel, CSV): the state of each device, then what to fix, the same
+  gap told once with every device concerned. Made from the findings, with no part of a
+  configuration. The Reports page still has the report of each scan.
+
 The closed list, per operating system, is in
 `backend/app/network_devices/commands.py`; `drivers.py` says which of them are sent
 today.
 
-API: `GET|PUT /assets/{id}/device`, `GET|DELETE /assets/devices/{id}`,
+API: `GET /assets/devices`, `POST /assets/devices/check`, `PUT /assets/devices/schedule`,
+`GET /assets/devices/report`, `GET|PUT /assets/{id}/device`, `GET|DELETE /assets/devices/{id}`,
 `POST /assets/devices/{id}/check`, `POST /assets/devices/{id}/host-key`,
 `GET /assets/devices/{id}/configurations[/{configuration}[/changes|/assessment]]`. Code:
 `backend/app/network_devices/`.

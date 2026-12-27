@@ -12,6 +12,7 @@ import hashlib
 import zlib
 from datetime import datetime
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_str, encrypt_str
@@ -46,6 +47,17 @@ def kept(db: Session, device: models.NetworkDevice) -> list[models.NetworkDevice
         db.query(models.NetworkDeviceConfiguration).filter(models.NetworkDeviceConfiguration.device_id == device.id)
         .order_by(models.NetworkDeviceConfiguration.id.desc()).all()
     )
+
+
+def last_scores(db: Session, workspace_id: int, device_id: int | None = None) -> list[tuple[int, int, int, datetime]]:
+    """(device, score, gaps, read at) of the last configuration of each
+    device, or of one, once scored. Without their content."""
+    row = models.NetworkDeviceConfiguration
+    last = db.query(func.max(row.id)).filter(row.workspace_id == workspace_id)
+    if device_id is not None:
+        last = last.filter(row.device_id == device_id)
+    return db.query(row.device_id, row.score, row.gap_count, row.last_read_at).filter(
+        row.id.in_(last.group_by(row.device_id)), row.score.isnot(None)).all()
 
 
 def assess_kept(row: models.NetworkDeviceConfiguration) -> Assessment:

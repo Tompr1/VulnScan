@@ -730,6 +730,7 @@ def _schedule_loop():
     from redis import Redis
     from rq import Queue
     from app.core.job_queue import get_job_queue
+    from app.network_devices import unattended
     from app.scan_jobs.scheduling import run_due_schedules
 
     logger.info("Scheduler started")
@@ -768,6 +769,12 @@ def _schedule_loop():
             db = SessionLocal()
             now_utc = datetime.now(timezone.utc)
             run_due_schedules(db, get_job_queue(), now_utc)
+            # ── Network devices to read again ────────────────────────────
+            try:
+                unattended.run_due(db, now_utc)
+            except Exception as e_devices:
+                logger.warning("Scheduled readings of network devices failed: %s", e_devices)
+                db.rollback()
             # ── Scan probes gone offline, or back ───────────────────────
             try:
                 probe_watch.check()
@@ -1324,8 +1331,8 @@ app.include_router(api_scanner_router)
 app.include_router(iac_scanner_router)
 app.include_router(web_auth_router)
 app.include_router(threat_intel_router)
+app.include_router(network_devices_router)  # before /assets/{asset_id}, which would take /assets/devices
 app.include_router(assets_router)
-app.include_router(network_devices_router)
 app.include_router(reports_router)
 app.include_router(events_router)
 app.include_router(analytics_router)

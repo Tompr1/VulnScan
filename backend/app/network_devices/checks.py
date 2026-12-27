@@ -11,6 +11,8 @@ Network devices, platform side.
 
 A test answers someone waiting at the screen: one that no probe takes or
 reports in time ends as "no answer", and its credential is no longer sent.
+Those nobody waits for (app.network_devices.unattended) come after, and
+wait longer for their turn.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.db import models
@@ -39,6 +42,7 @@ logger = logging.getLogger(__name__)
 QUEUED, RUNNING, DONE = "queued", "running", "done"
 ACTIVE = (QUEUED, RUNNING)
 UNCLAIMED_AFTER = timedelta(seconds=90)
+UNCLAIMED_UNATTENDED_AFTER = timedelta(hours=2)  # many at once, one after the other
 UNREPORTED_AFTER = timedelta(seconds=150)
 CONFIGURATION_TAKES = timedelta(seconds=300)  # more, when it is read too
 
@@ -176,7 +180,8 @@ def latest_check(db: Session, device: models.NetworkDevice, now: datetime) -> mo
         return check
     overdue = None
     reported_within = UNREPORTED_AFTER + (CONFIGURATION_TAKES if device.read_configuration else timedelta())
-    if check.status == QUEUED and _utc(check.created_at) < now - UNCLAIMED_AFTER:
+    claimed_within = UNCLAIMED_UNATTENDED_AFTER if check.unattended else UNCLAIMED_AFTER
+    if check.status == QUEUED and _utc(check.created_at) < now - claimed_within:
         overdue = NOT_TAKEN
     elif check.status == RUNNING and _utc(check.started_at) < now - reported_within:
         overdue = NOT_REPORTED
@@ -191,21 +196,48 @@ def latest_check(db: Session, device: models.NetworkDevice, now: datetime) -> mo
     return check
 
 
-def start_check(db: Session, device: models.NetworkDevice, now: datetime, user_id: int | None = None) -> models.DeviceCheck:
-    """Queues a test, or returns the one in progress."""
+def start_check(db: Session, device: models.NetworkDevice, now: datetime, user_id: int | None = None,
+                unattended: bool = False) -> models.DeviceCheck:
+    """Queues a test, or returns the one in progress. One waiting its turn
+    goes first as soon as someone waits for it."""
     check = latest_check(db, device, now)
     if check is not None and check.status in ACTIVE:
+        if check.unattended and not unattended:
+            # Conditional: a probe may be taking it.
+            db.query(models.DeviceCheck).filter(
+                models.DeviceCheck.id == check.id, models.DeviceCheck.status == QUEUED,
+            ).update({"unattended": False, "created_at": now, "created_by_user_id": user_id}, synchronize_session=False)
+            db.commit()
+            db.refresh(check)
         return check
     target = db.get(models.AssetTarget, device.target_id)
     if target.credential_id is None:
         raise NoCredentialError()
     _drop_checks(db, device)  # only the last one is ever read
     check = models.DeviceCheck(workspace_id=device.workspace_id, device_id=device.id, status=QUEUED, created_at=now,
-                               created_by_user_id=user_id)
+                               created_by_user_id=user_id, unattended=unattended)
     db.add(check)
     db.commit()
     db.refresh(check)
     return check
+
+
+def record_not_read(db: Session, device: models.NetworkDevice, detail: str, now: datetime) -> None:
+    """A reading that could not even be asked for (committed by the caller)."""
+    _drop_checks(db, device)
+    db.add(models.DeviceCheck(workspace_id=device.workspace_id, device_id=device.id, status=DONE, unattended=True,
+                              outcome=Outcome.NO_ANSWER.value, detail=detail, created_at=now, finished_at=now))
+
+
+def schedule(db: Session, device: models.NetworkDevice, every_days: int, now: datetime) -> None:
+    """Reads the device every so many days from its last reading; 0: never
+    (committed by the caller). The same choice again changes nothing."""
+    if (device.read_every_days or 0) == every_days:
+        return
+    device.read_every_days = every_days or None
+    identity = _identity_of(db, device)
+    device.next_read_at = (
+        None if not every_days else max(now, _utc(identity.read_at) + timedelta(days=every_days)) if identity else now)
 
 
 def approve_key(db: Session, device: models.NetworkDevice, fingerprint: str, now: datetime) -> HostKey:
@@ -223,12 +255,13 @@ def approve_key(db: Session, device: models.NetworkDevice, fingerprint: str, now
     return key
 
 
-def _score(db: Session, device: models.NetworkDevice) -> dict[str, Any] | None:
-    """Of the last configuration: for everyone, unlike the configuration."""
-    last = next(iter(configurations.kept(db, device)), None) if device.read_configuration else None
-    if last is None or last.score is None:
-        return None
-    return {"score": last.score, "grade": grade(last.score), "gaps": last.gap_count, "read_at": iso(last.last_read_at)}
+def scores(db: Session, workspace_id: int, device_id: int | None = None) -> dict[int, dict[str, Any]]:
+    """By device, the score of the last configuration: for everyone, unlike
+    the configuration. To show only while the device's is read."""
+    return {
+        device: {"score": score, "grade": grade(score), "gaps": gaps, "read_at": iso(read_at)}
+        for device, score, gaps, read_at in configurations.last_scores(db, workspace_id, device_id)
+    }
 
 
 def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[str, Any]:
@@ -250,7 +283,10 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
         "host_key": {**key.to_dict(), "approved_at": iso(device.host_key_approved_at)} if key else None,
         "last_connected_at": iso(device.last_connected_at),
         "read_configuration": device.read_configuration,
-        "configuration_score": _score(db, device),
+        "configuration_score": (scores(db, device.workspace_id, device.id).get(device.id)
+                                if device.read_configuration else None),
+        "read_every_days": device.read_every_days,
+        "next_read_at": iso(device.next_read_at) if device.read_every_days else None,
         "identity": {
             "platform": identity.platform,
             "platform_label": Platform(identity.platform).label,
@@ -282,6 +318,7 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
             "host_key": ({"type": check.host_key_type, "fingerprint": check.host_key_fingerprint}
                          if check.host_key_fingerprint else None),
             "server_banner": check.server_banner,
+            "unattended": check.unattended,
             "configuration_problem": check.configuration_problem,
             "created_at": iso(check.created_at),
             "finished_at": iso(check.finished_at),
@@ -296,12 +333,14 @@ CredentialSource = Callable[[int, int], ScanCredential | None]  # (workspace, cr
 
 def claim(db: Session, workspace_id: int, probe_id: int, now: datetime, credentials: CredentialSource,
           allowlist: str | None) -> DeviceCheckAssignment | None:
-    """The client's oldest waiting test, now running on this probe. One whose
-    credential cannot be used ends at once, and the next is tried."""
+    """The client's oldest waiting test, now running on this probe; those
+    someone waits for first. One whose credential cannot be used ends at
+    once, and the next is tried."""
     waiting = [check_id for (check_id,) in db.query(models.DeviceCheck.id).filter(
         models.DeviceCheck.workspace_id == workspace_id, models.DeviceCheck.status == QUEUED,
-        models.DeviceCheck.created_at >= now - UNCLAIMED_AFTER,
-    ).order_by(models.DeviceCheck.id).limit(5)]
+        or_(models.DeviceCheck.created_at >= now - UNCLAIMED_AFTER,
+            and_(models.DeviceCheck.unattended.is_(True), models.DeviceCheck.created_at >= now - UNCLAIMED_UNATTENDED_AFTER)),
+    ).order_by(models.DeviceCheck.unattended, models.DeviceCheck.id).limit(5)]
     for check_id in waiting:
         # Conditional: of two probes asking at once, one gets it.
         claimed = db.query(models.DeviceCheck).filter(
@@ -381,6 +420,8 @@ def finish(db: Session, check: models.DeviceCheck, data: Any, now: datetime) -> 
         device.last_connected_at = now
         if report.identity is not None:
             _keep_identity(db, device, report.identity, now)
+            if device.read_every_days:
+                device.next_read_at = now + timedelta(days=device.read_every_days)
             if device.read_configuration:  # may have been turned off since
                 if report.configuration is not None:
                     configurations.keep(db, device, report.identity.platform, report.identity.version,

@@ -4,10 +4,15 @@ import { scanApi, assetsApi, reportsApi, apiScannerApi, credentialsApi, webAuthA
 import {
   assetCounts, folderScanTargets, isHost, isUrlTarget, launchEach, launchSummary, scanAllTargetUsable, scanKindBlocked, treeRows,
 } from "./assetsModel.js";
+import { NetworkFleet } from "./NetworkFleet.jsx";
 import { ContextChips, ContextModal, ContextSummary } from "./BusinessContext.jsx";
 
+const VIEWS = [["grid", "Grid", Icons.Dashboard], ["tree", "Tree", Icons.Layers], ["network", "Network devices", Icons.Server]];
+let lastView = "grid";  // back from a machine: the view it was opened from
+
 export function Assets({ openAsset, openTarget }) {
-  const [view, setView] = useState("grid");
+  const [view, show] = useState(lastView);
+  const setView = (v) => { lastView = v; show(v); };
   const [q, setQ] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [showFolder, setShowFolder] = useState(false);
@@ -36,8 +41,10 @@ export function Assets({ openAsset, openTarget }) {
         </div>
         <div className="actions">
           <div style={{display: "flex", gap: 2, padding: 2, background: "var(--surface-1)", border: "1px solid var(--line)", borderRadius: 7}}>
-            <button className={`btn btn-sm ${view === "grid" ? "" : "btn-ghost"}`} style={{border: "none", background: view === "grid" ? "var(--surface-2)" : "transparent"}} onClick={() => setView("grid")}><Icons.Dashboard size={12}/> Grid</button>
-            <button className={`btn btn-sm ${view === "tree" ? "" : "btn-ghost"}`} style={{border: "none", background: view === "tree" ? "var(--surface-2)" : "transparent"}} onClick={() => setView("tree")}><Icons.Layers size={12}/> Tree</button>
+            {VIEWS.map(([id, label, Icon]) => (
+              <button key={id} aria-pressed={view === id} className={`btn btn-sm ${view === id ? "" : "btn-ghost"}`}
+                      style={{border: "none", background: view === id ? "var(--surface-2)" : "transparent"}} onClick={() => setView(id)}><Icon size={12}/> {label}</button>
+            ))}
           </div>
           {canEdit() && <button className="btn" onClick={() => setShowFolder(true)}><Icons.FolderOpen size={14}/> New folder</button>}
           {canEdit() && <button className="btn btn-primary" onClick={() => setShowCreate(true)}><Icons.Plus size={14}/> New scan</button>}
@@ -46,7 +53,9 @@ export function Assets({ openAsset, openTarget }) {
 
       {error && <div style={{color: "var(--err)", marginBottom: 14, fontSize: 13}}><Icons.AlertTriangle size={13}/> {error}</div>}
 
-      {(() => {
+      {view === "network" && <NetworkFleet openTarget={openTarget}/>}
+
+      {view !== "network" && (() => {
         const totalTargets = assets.reduce((s, a) => s + (a.targets || 0), 0);
         const highest = assets.reduce((m, a) => (a.risk || 0) > (m.risk || 0) ? a : m, {});
         const totalCritical = assets.reduce((s, a) => s + (a.critical || 0), 0);
@@ -60,7 +69,7 @@ export function Assets({ openAsset, openTarget }) {
         );
       })()}
 
-      {loading && assets.length === 0 ? (
+      {view === "network" ? null : loading && assets.length === 0 ? (
         <div style={{padding: 60, textAlign: "center", color: "var(--text-3)"}}>Loading assets…</div>
       ) : assets.length === 0 ? (
         <div className="card" style={{padding: 40, textAlign: "center", color: "var(--text-3)"}}>

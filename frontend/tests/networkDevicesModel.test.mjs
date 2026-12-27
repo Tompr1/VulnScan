@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, uptimeText, withPrevious } from "../src/design/networkDevicesModel.js";
+import { FLEET_FILTERS, deviceState, filterFleet, fleetFigures, nextReadText, readingsStarted, changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, uptimeText, withPrevious } from "../src/design/networkDevicesModel.js";
 
 const CLE = { type: "ssh-ed25519", fingerprint: "SHA256:aaa" };
 const AUTRE = { type: "ssh-ed25519", fingerprint: "SHA256:bbb" };
@@ -31,6 +31,7 @@ test("le formulaire donne le corps de la requête", () => {
   assert.deepEqual(deviceBody("10.0.0.1", form),
                    { target: "10.0.0.1", vendor: "fortinet", kind: "firewall", ssh_port: 2222, credential_id: 7 });
   assert.equal(deviceBody("x", { ...form, credential_id: "" }).credential_id, null);
+  assert.equal(deviceBody("x", { ...form, read_every_days: "7" }).read_every_days, 7);
   for (const ssh_port of ["", "0", "65536", "22a", "1.5", undefined]) {
     assert.throws(() => deviceBody("x", { ...form, ssh_port }), /SSH port/);
   }
@@ -91,4 +92,51 @@ test("la note et le diagnostic", () => {
   const tri = checksByStatus({ checks });
   assert.deepEqual([tri.failed.map(c => c.id), tri.unknown.map(c => c.id), tri.passed], [["a", "c"], ["b"], []]);
   assert.deepEqual(checksByStatus(null).failed, []);
+});
+
+const duParc = (plus = {}) => ({
+  id: 1, name: "fw", target: "10.0.0.1", folder: "Réseau", vendor_label: "Fortinet", kind_label: "Firewall", has_credential: true,
+  key_approved: true, read_every_days: null, next_read_at: null, configuration_score: null, exploited: false, support: null, cves: 0,
+  findings: { critical: 0, high: 0, medium: 0, low: 0 }, check: { status: "done", outcome: "connected" },
+  identity: { platform_label: "FortiOS (FortiGate)", version: "7.4.8", model: "FortiGate-60F" }, ...plus,
+});
+
+test("l'état d'un équipement ne dit rien quand tout va bien", () => {
+  const dit = (plus) => { const { tone, text } = deviceState(duParc(plus)); return `${tone}: ${text}`; };
+  assert.equal(dit({}), "ok: ");
+  assert.equal(dit({ check: null }), "ok: ");
+  assert.equal(dit({ check: { status: "queued", unattended: true } }), "wait: Waiting for the probe…");
+  assert.equal(dit({ has_credential: false }), "warn: Choose a credential");
+  assert.equal(dit({ key_approved: false, check: null }), "warn: Test the connection");
+  assert.equal(dit({ key_approved: false, check: { status: "done", outcome: "host_key_unknown" } }), "warn: Approve its SSH key");
+  assert.equal(dit({ check: { status: "done", outcome: "host_key_changed" } }), "err: Its SSH key changed");
+  assert.equal(dit({ check: { status: "done", outcome: "auth_failed" } }), "err: Last attempt: sign-in refused");
+  assert.equal(dit({ check: { status: "done", outcome: "connected", configuration_problem: "x" } }), "warn: Configuration not read");
+});
+
+test("le parc : les plus urgents d'abord, filtres et recherche", () => {
+  const note = (grade) => ({ configuration_score: { grade, score: 1 } });
+  const parc = [
+    duParc({ id: 1, name: "a-sain", ...note("B") }), duParc({ id: 2, name: "b-faible", ...note("E") }),
+    duParc({ id: 3, name: "c-exploité", exploited: true, findings: { critical: 1 } }),
+    duParc({ id: 4, name: "d-ancien", support: "ended", findings: { high: 1 } }),
+    duParc({ id: 5, name: "e-muet", identity: null, findings: null, check: { status: "done", outcome: "unreachable" } }),
+  ];
+  const ids = (options) => filterFleet(parc, options).map(d => d.id);
+  assert.deepEqual(ids(), [3, 4, 5, 1, 2]);
+  assert.deepEqual(ids({ filter: "attention" }), [3, 4, 5, 2]);
+  assert.deepEqual(FLEET_FILTERS.slice(2).map(f => ids({ filter: f.id })), [[3], [4], [2], [5]]);
+  assert.deepEqual(ids({ q: " 7.4.8 SAIN " }), [1]);
+  assert.deepEqual(fleetFigures(parc), { total: 5, read: 4, exploited: 1, unsupported: 1, scored: 2, weak: 1 });
+  assert.deepEqual(filterFleet(null), []);
+});
+
+test("la prochaine lecture et ce qui a été demandé", () => {
+  const le = new Date("2026-12-22T12:00:00Z");
+  assert.equal(nextReadText(duParc(), le), "Only when asked");
+  assert.equal(nextReadText(duParc({ read_every_days: 1, next_read_at: "2026-12-22T11:00:00Z" }), le), "Now");
+  assert.equal(nextReadText(duParc({ read_every_days: 1, next_read_at: "2026-12-22T11:00:00Z", key_approved: false }), le), "Once it can sign in");
+  assert.match(nextReadText(duParc({ read_every_days: 7, next_read_at: "2026-12-29T12:00:00Z" }), le), /29/);
+  assert.match(readingsStarted({ started: 1, skipped: [] }).text, /^1 device waiting/);
+  assert.equal(readingsStarted({ started: 0, skipped: [{}] }).text, "No reading started.");
 });

@@ -4,7 +4,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Icons } from "./icons.jsx";
 import { networkDevicesApi, credentialsApi, canEdit, isAdmin } from "../api.js";
-import { changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, pastVersions, sshCredentials, withPrevious } from "./networkDevicesModel.js";
+import { READ_EVERY, changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, nextReadText, pastVersions, sshCredentials, withPrevious } from "./networkDevicesModel.js";
 
 const TONE = { ok: "var(--ok)", warn: "var(--warn, #e8a03c)", err: "var(--err)", wait: "var(--brand)", idle: "var(--text-3)" };
 const TONE_ICON = { ok: Icons.Check, warn: Icons.Key, err: Icons.AlertTriangle, wait: Icons.Refresh, idle: Icons.Info };
@@ -46,6 +46,7 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
   const summary = checkSummary(device);
   const Icon = TONE_ICON[summary.tone];
   const testing = isTesting(device);
+  const waitsItsTurn = device.check?.status === "queued" && device.check.unattended;
   const toApprove = keyToApprove(device);
   const changed = device.check?.outcome === "host_key_changed";
 
@@ -72,7 +73,7 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
         {canEdit() && (
           <div style={{display: "flex", gap: 8}}>
             <button className="btn btn-sm" onClick={edit} disabled={busy || testing}><Icons.Edit size={12}/> Settings</button>
-            <button className="btn btn-sm btn-primary" onClick={test} disabled={busy || testing || !device.credential}
+            <button className="btn btn-sm btn-primary" onClick={test} disabled={busy || (testing && !waitsItsTurn) || !device.credential}
                     title={device.credential ? undefined : "Choose a credential in Settings first"}>
               <Icons.Play size={12}/> {device.host_key ? "Read device" : "Test connection"}
             </button>
@@ -108,6 +109,9 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
             ? <>{device.credential.name} <span className="mono muted">({device.credential.username})</span></>
             : <span style={{color: "var(--err)"}}>None chosen</span>}</Line>
           <Line label="Last connection">{device.last_connected_at ? new Date(device.last_connected_at).toLocaleString() : "Never"}</Line>
+          {device.read_every_days && <Line label="Next reading">
+            {nextReadText({ ...device, has_credential: !!device.credential, key_approved: !!device.host_key })}
+            <span className="muted"> · {READ_EVERY.find(o => o.days === device.read_every_days)?.label.toLowerCase()}</span></Line>}
           {device.read_configuration && <Line label="Configuration">{device.configuration_score
             ? <><Grade value={device.configuration_score.grade}/> {device.configuration_score.score}/100 · {gapsText(device.configuration_score)}</>
             : "No score yet"}</Line>}
@@ -123,7 +127,7 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
   );
 }
 
-function Grade({ value }) {
+export function Grade({ value }) {
   return (
     <span className="mono" style={{
       display: "inline-block", minWidth: 20, textAlign: "center", padding: "1px 5px", borderRadius: 4, fontWeight: 700,
@@ -344,7 +348,7 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
   const [form, setForm] = useState({
     vendor: device?.vendor || vendors[0]?.id || "", kind: device?.kind || kinds[0]?.id || "",
     ssh_port: device?.ssh_port ?? 22, credential_id: device?.credential?.id ?? "",
-    read_configuration: device?.read_configuration ?? false,
+    read_configuration: device?.read_configuration ?? false, read_every_days: device?.read_every_days ?? 0,
   });
   const [credentials, setCredentials] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -402,6 +406,11 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
           </div>
           <div className="form-help">
             Use a read-only account of the device, saved in Configuration → Credentials with the kind SSH.
+          </div>
+          <div>
+            <Choice id="nd-schedule" label="Read automatically" value={form.read_every_days}
+                    options={READ_EVERY.map(o => ({ id: o.days, label: o.label }))} onChange={v => update("read_every_days", v)}/>
+            <div className="form-help">Starts once the device's SSH key is approved. A reading that fails is tried again the next day.</div>
           </div>
           <div>
             <label style={{display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--text-0)"}}>

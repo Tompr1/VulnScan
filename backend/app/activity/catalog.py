@@ -90,6 +90,9 @@ ACTIONS: dict[tuple[str, str], Action] = {
     ("DELETE", "/assets/{asset_id}"): Action("asset.deleted", "Deleted an asset folder", _D, "asset", ("asset_id",)),
     ("PUT", "/assets/{asset_id}/device"): Action("device.declared", "Set up a network device", _D, "network_device", ("asset_id",)),
     ("DELETE", "/assets/devices/{network_device_id}"): Action("device.removed", "Removed the network device settings of a target", _D, "network_device", ("network_device_id",)),
+    ("POST", "/assets/devices/check"): Action("device.several_read", "Read several network devices", _N, "network_device"),
+    ("PUT", "/assets/devices/schedule"): Action("device.schedule_set", "Scheduled the readings of network devices", _D, "network_device"),
+    ("GET", "/assets/devices/report"): Action("device.report_downloaded", "Downloaded the report of the network devices", _V, "network_device"),
     ("POST", "/assets/devices/{network_device_id}/check"): Action("device.connection_tested", "Tested the connection to a network device", _N, "network_device", ("network_device_id",)),
     ("POST", "/assets/devices/{network_device_id}/host-key"): Action("device.host_key_approved", "Approved the SSH host key of a network device", _D, "network_device", ("network_device_id",)),
     ("GET", "/assets/devices/{network_device_id}/configurations/{configuration_id}"): Action("device.configuration_viewed", "Viewed the configuration of a network device", _V, "network_device", ("network_device_id",)),
@@ -237,11 +240,12 @@ ACTIONS: dict[tuple[str, str], Action] = {
 
 # What the platform does on its own, on no one's request.
 SCHEDULED_SCAN = Action("scan.schedule_ran", "A schedule launched a scan", _N, "scan")
+SCHEDULED_DEVICE_READING = Action("device.schedule_ran", "A schedule read a network device", _N, "network_device")
 SIGN_IN_FAILURES = Action("alert.sign_in_failures", "Repeated refused sign-ins", Category.ALERT, "sign_in")
 NEW_ADDRESS = Action("alert.new_address", "Super admin at a new address", Category.ALERT, "user")
 LOG_TRIMMED = Action("activity.trimmed", "Deleted the activity past its retention", Category.OTHER)
 PURGED = Action("platform.purged", "Purged every client and account", _C)  # python -m app.purge
-BACKGROUND_ACTIONS: tuple[Action, ...] = (SCHEDULED_SCAN, SIGN_IN_FAILURES, NEW_ADDRESS, LOG_TRIMMED, PURGED)
+BACKGROUND_ACTIONS: tuple[Action, ...] = (SCHEDULED_SCAN, SCHEDULED_DEVICE_READING, SIGN_IN_FAILURES, NEW_ADDRESS, LOG_TRIMMED, PURGED)
 
 # Several routes may stand for one action (an account is created from two places).
 ACTIONS_BY_CODE: dict[str, Action] = {a.code: a for a in (*ACTIONS.values(), *BACKGROUND_ACTIONS, UNKNOWN)}

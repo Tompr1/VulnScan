@@ -158,6 +158,8 @@ CORPS = {
     ("PATCH", "/reports/templates/{tpl_id}"): {"name": "pirate"},
     ("PUT", "/assets/{asset_id}/device"): {"target": "10.10.0.5", "vendor": "fortinet", "kind": "firewall"},
     ("POST", "/assets/devices/{network_device_id}/host-key"): {"fingerprint": EMPREINTE_DU_VOISIN},
+    ("POST", "/assets/devices/check"): {"device_ids": [V.equipement]},
+    ("PUT", "/assets/devices/schedule"): {"device_ids": [V.equipement], "read_every_days": 1},
     ("PUT", "/inventory/connections/{connection_id}"): {"name": "pirate"},
     ("PATCH", "/access/clients/{client_id}"): {"name": "pirate"},
     ("PATCH", "/access/client-groups/{group_id}"): {"name": "pirate", "client_ids": [CLIENT]},
