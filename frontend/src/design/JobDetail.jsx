@@ -3,6 +3,7 @@ import { Icons, Sev, Risk, Status, Prio } from "./icons.jsx";
 import { scanApi, aiApi, businessContextApi, canEdit } from "../api.js";
 import { parseProgress } from "./Jobs.jsx";
 import { ReportPreviewModal } from "./Assets.jsx";
+import { scanTypeLabel } from "./assetsModel.js";
 
 export function adaptFinding(f, target) {
   return {
@@ -83,7 +84,7 @@ export function JobDetail({ job: jobProp, back, openDrawer }) {
           </div>
           <h1>{job.target}</h1>
           <div className="sub">
-            {job.scan_type} scan
+            {scanTypeLabel(job.scan_type)} scan
             {job.runs_on === "probe" && <> · on probe {job.probe_name || "(removed)"}</>}
             {job.created_by && <> · by {job.created_by}</>}
             {job.created_at && <> · started {new Date(job.created_at).toLocaleString("en-US", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}</>}

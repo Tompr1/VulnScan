@@ -1,0 +1,10 @@
+{
+ "source": "ytti/oxidized spec/model/data/fortios#FortiSwitch124F_8.0.1#simulation.yaml",
+ "greeting": "example-fsw01 # ",
+ "dialogue": [
+  [
+   "get system status\n",
+   "get system status\r\r\nVersion: FortiSwitch-124F v8.0.1,build0069,260728 (GA)\r\nSerial-Number: S124FNTF00000000\r\nFirmware Signature: valid(1)\r\nBoot: N/A\r\nBIOS version: 04000008\r\nSystem Part-Number: P25474-03\r\nBurn in MAC: d4:b4:c0:00:00:01\r\nHostname: example-fsw01\r\nSecurity mode: none\r\nSecurity level: high\r\nDistribution: International (r)\r\nBranch point: 069 \r\nSystem time: Thu Nov 12 16:11:36 2026\r\nPrivate Data Encryption : Disabled \r\n\n\r\n\nexample-fsw01 # "
+  ]
+ ]
+}

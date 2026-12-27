@@ -10,7 +10,9 @@ ProbeAgent — runs the client's jobs the platform hands to this probe.
         the platform's answer may say "stop"
       keep the report on disk, send it, delete it once accepted
 
-One job at a time. Credentials come with the job and stay in memory; only
+One job at a time, except the connection tests of network devices: someone
+waits for their answer, so they are also taken while a job runs.
+Credentials come with the job and stay in memory; only
 reports (findings, no secrets) are written to disk, readable by the probe's
 user only, so a restart or a network cut does not lose a finished scan.
 """
@@ -21,12 +23,16 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from app.core.host_discovery import NotPrivateNetworkError, discover_hosts, parse_private_network
 from app.discovery.assignment import CANCELLED, DONE, FAILED, DiscoveryAssignment, DiscoveryReport
+from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport
+from app.network_devices.domain import Outcome
+from app.network_devices.ssh import run_check
 from app.probe_agent.platform import JobGone, MessageRefused, PlatformClient, PlatformUnavailable, ProbeRejected
 from app.probe_agent.reference import RemoteReferenceData
 from app.scan_jobs.assignment import ScanAssignment, ScanReport
@@ -150,6 +156,8 @@ class ProbeAgent:
         keepalive_seconds: float = 60.0,
         discover: Discover = discover_hosts,
         clock: Callable[[], float] = time.monotonic,
+        check_device: Callable[[DeviceCheckAssignment], DeviceCheckReport] = run_check,
+        check_poll_seconds: float = 5.0,
     ) -> None:
         self._client = client
         self._reference = reference
@@ -161,6 +169,8 @@ class ProbeAgent:
         self._keepalive_seconds = keepalive_seconds
         self._discover = discover
         self._clock = clock
+        self._check_device = check_device
+        self._check_poll_seconds = check_poll_seconds
 
     async def run_forever(self, should_stop: Callable[[], bool] = lambda: False) -> None:
         """Until stopped, or until the platform rejects the probe
@@ -183,6 +193,9 @@ class ProbeAgent:
         assignment = await asyncio.to_thread(self._client.next_job, self._wait)
         if assignment is None:
             return False
+        if isinstance(assignment, DeviceCheckAssignment):
+            await self.check_device(assignment)
+            return True
         if isinstance(assignment, DiscoveryAssignment):
             logger.info("Discovery #%d of %s", assignment.discovery_id, assignment.network_range)
             report = await self.discover(assignment)
@@ -202,12 +215,8 @@ class ProbeAgent:
         progress = RemoteProgress(self._client, assignment.job_id)
         executors = self._executors(AllowlistPolicy.from_setting(assignment.allowlist), RemoteCancellation(progress))
         execution = ScanExecution(executors, self._reference)
-        # A plugin may run for minutes without progress: keep the probe shown online.
-        keepalive = asyncio.create_task(self._keep_alive())
-        try:
+        async with self._staying_available():
             report = await execution.execute(assignment, ThrottledProgressWriter(progress.write))
-        finally:
-            keepalive.cancel()
         logger.info("Job #%d finished: %s", assignment.job_id,
                     f"failed ({report.failure.error})" if report.failure else f"{len(report.findings)} findings")
         return report
@@ -241,16 +250,14 @@ class ProbeAgent:
                 state["out_of_time"] = True
             return state["stop"] or state["out_of_time"]
 
-        keepalive = asyncio.create_task(self._keep_alive())
         try:
-            hosts = await asyncio.to_thread(
-                self._discover, assignment.network, on_progress=on_progress, should_stop=should_stop,
-            )
+            async with self._staying_available():
+                hosts = await asyncio.to_thread(
+                    self._discover, assignment.network, on_progress=on_progress, should_stop=should_stop,
+                )
         except Exception as exc:  # noqa: BLE001 — the platform must hear about it
             logger.exception("Discovery #%d failed", discovery_id)
             return DiscoveryReport(discovery_id, FAILED, state["probed"], state["hosts"], f"Discovery failed on the probe: {exc}")
-        finally:
-            keepalive.cancel()
 
         if state["out_of_time"]:
             minutes = max(1, assignment.budget_seconds // 60)
@@ -279,6 +286,68 @@ class ProbeAgent:
                 "Ask the client to widen it."
             )
         return None
+
+    async def check_device(self, assignment: DeviceCheckAssignment) -> None:
+        """Tests the connection to a network device and says how it went. The
+        result is for someone waiting: it is not kept if it cannot be sent."""
+        logger.info("Connection test #%d of %s:%d", assignment.check_id, assignment.host, assignment.port)
+        refused = self._check_refusal(assignment)
+        if refused is not None:
+            report = DeviceCheckReport(assignment.check_id, Outcome.OUT_OF_SCOPE, refused)
+        else:
+            report = await asyncio.to_thread(self._check_device, assignment)
+        logger.info("Connection test #%d: %s", assignment.check_id, report.outcome.value)
+        try:
+            await asyncio.to_thread(self._client.device_check_report, report)
+        except (JobGone, MessageRefused, PlatformUnavailable) as exc:
+            logger.warning("Result of connection test #%d not taken by the platform: %s", assignment.check_id, exc)
+
+    def _check_refusal(self, assignment: DeviceCheckAssignment) -> str | None:
+        if assignment.allowlist is None:
+            return "The platform sent no allowlist for this test: a probe never connects without one."
+        policy = AllowlistPolicy.from_setting(assignment.allowlist)
+        try:
+            if not policy.allows_target(assignment.host, ScanType.INTERNAL):
+                return f"{assignment.host} is outside the client's allowed networks ({policy})."
+            if self._local is not None and not self._local.allows_target(assignment.host, ScanType.INTERNAL):
+                return (
+                    f"{assignment.host} is outside the scope the client set on its probe (local allowlist: "
+                    f"{self._local}). Ask the client to widen it."
+                )
+        except InvalidTargetError as exc:
+            return str(exc)
+        return None
+
+    @asynccontextmanager
+    async def _staying_available(self) -> AsyncIterator[None]:
+        """While a job runs, maybe for an hour: keep the probe shown online,
+        and take the connection tests people ask for."""
+        finished = asyncio.Event()
+        keepalive = asyncio.create_task(self._keep_alive())
+        checks = asyncio.create_task(self._take_checks(finished))
+        try:
+            yield
+        finally:
+            keepalive.cancel()
+            # Not cancelled: a test already taken must be answered.
+            finished.set()
+            await checks
+
+    async def _take_checks(self, finished: asyncio.Event) -> None:
+        while True:
+            try:
+                await asyncio.wait_for(finished.wait(), self._check_poll_seconds)
+                return
+            except TimeoutError:
+                pass
+            try:
+                assignment = await asyncio.to_thread(self._client.next_device_check)
+                if assignment is not None:
+                    await self.check_device(assignment)
+            except ProbeRejected:
+                return  # the job's own calls say it
+            except Exception as exc:  # noqa: BLE001 — never fail the job on a test
+                logger.warning("Connection tests not served: %s", exc)
 
     async def _keep_alive(self) -> None:
         while True:

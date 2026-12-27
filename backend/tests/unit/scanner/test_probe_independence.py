@@ -108,6 +108,8 @@ EXECUTION_SIDE = (
     "app.probe_agent.cli", "app.probe_agent.agent", "app.probe_agent.reference",
     # La découverte d'hôtes, que seule la sonde exécute.
     "app.discovery.assignment", "app.core.host_discovery",
+    # Le test de connexion d'un équipement réseau.
+    "app.network_devices.assignment", "app.network_devices.ssh",
 )
 
 

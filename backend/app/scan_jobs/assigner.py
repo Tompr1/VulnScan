@@ -17,7 +17,7 @@ from app.scan_jobs.outcome import JobFailure, unknown_scan_type
 from app.scan_jobs.repository import ScanJobSnapshot
 from app.scanner.allowlist import AllowlistSource
 from app.scanner.profile import ScanProfile
-from app.scanner.resources import CredentialVault
+from app.scanner.resources import CredentialVault, ScanCredential
 from app.scanner.target import ScanType
 
 # The credentials of one client, from its workspace id.
@@ -74,6 +74,11 @@ class JobAssigner:
     def allowlist_for(self, workspace_id: int) -> str | None:
         """The client's allowlist as sent to an executor (None: no source)."""
         return str(self._allowlists.policy_for(workspace_id)) if self._allowlists else None
+
+    def credential_for(self, workspace_id: int, credential_id: int) -> ScanCredential | None:
+        """One credential of the client, in clear. Raises
+        :class:`app.scanner.resources.CredentialError`."""
+        return self._credentials(workspace_id).get(credential_id)
 
     def assignment_for(self, job: ScanJobSnapshot, profile: ScanProfile) -> ScanAssignment:
         allowlist = self.allowlist_for(job.workspace_id)

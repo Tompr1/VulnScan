@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from app.discovery.assignment import KIND as DISCOVERY, DiscoveryAssignment, DiscoveryReport
+from app.network_devices.assignment import KIND as DEVICE_CHECK, DeviceCheckAssignment, DeviceCheckReport
 from app.scan_jobs.assignment import ScanAssignment, ScanReport
 
 API = "/probe/v1"
@@ -29,7 +30,7 @@ BUILD_HEADER = "X-Probe-Build"
 _LONG_POLL_MARGIN = 15.0
 _PRODUCTS_PER_LOOKUP = 5000
 # What this probe runs: the platform hands it nothing else.
-JOB_KINDS = "scan,discovery"
+JOB_KINDS = f"scan,discovery,{DEVICE_CHECK}"
 
 
 class PlatformError(Exception):
@@ -104,8 +105,9 @@ class PlatformClient:
 
     # ── Jobs ─────────────────────────────────────────────────────────────
 
-    def next_job(self, wait: int = 25) -> ScanAssignment | DiscoveryAssignment | None:
-        response = self._send("GET", "/jobs/next", params={"wait": wait, "kinds": JOB_KINDS},
+    def next_job(self, wait: int = 25,
+                 kinds: str = JOB_KINDS) -> ScanAssignment | DiscoveryAssignment | DeviceCheckAssignment | None:
+        response = self._send("GET", "/jobs/next", params={"wait": wait, "kinds": kinds},
                               timeout=wait + _LONG_POLL_MARGIN)
         if response.status_code == 204:
             return None
@@ -113,6 +115,8 @@ class PlatformClient:
         try:
             if data.get("kind") == DISCOVERY:
                 return DiscoveryAssignment.from_dict(data)
+            if data.get("kind") == DEVICE_CHECK:
+                return DeviceCheckAssignment.from_dict(data)
             return ScanAssignment.from_dict(data)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise PlatformUnavailable(f"Unreadable job from the platform: {exc}") from exc
@@ -131,6 +135,13 @@ class PlatformClient:
 
     def discovery_report(self, report: DiscoveryReport) -> None:
         self._call("POST", f"/discoveries/{report.discovery_id}/report", json=report.to_dict())
+
+    def next_device_check(self) -> DeviceCheckAssignment | None:
+        """A connection test waiting now, asked for while a scan runs."""
+        return self.next_job(wait=0, kinds=DEVICE_CHECK)
+
+    def device_check_report(self, report: DeviceCheckReport) -> None:
+        self._call("POST", f"/device-checks/{report.check_id}/report", json=report.to_dict())
 
     # ── Reference data ───────────────────────────────────────────────────
 

@@ -208,6 +208,115 @@ class AssetTarget(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class NetworkDevice(Base):
+    """A target that is a network device (firewall, switch…): how to sign in
+    to it over SSH, with the target's credential, and the host key people
+    approved for it (app.network_devices)."""
+
+    __tablename__ = "network_devices"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    target_id: Mapped[int] = mapped_column(ForeignKey("asset_targets.id", ondelete="CASCADE"), unique=True)
+    vendor: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    ssh_port: Mapped[int] = mapped_column(Integer, default=22)
+    host_key_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    host_key_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the probe also reads the configuration: an administrator's choice.
+    read_configuration: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Readings on a schedule (app.network_devices.unattended); None: never.
+    read_every_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class NetworkDeviceIdentity(Base):
+    """What a network device said it is, the last time it was read
+    (app.network_devices.identity)."""
+
+    __tablename__ = "network_device_identities"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), unique=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    # The operating system: app.network_devices.commands.Platform.
+    platform: Mapped[str] = mapped_column(String(32))
+    version: Mapped[str] = mapped_column(String(64))
+    build: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    serial_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # When it was read, not now.
+    uptime_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class NetworkDeviceVersion(Base):
+    """A version a network device ran, from its first to its last reading:
+    one row until the system, its version or the hardware changes."""
+
+    __tablename__ = "network_device_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(32))
+    version: Mapped[str] = mapped_column(String(64))
+    build: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    serial_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    first_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class NetworkDeviceConfiguration(Base):
+    """A configuration of a network device, its secrets masked by the probe,
+    from its first to its last reading (app.network_devices.configurations)."""
+
+    __tablename__ = "network_device_configurations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(32))
+    content_enc: Mapped[str] = mapped_column(Text)  # compressed, then encrypted
+    digest: Mapped[str] = mapped_column(String(64))  # of the masked text
+    line_count: Mapped[int] = mapped_column(Integer)
+    masked_count: Mapped[int] = mapped_column(Integer)
+    version: Mapped[str] = mapped_column(String(64))  # of the system, when it was read
+    # Set by the scan that follows the reading (app.network_devices.hardening).
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    gap_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    first_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DeviceCheck(Base):
+    """A connection test of a network device, which also reads its version,
+    run by the client's probe."""
+
+    __tablename__ = "device_checks"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    # queued | running | done
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The key the device showed, approved or not.
+    host_key_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    host_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    server_banner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Asked by a schedule or for several devices: nobody waits at the screen.
+    unattended: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Why the configuration was asked for and not read.
+    configuration_problem: Mapped[str | None] = mapped_column(Text, nullable=True)
+    probe_id: Mapped[int | None] = mapped_column(ForeignKey("probes.id", ondelete="SET NULL"), nullable=True)
+    # Who asked: the scan the reading leads to is theirs.
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class DiscoveryJob(Base):
     """A host discovery of a private network, run by the client's probe: the
     API only creates it, and the page follows its progress and its hosts as

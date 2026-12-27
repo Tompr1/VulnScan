@@ -1,0 +1,18 @@
+{
+ "source": "ytti/oxidized spec/model/data/aoscx#8325H_HL.10.15.1020#simulation.yaml",
+ "greeting": "Last login: 2025-08-26 22:24:39 from 185.93.156.19\nUser \"robot\" has logged in 12 times in the past 30 days\nxx-xxxx-sw01# ",
+ "dialogue": [
+  [
+   "no page\n",
+   "no page\nxx-xxxx-sw01# "
+  ],
+  [
+   "show version\n",
+   "show version\n-----------------------------------------------------------------------------\nAOS-CX\n(c) Copyright 2017-2025 Hewlett Packard Enterprise Development LP\n-----------------------------------------------------------------------------\nVersion      : HL.10.15.1020                                                 \nBuild Date   : 2025-05-10 00:59:04 UTC                                       \nBuild ID     : AOS-CX:HL.10.15.1020:b30077084728:202505100039                \nBuild SHA    : b3007708472845684815cecc555ec5813090390c                      \nHot Patches  :                                                               \nActive Image : secondary                     \n\nService OS Version : HL.01.16.0004                 \nBIOS Version       : HL-01-0007                    \nxx-xxxx-sw01# "
+  ],
+  [
+   "show system\n",
+   "show system\nHostname               : xx-xxxx-sw01                  \nSystem Description     : HL.10.15.1020                 \nSystem Contact         : xxx@isnic.is                  \nSystem Location        : ISNIC - Katrinartun           \n\nVendor                 : HPE ANW                       \nProduct Name           : S4B21A HPE ANW 8325H 18Y 4C BF 4Fs 2PS Sw\nChassis Serial Nbr     : TW00000000                    \nBase MAC Address       : 9c3708-000000                 \nAOS-CX Version         : HL.10.15.1020                 \n\nTime Zone              : UTC                           \n\nUp Time                : 10 weeks, 4 days, 11 hours, 58 minutes                      \nCPU Util (%)           : 1                             \nCPU Util (% avg 1 min) : 1                             \nCPU Util (% avg 5 min) : 1                             \nMemory Usage (%)       : 10                            \nxx-xxxx-sw01# "
+  ]
+ ]
+}

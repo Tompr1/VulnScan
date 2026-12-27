@@ -6,6 +6,10 @@ comparing its jobs: the fingerprints a completed scan reports that the
 previous completed scan did not (new), those it no longer reports (fixed),
 and since when each finding of the last scan has been seen.
 
+The scans of the machine from the network and those of the version it said it
+runs (network devices) look at different things: each is compared with the
+previous one of its own series, and the current state is the last of both.
+
 Pure functions over plain rows: the API (routes_assets.target_overview) reads
 the database and serializes.
 """
@@ -17,7 +21,10 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from app.scanner.target import ScanType
+
 SEVERITIES = ("critical", "high", "medium", "low", "info")
+NETWORK_DEVICE = ScanType.NETWORK_DEVICE.value
 
 
 @dataclass(frozen=True)
@@ -35,6 +42,7 @@ class TargetScan:
     status: str
     created_at: datetime | None
     findings: tuple[ScanFinding, ...] = ()
+    series: str = "scan"
 
 
 @dataclass(frozen=True)
@@ -52,7 +60,12 @@ class ScanSummary:
     new: int | None = None
     fixed: int | None = None
     baseline: bool = False
+    new_fingerprints: frozenset[str] = field(default_factory=frozenset)
     fixed_fingerprints: frozenset[str] = field(default_factory=frozenset)
+
+
+def series_of(scan_type: str | None) -> str:
+    return NETWORK_DEVICE if scan_type == NETWORK_DEVICE else "scan"
 
 
 def summarize(scans: list[TargetScan]) -> dict[int, ScanSummary]:
@@ -60,7 +73,7 @@ def summarize(scans: list[TargetScan]) -> dict[int, ScanSummary]:
     job id); only completed scans ("done") take part in the comparison: a
     failed or cancelled scan says nothing about what was fixed."""
     out: dict[int, ScanSummary] = {}
-    previous: set[str] | None = None
+    last: dict[str, set[str]] = {}  # by series
     for scan in _chronological(scans):
         counts = {severity: 0 for severity in SEVERITIES}
         priorities: dict[str, int] = {}
@@ -82,25 +95,50 @@ def summarize(scans: list[TargetScan]) -> dict[int, ScanSummary]:
             out[scan.job_id] = ScanSummary(**base)
             continue
         current = {f.fingerprint for f in scan.findings}
+        previous = last.get(scan.series)
         if previous is None:
             out[scan.job_id] = ScanSummary(**base, baseline=True)
         else:
-            fixed = frozenset(previous - current)
-            out[scan.job_id] = ScanSummary(**base, new=len(current - previous), fixed=len(fixed),
-                                           fixed_fingerprints=fixed)
-        previous = current
+            new, fixed = frozenset(current - previous), frozenset(previous - current)
+            out[scan.job_id] = ScanSummary(**base, new=len(new), fixed=len(fixed),
+                                           new_fingerprints=new, fixed_fingerprints=fixed)
+        last[scan.series] = current
     return out
 
 
-def last_completed(scans: list[TargetScan]) -> TargetScan | None:
-    """The most recent completed scan: the target's current state."""
-    done = [s for s in _chronological(scans) if s.status == "done"]
-    return done[-1] if done else None
+def last_completed(scans: list[TargetScan]) -> list[TargetScan]:
+    """The target's current state: the last completed scan of each series,
+    the most recent first."""
+    latest = {s.series: s for s in _chronological(scans) if s.status == "done"}
+    return _chronological(list(latest.values()))[::-1]
+
+
+def combined(summaries: list[ScanSummary]) -> ScanSummary:
+    """The current state as one summary, named after its most recent scan.
+    Raises ValueError without any."""
+    if not summaries:
+        raise ValueError("nothing to combine")
+    compared = [s for s in summaries if not s.baseline]
+    risks = [s.max_risk for s in summaries if s.max_risk is not None]
+    return ScanSummary(
+        job_id=summaries[0].job_id,
+        counts={severity: sum(s.counts[severity] for s in summaries) for severity in SEVERITIES},
+        total=sum(s.total for s in summaries),
+        kev=sum(s.kev for s in summaries),
+        max_risk=max(risks) if risks else None,
+        priorities={p: sum(s.priorities.get(p, 0) for s in summaries) for p in {p for s in summaries for p in s.priorities}},
+        new=sum(s.new or 0 for s in compared) if compared else None,
+        fixed=sum(s.fixed or 0 for s in compared) if compared else None,
+        baseline=not compared,
+        new_fingerprints=frozenset().union(*(s.new_fingerprints for s in compared)),
+        fixed_fingerprints=frozenset().union(*(s.fixed_fingerprints for s in compared)),
+    )
 
 
 def previous_completed(scans: list[TargetScan], job_id: int) -> TargetScan | None:
-    """The completed scan just before `job_id`."""
-    done = [s for s in _chronological(scans) if s.status == "done"]
+    """The completed scan of the same series just before `job_id`."""
+    series = next((s.series for s in scans if s.job_id == job_id), None)
+    done = [s for s in _chronological(scans) if s.status == "done" and s.series == series]
     for i, scan in enumerate(done):
         if scan.job_id == job_id:
             return done[i - 1] if i > 0 else None

@@ -847,6 +847,137 @@ API: `POST /analytics/discover`, `GET /analytics/discover/jobs[/{id}]`,
 
 ---
 
+## Network devices
+
+A target of the Assets can be declared a **network device** (Fortinet, HPE
+Aruba or Cisco; firewall, switch, router, wireless controller, access point) from its
+page: *Set up as network device*, with an SSH port and a credential. *Test
+connection* then checks, **from the client's probe**, that the platform will be
+able to sign in, and reads **what the device is**: operating system, version and
+build, model, serial number, host name, uptime. Each reading leads to a **scan of
+that version** (below). On request it also
+reads the **configuration** (below).
+
+- **The password only goes to an approved device.** The first test reads the
+  device's SSH host key and stops. Someone compares the fingerprint and approves
+  it; only then does the platform send the credential to the probe, which signs
+  in. If the key changes, the probe stops before signing in and the page
+  shows both keys. Changing the SSH port forgets the approved key.
+- **One sign-in attempt** per test (devices lock accounts after a few).
+- **Commands that only display**, taken from a closed list in the probe's own
+  code: the platform cannot make it send another one. What the device answers
+  stays on the probe; only the fields above leave the client's network, and the
+  configuration, without its secrets, when an administrator turned it on.
+- A read-only account is enough. What it may not read shows as *Not read*.
+- **Cisco:** the version needs no right, the configuration does. The probe never
+  types `enable`: the account must open a privileged session by itself (IOS and
+  IOS XE: `privilege 15`, or a TACACS+ profile limited to `show`; ASA: `aaa
+  authorization exec LOCAL auto-enable`; NX-OS: role `network-operator`). A
+  lower one sees a few lines of the configuration: it is refused, not scored.
+- Supported: FortiOS, FortiSwitchOS, AOS-CX, AOS-S (ProCurve), ArubaOS, Aruba
+  Instant, HPE Comware, Cisco IOS, IOS XE, NX-OS and ASA (not IOS XR, Firepower
+  Threat Defense or Meraki). The system is detected: a wrong vendor in the settings is
+  reported, not followed.
+- The device must be a single address inside the client's allowed networks, and
+  inside the probe's own `--local-allowlist`.
+- A probe takes a test within a few seconds, even during a scan. A test no probe
+  takes ends after 90 s: probes older than this feature do not run them, **update
+  the probe first**.
+- Analysts and admins set up, test and approve; each is in the activity log.
+
+**Configuration.** Off by default. An administrator of the client turns it on per device
+(*Settings → Also read the configuration*); each reading of the device then brings it too.
+
+- **Secrets are masked on the probe**, before the configuration leaves the client's
+  network: passwords and their hashes, shared keys, SNMP communities, private keys and
+  certificates, webhook addresses. When in doubt it masks. The platform masks again on arrival.
+  Free text (a comment, a banner) is only masked where it looks like a secret: do not
+  write passwords there. An SNMP community left at `public` or `private` shows as
+  `<masked:default>`.
+- **The last 10 different configurations** are kept, encrypted with `SECRET_KEY`. An
+  unchanged one only moves its date. *What changed* compares one with the one before; a
+  changed password does not show.
+- **Administrators of the client only** can read them; each viewing is in the activity log.
+  They are in no report, and are **never given to the AI**. The findings drawn from them
+  (below) say which gap, never where: no interface, account or policy is named there.
+- Turning it off stops the readings and keeps the copies; removing the network device
+  settings deletes them.
+- A FortiGate gives what differs from its factory settings (`show`). An account that may
+  not see the configuration still gives the version, and the page says why.
+- Limits: 8 MB and 4 minutes. Beyond, nothing is kept rather than half a configuration.
+
+**Score and gaps.** The scan that follows a reading also checks the configuration kept,
+gives it a score from A to F, and reports each gap as a finding with the commands that fix it.
+
+- A gap costs 50 points (critical), 20 (high), 8 (medium) or 3 (low), out of 100. A high one
+  never leaves better than C, a critical one never better than E. A from 90, B from 75, C from
+  60, D from 45, E from 30. The score is about the configuration only, not the CVEs.
+- What is checked: administration in clear text (Telnet, HTTP), who can reach it, idle
+  sessions, password policy, SNMP (default or writable communities, v1/v2c), remote logs, clock,
+  warning banner. On FortiOS also: administration from the Internet, second factor, open
+  or unlogged policies, uninspected Internet traffic, VPN encryption, SSL VPN. On Aruba
+  wireless: weak or open Wi-Fi networks. On Cisco: password storage, SSH version 1, Smart
+  Install, VPN encryption; on ASA also administration and open policies on the Internet side
+  (interfaces of security level 0). After the CIS benchmarks and the vendors' guides.
+- **Devices only show what differs from their factory settings.** When that does not settle a
+  point (an account with limited rights, a factory value that changed between versions), it
+  is *not checked*, does not count, and the scan says so. No score when over half is unknown.
+- *Administration from the Internet* on FortiOS needs the interface to have the role **WAN**.
+  Local-in policies are not taken into account.
+- The letter and the number of gaps show to everyone; *Diagnosis*, which names the places, to
+  administrators.
+
+**Version checks.** The platform's worker compares the version read with published
+data; the device is not contacted again. The scan (type `network_device`) reports:
+
+| Finding | Severity | Source |
+|---|---|---|
+| Known vulnerabilities of the version, in one finding (the fix is one update) | highest CVSS; critical when one is in CISA KEV | NVD catalog, CISA KEV |
+| Release no longer supported | high | endoflife.date, **FortiOS and Cisco IOS XE only** |
+| Support ending within 180 days | low | endoflife.date, **FortiOS and Cisco IOS XE only** |
+| Gaps in the configuration, one finding each | critical to low | the last configuration read, when turned on |
+| What could not be checked | info | |
+
+- CVEs are matched **from the version alone**, as NVD does: some may concern a model or
+  a feature the device does not use.
+- **HPE Comware**: no CVE matching (NVD does not say which releases are affected).
+  **Aruba, FortiSwitchOS, Comware, Cisco IOS, NX-OS, ASA**: no public source gives their end of support. The
+  scan says so rather than staying silent.
+- **Cisco**: NVD lists most affected releases one by one, letters included (15.2(7)E3, 17.9.4a). A
+  release it has not listed yet shows no CVE: see also Cisco's own *Software Checker*.
+- *Re-scan* on such a job checks the last version read against today's data. To read the
+  device again, use *Read device* on its page.
+- The findings are never sent to the AI automatically.
+- On the page of the target, these findings add to those of its network scans; one
+  never marks the other's as fixed. The card lists the previous versions.
+
+**All the devices together.** *Assets → Network devices* lists every network device of the
+client, the most urgent first: version, support, known CVEs, what to fix, configuration
+score, last and next reading. It filters what needs attention, and acts on the rows selected.
+
+- *Read selected* asks the probe for all of them; it reads them **one after the other**, after
+  the tests people wait for on a page. One not taken within 2 hours is given up. Devices
+  without a credential or an approved SSH key are named and left out.
+- *Read automatically*: every day, week or 30 days, **from the last successful reading**;
+  also in the settings of each device. A reading that fails is tried again the next day, with
+  one sign-in attempt; while the probe is offline, every hour. Each reading makes a scan, so
+  the integrations that ask for finished scans hear of each one.
+- *Download report* (PDF, Excel, CSV): the state of each device, then what to fix, the same
+  gap told once with every device concerned. Made from the findings, with no part of a
+  configuration. The Reports page still has the report of each scan.
+
+The closed list, per operating system, is in
+`backend/app/network_devices/commands.py`; `drivers.py` says which of them are sent
+today.
+
+API: `GET /assets/devices`, `POST /assets/devices/check`, `PUT /assets/devices/schedule`,
+`GET /assets/devices/report`, `GET|PUT /assets/{id}/device`, `GET|DELETE /assets/devices/{id}`,
+`POST /assets/devices/{id}/check`, `POST /assets/devices/{id}/host-key`,
+`GET /assets/devices/{id}/configurations[/{configuration}[/changes|/assessment]]`. Code:
+`backend/app/network_devices/`.
+
+---
+
 ## Device inventory (Microsoft Intune, osquery agents)
 
 `/inventory` collects devices (Windows, macOS, iOS/iPadOS, Android, Linux) and

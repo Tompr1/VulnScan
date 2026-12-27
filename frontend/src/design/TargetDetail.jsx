@@ -8,6 +8,7 @@ import { assetsApi, canEdit } from "../api.js";
 import { NewScanModal } from "./Assets.jsx";
 import { adaptFinding } from "./JobDetail.jsx";
 import { ContextChips, ContextSummary } from "./BusinessContext.jsx";
+import { NetworkDeviceCard, NetworkDeviceModal, useNetworkDevice } from "./NetworkDevice.jsx";
 import { age, formatDuration, scanTrend, severityParts } from "./assetsModel.js";
 
 const SEV_COLOR = {
@@ -30,6 +31,8 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
   const [tab, setTab] = useState("scans");
   const [scanning, setScanning] = useState(false);
   const [sev, setSev] = useState("");
+  const [settingUp, setSettingUp] = useState(false);
+  const network = useNetworkDevice(assetId, target);
 
   const refresh = useCallback(async () => {
     // The folder names the way back, even when the machine cannot be shown.
@@ -43,17 +46,28 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
   useEffect(() => { setData(null); refresh(); }, [refresh]);
   useEffect(() => { if (data) onLoaded?.(data.target, data.name || data.target, folder); }, [data, folder, onLoaded]);
 
+  // A device just read has a new scan: the checks of its version.
+  const readAt = network.device?.identity?.read_at;
+  const lastRead = useRef(undefined);
+  useEffect(() => {
+    if (!network.loaded) { lastRead.current = undefined; return; }
+    if (lastRead.current !== undefined && readAt && readAt !== lastRead.current) refresh();
+    lastRead.current = readAt ?? null;
+  }, [network.loaded, readAt, refresh]);
+
   // Follow a scan in progress.
   const active = data?.summary?.active > 0;
+  const reloadDevice = network.reload;
+  useEffect(() => { if (!active) reloadDevice(); }, [active, reloadDevice]);
   useEffect(() => {
     if (!active) return;
-    const t = setInterval(refresh, 8000);
+    const t = setInterval(refresh, 4000);
     return () => clearInterval(t);
   }, [active, refresh]);
 
   const trend = useMemo(() => scanTrend(data?.jobs, 15), [data]);
   const findings = useMemo(() => (data?.findings || []).map(f => ({
-    ...adaptFinding(f, data.target), firstSeen: f.first_seen_at, seenIn: f.seen_in,
+    ...adaptFinding(f, data.target), firstSeen: f.first_seen_at, seenIn: f.seen_in, isNew: f.is_new,
   })), [data]);
 
   if (error && !data) {
@@ -70,7 +84,7 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
 
   const cur = data.current;
   const counts = cur?.findings || {};
-  const newOnes = cur && !cur.baseline ? findings.filter(f => f.seenIn === 1) : [];
+  const newOnes = cur && !cur.baseline ? findings.filter(f => f.isNew) : [];
   const shown = sev ? findings.filter(f => f.severity === sev) : findings;
 
   return (
@@ -94,6 +108,9 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
         </div>
         <div className="actions">
           {data.target_id != null && <ContextSummary kind="target" id={data.target_id} title={data.name || data.target} onChanged={refresh}/>}
+          {canEdit() && network.loaded && !network.device && (
+            <button className="btn" onClick={() => setSettingUp(true)} title="Firewall, switch…: sign in to it over SSH"><Icons.Settings size={14}/> Set up as network device</button>
+          )}
           <button className="btn" onClick={refresh}><Icons.Refresh size={14}/> Refresh</button>
           {canEdit() && <button className="btn btn-primary" onClick={() => setScanning(true)}><Icons.Play size={14}/> Scan now</button>}
         </div>
@@ -105,6 +122,8 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
           <Icons.Activity size={13} color="var(--brand)"/> {data.summary.active} scan{data.summary.active === 1 ? "" : "s"} in progress — this page refreshes on its own.
         </div>
       )}
+
+      {network.device && <NetworkDeviceCard key={network.device.id} device={network.device} setDevice={network.setDevice} edit={() => setSettingUp(true)}/>}
 
       <div className="grid-stat" style={{gridTemplateColumns: "repeat(6, 1fr)", marginBottom: 20}}>
         <div className="stat brand" style={{cursor: cur ? "pointer" : "default"}}
@@ -152,7 +171,7 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
           <div className="card-head">
             <div>
               <div className="card-title">Current exposure</div>
-              <div className="card-sub">{cur ? <>Scan <span className="mono">#{cur.job_id}</span></> : "No completed scan"}</div>
+              <div className="card-sub">{cur ? <>{cur.job_ids.length > 1 ? "Scans" : "Scan"} <span className="mono">{cur.job_ids.map(id => `#${id}`).join(" and ")}</span></> : "No completed scan"}</div>
             </div>
             {cur && <Risk score={cur.max_risk}/>}
           </div>
@@ -278,7 +297,7 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
                     <td><span className="mono" style={{color: "var(--brand-text)"}}>#{j.id}</span></td>
                     <td className="muted" style={{fontSize: 12, whiteSpace: "nowrap"}}>{when(j.created_at)}</td>
                     <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.asset_name || "—"}</td>
-                    <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.profile_name || (j.profile_id ? `#${j.profile_id}` : "—")}</td>
+                    <td style={{fontSize: 12.5, color: "var(--text-2)"}}>{j.profile_name || (j.profile_id ? `#${j.profile_id}` : j.scan_type === "network_device" ? "Device checks" : "—")}</td>
                     <td style={{fontSize: 12, color: "var(--text-2)"}}>{j.runs_on === "probe" ? (j.probe_name || "probe") : "platform"}</td>
                     <td><Status s={j.status}/></td>
                     <td className="mono muted" style={{fontSize: 12, whiteSpace: "nowrap"}}>{formatDuration(j.duration_s)}</td>
@@ -321,6 +340,11 @@ export function TargetDetail({ assetId, target, back, openJob, openDrawer, onLoa
         </div>
       </div>
 
+      {settingUp && (
+        <NetworkDeviceModal assetId={assetId} target={target} device={network.device} vendors={network.vendors} kinds={network.kinds}
+                            close={() => setSettingUp(false)}
+                            onSaved={(device) => { network.setDevice(device); setSettingUp(false); refresh(); }}/>
+      )}
       {scanning && (
         <NewScanModal close={() => setScanning(false)} preselectedAsset={folder || undefined} initialTarget={data.target}
                       onCreated={() => { setScanning(false); setTab("scans"); refresh(); }}/>

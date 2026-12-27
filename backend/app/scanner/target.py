@@ -15,6 +15,7 @@ class ScanType(StrEnum):
     API = "api"
     IAC = "iac"
     INVENTORY = "inventory"  # device inventory from a fleet manager (Intune…)
+    NETWORK_DEVICE = "network_device"  # what a firewall or a switch said it runs
 
     @classmethod
     def parse(cls, raw: str | None, default: ScanType | None = None) -> ScanType:
@@ -26,7 +27,8 @@ class ScanType(StrEnum):
     @property
     def requires_profile(self) -> bool:
         """Network scans run the plugins a scan profile selects; API and IaC
-        scans are driven by an uploaded document, inventory by a connection."""
+        scans are driven by an uploaded document, inventory by a connection,
+        network device ones by what the probe read on the device."""
         return self in (ScanType.INTERNAL, ScanType.EXTERNAL)
 
 

@@ -1,0 +1,10 @@
+{
+ "source": "ytti/oxidized spec/model/data/fortios#FMG-VM64_7.4.6#simulation.yaml",
+ "greeting": "FortiMgr2 # ",
+ "dialogue": [
+  [
+   "get system status\n",
+   "get system status\r\r\nPlatform Type                   : FMG-VM64\r\nPlatform Full Name              : FortiManager-VM64\r\nVersion                         : v7.4.6-build2588 241218 (GA.M)\r\nSerial Number                   : FMG-VMTM20000000\r\nBIOS version                    : 04000002\r\nHostname                        : FortiMgr2\r\nMax Number of Admin Domains     : 10\r\nMax Number of Device Groups     : 10\r\nAdmin Domain Configuration      : Enabled\r\nFIPS Mode                       : Disabled\r\nHA Mode                         : Stand Alone\r\nBranch Point                    : 2588\r\nRelease Version Information     : GA.M\r\nCurrent Time                    : Thu Feb 12 12:42:42 CET 2026\r\nDaylight Time Saving            : Yes\r\nTime Zone                       : (GMT+1:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna.\r\nx86-64 Applications             : Yes\r\nDisk Usage                      : Free 442.42GB, Total 490.12GB\r\nFile System                     : Ext4\r\nLicense Status                  : Valid\r\nImage Signature                 : Image is GA Certified\r\n\r\nFortiMgr2 # "
+  ]
+ ]
+}

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 from app.scan_jobs.target_history import (
-    OpenService, ScanFinding, TargetScan, first_seen, last_completed, open_services, previous_completed, summarize,
+    OpenService, ScanFinding, TargetScan, combined, first_seen, last_completed, open_services, previous_completed, summarize,
 )
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
@@ -45,10 +45,32 @@ def test_a_scan_counts_its_findings_by_severity_kev_risk_and_priority():
 def test_the_current_state_is_the_last_completed_scan():
     scans = [scan(1, 0, "done", f("a")), scan(2, 1, "done", f("b")), scan(3, 2, "running")]
 
-    assert last_completed(scans).job_id == 2
+    assert [s.job_id for s in last_completed(scans)] == [2]
     assert previous_completed(scans, 2).job_id == 1
     assert previous_completed(scans, 1) is None
-    assert last_completed([scan(4, 0, "failed")]) is None
+    assert last_completed([scan(4, 0, "failed")]) == []
+
+
+def test_reading_a_device_does_not_mark_the_network_findings_as_fixed():
+    def read(job_id, day, *findings):
+        return TargetScan(job_id, "done", T0 + timedelta(days=day), findings, "network_device")
+
+    scans = [scan(1, 0, "done", f("a")), scan(2, 1, "done", f("a"), f("b", "critical", 9.0, kev=True, priority="P1")),
+             read(3, 2, f("v1", "high", 7.0, priority="P1")), read(4, 3, f("v2", "low", 2.0))]
+    s = summarize(scans)
+
+    assert [c.job_id for c in last_completed(scans)] == [4, 2]
+    assert s[3].baseline and (s[4].new, s[4].fixed) == (1, 1)
+    assert previous_completed(scans, 4).job_id == 3 and previous_completed(scans, 3) is None
+
+    both = combined([s[4], s[2]])
+    assert (both.job_id, both.total, both.kev, both.max_risk, both.priorities) == (4, 3, 1, 9.0, {"P1": 1})
+    assert (both.new_fingerprints, both.fixed_fingerprints) == ({"v2", "b"}, {"v1"})
+
+    # Première lecture d'un équipement déjà scanné : rien n'est « nouveau ».
+    first = combined([s[3], s[2]])
+    assert (first.new, first.fixed, first.baseline) == (1, 0, False) and "v1" not in first.new_fingerprints
+    assert combined([s[1], s[3]]).baseline and combined([s[1], s[3]]).new is None
 
 
 def test_a_finding_is_dated_from_the_first_completed_scan_that_reported_it():

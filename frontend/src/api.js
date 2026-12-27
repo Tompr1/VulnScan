@@ -314,6 +314,27 @@ export const assetsApi = {
     api(`/assets/targets/overview?target=${encodeURIComponent(target)}${assetId != null ? `&asset_id=${assetId}` : ""}`),
 };
 
+// Targets that are network devices (firewall, switch…).
+export const networkDevicesApi = {
+  // Every device of the client.
+  list:      ()                 => api("/assets/devices"),
+  checkMany: (deviceIds)        => api("/assets/devices/check", { method: "POST", body: { device_ids: deviceIds } }),
+  schedule:  (deviceIds, days)  => api("/assets/devices/schedule", { method: "PUT", body: { device_ids: deviceIds, read_every_days: days } }),
+  report:    (format)           => downloadFile(`/assets/devices/report?format=${format}`, `network-devices.${format}`),
+  // One of them.
+  read:    (assetId, target) => api(`/assets/${assetId}/device?target=${encodeURIComponent(target)}`),
+  save:    (assetId, body)   => api(`/assets/${assetId}/device`, { method: "PUT", body }),
+  get:     (id)              => api(`/assets/devices/${id}`),
+  remove:  (id)              => api(`/assets/devices/${id}`, { method: "DELETE" }),
+  test:    (id)              => api(`/assets/devices/${id}/check`, { method: "POST" }),
+  approveKey: (id, fingerprint) => api(`/assets/devices/${id}/host-key`, { method: "POST", body: { fingerprint } }),
+  // Administrators only.
+  configurations: (id)       => api(`/assets/devices/${id}/configurations`),
+  configuration:  (id, configurationId) => api(`/assets/devices/${id}/configurations/${configurationId}`),
+  configurationAssessment: (id, configurationId) => api(`/assets/devices/${id}/configurations/${configurationId}/assessment`),
+  configurationChanges: (id, configurationId, since) => api(`/assets/devices/${id}/configurations/${configurationId}/changes?since=${since}`),
+};
+
 // ── Business context & priorities ───────────────────────────────────
 // kind: asset | target | device | account
 export const businessContextApi = {

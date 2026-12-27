@@ -148,12 +148,18 @@ export const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 /** The trend of a machine: its last `limit` completed scans, oldest first,
  * from the scans of /assets/targets/overview (newest first). */
 export function scanTrend(jobs, limit = 12) {
-  return (jobs || [])
-    .filter(j => j.status === "done")
+  const done = (jobs || []).filter(j => j.status === "done");
+  // Version checks of a network device look at something else: side by side
+  // with the scans, the bars would go up and down for no reason.
+  const scans = done.filter(j => j.scan_type !== "network_device");
+  return (scans.length ? scans : done)
     .slice(0, limit)
     .reverse()
     .map(j => ({ id: j.id, at: j.finished_at || j.created_at, counts: j.findings || {}, total: j.total || 0 }));
 }
+
+/** The scan type as people read it: "internal", "network device". */
+export const scanTypeLabel = (type) => (type || "internal").replace(/_/g, " ");
 
 /** "45 s", "3 min 20 s", "1 h 05"; "—" when unknown. */
 export function formatDuration(seconds) {

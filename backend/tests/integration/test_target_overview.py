@@ -106,6 +106,30 @@ def test_the_current_state_is_the_last_completed_scan(client):
                              {"port": 443, "protocol": "tcp", "service": None, "banner": None}]
 
 
+def test_a_network_device_adds_its_version_checks_to_its_scans(client, db):
+    lecture = job(6, 4)
+    lecture.scan_type, lecture.profile_id = "network_device", None
+    db.add_all([lecture, finding(30, 6, "fortios", "critical", 9.9, plugin_id="network_device.os_vulnerable")])
+    db.commit()
+
+    o = overview(client, asset_id=60)
+
+    assert (o["current"]["job_id"], o["current"]["job_ids"], o["current"]["total"]) == (6, [6, 3], 4)
+    assert (o["current"]["new"], o["current"]["fixed"], o["current"]["baseline"]) == (2, 1, False)
+    assert [(f["fingerprint"], f["is_new"]) for f in o["findings"]] == [
+        ("fortios", False), ("c", True), ("b", False), ("ports", True)]
+    assert [f["fingerprint"] for f in o["fixed_findings"]] == ["a"], "les constats réseau ne sont pas « corrigés »"
+    assert [s["port"] for s in o["services"]] == [22, 443]
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "processing", "analyzing"])
+def test_a_scan_whose_results_are_being_saved_is_still_followed(client, db, status):
+    db.add(job(21, 5, status, target="10.0.0.9"))
+    db.commit()
+
+    assert client.get("/assets/targets/overview", params={"target": "10.0.0.9"}).json()["summary"]["active"] == 1
+
+
 def test_the_machine_keeps_its_alias_folders_and_context(client):
     o = overview(client, asset_id=60)
 

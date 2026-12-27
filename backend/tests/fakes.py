@@ -442,6 +442,8 @@ class FakePlatform:
         self.fail: dict[str, list[Exception]] = {}
         self.progress_sent: list[tuple[int, dict]] = []
         self.reports: list[ScanReport] = []
+        self.device_checks: list = []  # handed out while a job runs
+        self.device_reports: list = []
         self.downloads: list[str] = []
         self.lookups: list[set] = []
         self.heartbeats = 0
@@ -458,6 +460,14 @@ class FakePlatform:
     def next_job(self, wait=25):
         self._maybe_fail("next_job")
         return self.jobs.pop(0) if self.jobs else None
+
+    def next_device_check(self):
+        self._maybe_fail("next_device_check")
+        return self.device_checks.pop(0) if self.device_checks else None
+
+    def device_check_report(self, report):
+        self._maybe_fail("device_check_report")
+        self.device_reports.append(report)
 
     def progress(self, job_id, document):
         self._maybe_fail("progress")

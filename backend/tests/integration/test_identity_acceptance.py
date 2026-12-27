@@ -186,7 +186,7 @@ def run_sync(api, session_factory, connection_id) -> tuple[int, SpyNotifier]:
             lambda: InventoryAudit(SqlInventoryRepository(sf), DeviceAuditor(default_rules()), lambda: load_reference_data(sf)),
             lambda: DirectoryCollector(sf),
             lambda: IdentityAudit(SqlIdentityAuditStore(sf), IdentityAuditor(default_account_rules(), default_directory_rules())),
-            lambda: LeakMonitor(sf), lambda: IdentityProtectionMonitor(sf),
+            lambda: LeakMonitor(sf), lambda: IdentityProtectionMonitor(sf), device_audit_factory=lambda: None,
         ),
         processor_factory=lambda job, profile: FindingProcessor(FindingFilterPolicy(), no_compliance),
         notifier=notifier, graph_factory=SpyGraph, ai_trigger=StubAiTrigger(),

@@ -41,6 +41,7 @@ from app.inventory.audit.rules import default_rules
 from app.inventory.audit.service import InventoryAudit
 from app.inventory.collector import InventoryCollector
 from app.inventory.repository import SqlAlertHistory, SqlInventoryRepository
+from app.network_devices.audit import NetworkDeviceAudit
 from app.scan_jobs.ai_trigger import SqlAutoAnalysisTrigger
 from app.scan_jobs.assignment import ScanReport
 from app.scan_jobs.executors import default_executors
@@ -155,6 +156,7 @@ def build_scan_job_runner() -> ScanJobRunner:
             build_scan_engine, lambda: InventoryCollector(SessionLocal), build_inventory_audit,
             lambda: DirectoryCollector(SessionLocal), build_identity_audit, lambda: LeakMonitor(SessionLocal),
             lambda: IdentityProtectionMonitor(SessionLocal),
+            device_audit_factory=lambda: NetworkDeviceAudit(SessionLocal, lambda: load_reference_data(SessionLocal)),
         ),
         processor_factory=partial(_build_finding_processor, repository, _open_cvss_enricher()),
         notifier=notifier,

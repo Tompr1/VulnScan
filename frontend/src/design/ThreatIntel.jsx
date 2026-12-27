@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Icons } from "./icons.jsx";
 import { threatIntelApi } from "../api.js";
+import { scanTypeLabel } from "./assetsModel.js";
 
 const SORT_OPTIONS = [
   { id: "threat_score", label: "Threat score"  },
@@ -608,7 +609,7 @@ function AffectedAssets({ cveId, openDevice, openJob, close }) {
             const name = device ? (p.device_name || `Device #${p.device_id}`) : (p.asset_name || p.target);
             const detail = device
               ? [p.platform, "device audit"].filter(Boolean).join(" · ")
-              : [p.asset_name ? p.target : null, p.scan_type ? `${p.scan_type} scan #${p.job_id}` : `scan #${p.job_id}`].filter(Boolean).join(" · ");
+              : [p.asset_name ? p.target : null, p.scan_type ? `${scanTypeLabel(p.scan_type)} scan #${p.job_id}` : `scan #${p.job_id}`].filter(Boolean).join(" · ");
             const titles = (p.findings || []).map(f => f.title);
             return (
               <button key={`${p.kind}-${p.device_id ?? p.target}`} type="button" onClick={() => open(p)}
