@@ -135,3 +135,11 @@ def test_une_erreur_gemini_est_rendue_lisible(api, monkeypatch):
 def test_lister_les_modeles_est_reserve_aux_admins(ouvrir):
     assert ouvrir(role="analyst").post("/ai/providers/gemini/models", json={"api_key": "k"}).status_code == 403
     assert ouvrir().post("/ai/providers/gemini/models", json={}).status_code == 400
+
+
+def test_un_mistral_s_ajoute_avec_une_cle_obligatoire(api):
+    body = {"provider_type": "mistral", "name": "Mistral", "model": "mistral-large-latest"}
+    assert api.post("/ai/providers", json=body).status_code == 400
+    assert api.post("/ai/providers", json={**body, "api_key": "cle"}).status_code == 200
+    listed = [p for p in api.get("/ai/providers").json()["providers"] if p["source"] == "db"]
+    assert [p["provider_type"] for p in listed] == ["mistral"]

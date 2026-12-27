@@ -32,7 +32,7 @@ def _redis():
 # AI Provider management
 # ─────────────────────────────────────────────────────────────────────────
 
-_VALID_PROVIDER_TYPES = {"openai", "claude_api", "gemini", "azure_openai", "openai_compat"}
+_VALID_PROVIDER_TYPES = {"openai", "claude_api", "gemini", "mistral", "azure_openai", "openai_compat"}
 
 # The OpenAI SDK appends the route itself, so `endpoint` must be the BASE url.
 # Pasting the full chat-completions URL from a provider's docs is an easy

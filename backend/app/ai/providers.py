@@ -1,5 +1,5 @@
 """
-AI Provider implementations — Azure OpenAI, Claude CLI, Claude API, Gemini
+AI Provider implementations — Azure OpenAI, Claude CLI, Claude API, Mistral, Gemini
 (app.ai.gemini, imported lazily: it builds on the classes below), and generic CLI/local-LLM providers auto-detected from the system PATH.
 Each provider wraps its respective API/CLI to provide a uniform generate() interface.
 """
@@ -229,6 +229,7 @@ class ClaudeAPIProvider(AiProvider):
 class OpenAIProvider(AiProvider):
     """OpenAI API (and OpenAI-compatible endpoints like Qwen, local LLMs)."""
     name = "openai"
+    label = "OpenAI"
 
     def __init__(self, api_key: str, model: str, base_url: str | None = None):
         from openai import OpenAI
@@ -238,9 +239,13 @@ class OpenAIProvider(AiProvider):
         self.client = OpenAI(**kwargs)
         self.model_name = model
 
+    def _answer_text(self, message) -> str:
+        """The answer in a reply, without any reasoning trace."""
+        return message.content or ""
+
     def generate(self, system_prompt: str, user_prompt: str,
                  max_tokens: int = 8192) -> AiResponse:
-        logger.info("OpenAI: sending request (model=%s)", self.model_name)
+        logger.info("%s: sending request (model=%s)", self.label, self.model_name)
 
         resp = self.client.chat.completions.create(
             model=self.model_name,
@@ -255,7 +260,7 @@ class OpenAIProvider(AiProvider):
 
         choice = resp.choices[0]
         message = choice.message
-        content = message.content or ""
+        content = self._answer_text(message)
         finish_reason = choice.finish_reason
         usage = resp.usage
         tokens = usage.total_tokens if usage else 0
@@ -274,15 +279,19 @@ class OpenAIProvider(AiProvider):
         served_model = getattr(resp, "model", "") or ""
 
         logger.info(
-            "OpenAI: received %d tokens (model=%s served=%s upstream=%s "
+            "%s: received %d tokens (model=%s served=%s upstream=%s "
             "finish_reason=%s prompt=%d completion=%d reasoning_tokens=%d "
             "reasoning_chars=%d content_chars=%d max_tokens=%d)",
-            tokens, self.model_name, served_model, upstream or "-", finish_reason,
+            self.label, tokens, self.model_name, served_model, upstream or "-", finish_reason,
             prompt_tokens, completion_tokens, reasoning_tokens, len(reasoning),
             len(content), max_tokens,
         )
         # A length-truncated answer is as unusable as an empty one: the JSON is
         # cut mid-object and parses to nothing, yet looks like a normal reply.
+        # "model_length" is Mistral's name for a full context window; it is
+        # reported as "length" so the engine does not retry it for nothing.
+        if finish_reason == "model_length":
+            finish_reason = "length"
         if not content.strip() or finish_reason == "length":
             what = "a truncated answer" if content.strip() else "an empty answer"
             raise EmptyResponseError(
@@ -302,6 +311,30 @@ class OpenAIProvider(AiProvider):
                 "served_model": served_model,
             },
         )
+
+
+MISTRAL_API_BASE = "https://api.mistral.ai/v1"
+
+
+class MistralProvider(OpenAIProvider):
+    """Mistral AI — its chat completions API follows the OpenAI format."""
+    name = "mistral"
+    label = "Mistral"
+
+    def __init__(self, api_key: str, model: str, base_url: str | None = None):
+        super().__init__(api_key=api_key, model=model,
+                         base_url=base_url or MISTRAL_API_BASE)
+
+    def _answer_text(self, message) -> str:
+        """With reasoning on, `content` is a list of "thinking" and "text"
+        chunks instead of a string: only the text ones are the answer."""
+        content = message.content
+        if isinstance(content, list):
+            return "".join(
+                c.get("text") or "" for c in content
+                if isinstance(c, dict) and c.get("type") == "text"
+            )
+        return content or ""
 
 
 # ── CLI auto-detection ─────────────────────────────────────────────────────
@@ -495,6 +528,11 @@ def get_provider_from_db_config(cfg) -> AiProvider:
             raise ValueError(f"Claude API provider '{cfg.name}' has no API key")
         return ClaudeAPIProvider(api_key=api_key, model=cfg.model)
 
+    elif pt == "mistral":
+        if not api_key:
+            raise ValueError(f"Mistral provider '{cfg.name}' has no API key")
+        return MistralProvider(api_key=api_key, model=cfg.model, base_url=cfg.endpoint or None)
+
     elif pt == "gemini":
         from app.ai.gemini import GeminiOptions, GeminiProvider
         if not api_key:
@@ -608,6 +646,14 @@ def get_provider(provider_name: str, workspace_id: int | None = None) -> AiProvi
             model=settings.GEMINI_MODEL,
             options=GeminiOptions(free_tier=settings.GEMINI_FREE_TIER,
                                   rpm=settings.GEMINI_RPM),
+        )
+
+    elif provider_name == "mistral":
+        if not settings.MISTRAL_API_KEY:
+            raise ValueError("Mistral not configured: set MISTRAL_API_KEY")
+        return MistralProvider(
+            api_key=settings.MISTRAL_API_KEY,
+            model=settings.MISTRAL_MODEL,
         )
 
     elif provider_name in ("openai", "openai_compat"):

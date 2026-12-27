@@ -504,7 +504,7 @@ class AiProviderConfig(Base):
     __tablename__ = "ai_provider_configs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
-    provider_type: Mapped[str] = mapped_column(String(50))       # openai | claude_api | gemini | azure_openai | openai_compat
+    provider_type: Mapped[str] = mapped_column(String(50))       # openai | claude_api | gemini | mistral | azure_openai | openai_compat
     name: Mapped[str] = mapped_column(String(100))               # Display name
     model: Mapped[str] = mapped_column(String(100))              # Model ID
     api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)  # Encrypted API key
@@ -519,7 +519,7 @@ class AiAnalysis(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), index=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("scan_jobs.id"), index=True)
-    provider: Mapped[str] = mapped_column(String(50))          # azure_openai | claude_cli | gemini
+    provider: Mapped[str] = mapped_column(String(50))          # azure_openai | claude_cli | gemini | mistral
     mode: Mapped[str] = mapped_column(String(50))              # validate | full | full_exploit
     status: Mapped[str] = mapped_column(String(50), default="queued")  # queued | running | done | failed
     progress_json: Mapped[str | None] = mapped_column(Text, nullable=True)
