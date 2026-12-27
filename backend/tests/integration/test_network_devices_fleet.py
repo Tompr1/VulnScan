@@ -36,7 +36,8 @@ def parc(db, workspace, session_factory, session_de, monkeypatch):
     """Trois équipements : 1 lu et approuvé, 2 approuvé mais jamais lu, 3 à approuver."""
     monkeypatch.setattr(settings, "ALLOWLIST", "")
     db.add_all([
-        models.Probe(id=40, workspace_id=1, name="sonde", status="active", last_seen_at=MAINTENANT, secret_hash="x"),
+        # Pas MAINTENANT, pris au chargement : en fin de longue suite, la sonde passerait pour hors ligne.
+        models.Probe(id=40, workspace_id=1, name="sonde", status="active", last_seen_at=datetime.now(timezone.utc), secret_hash="x"),
         models.Asset(id=70, workspace_id=1, name="Réseau"),
         models.Credential(id=30, workspace_id=1, name="lecture", username="audit", secret_enc=encrypt_str("mdp")),
         *(models.AssetTarget(id=80 + n, workspace_id=1, asset_id=70, target=f"10.0.0.{n}", credential_id=30) for n in (1, 2, 3)),
