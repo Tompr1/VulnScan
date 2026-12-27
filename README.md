@@ -43,7 +43,7 @@ v0cday is a self-hosted Risk-Based Vulnerability Management (RBVM) platform buil
 - **MSP multi-client** with per-client RBAC, per-client scan allowlist, audit log per account and client, full client deletion
 - **Remote scan probes** per client — outbound-only, enrolled with a one-time token, monitored (offline alerts, versions, history), updatable from Root
 - **Microsoft Intune device inventory** through an **Entra ID** application (Graph API, read-only)
-- **Multi-provider AI analysis** (Azure OpenAI, Claude CLI, Gemini) for finding validation, attack-chain analysis, and PoC generation — optionally two-staged, so exploit work is spent only on findings that survived validation
+- **Multi-provider AI analysis** (Azure OpenAI, Claude CLI, Gemini, Mistral) for finding validation, attack-chain analysis, and PoC generation — optionally two-staged, so exploit work is spent only on findings that survived validation
 - **Shared threat intelligence** (NVD full history, CVE.org, CISA KEV, EPSS, CMS-CVE, Compliance) — one copy for every client, refreshed by super admins
 - **Composite threat-score prioritization** beyond CVSS-only — uses EPSS percentile, KEV listing, and ransomware status
 - **Compliance mapping** to NIST 800-53, PCI DSS v4, CIS Controls v8, ISO 27001
@@ -586,6 +586,7 @@ v0cday integrates with multiple AI providers for intelligent vulnerability analy
 | **Azure OpenAI** | GPT-4o / GPT-4.1 | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` |
 | **Claude CLI** | Claude Opus / Sonnet | Install Claude Code on server + `CLAUDE_CLI_ENABLED=true` |
 | **Google Gemini** | Gemini Flash / Flash-Lite | `GEMINI_API_KEY`, or a key added in Settings > AI Providers |
+| **Mistral AI** | Mistral Large / Small | `MISTRAL_API_KEY`, or a key added in Settings > AI Providers |
 
 ### Google Gemini on the free tier
 
@@ -1300,6 +1301,8 @@ Platform update notices are no longer broadcast to clients' integrations.
 | `GEMINI_MODEL` | Gemini model of the server-wide key | `gemini-2.5-flash` |
 | `GEMINI_FREE_TIER` | Space calls for a free key | `true` |
 | `GEMINI_RPM` | Requests per minute allowed on the free tier | `5` |
+| `MISTRAL_API_KEY` | Mistral AI key | (optional) |
+| `MISTRAL_MODEL` | Mistral model of the server-wide key | `mistral-large-latest` |
 | `BACKEND_PORT` | API server port | `8888` |
 | `FRONTEND_PORT` | Web UI port | `5173` |
 

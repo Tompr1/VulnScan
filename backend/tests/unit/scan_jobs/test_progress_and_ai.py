@@ -58,6 +58,8 @@ async def test_le_journal_garde_une_ligne_par_plugin_avec_son_dernier_statut():
     [
         ("gemini", ["claude_cli"], "gemini"),
         ("", ["gemini", "claude_api"], "claude_api"),
+        ("", ["mistral", "gemini"], "gemini"),
+        ("", ["custom_llm", "mistral"], "mistral"),
         ("", ["custom_llm"], "custom_llm"),
         ("", [], None),
     ],

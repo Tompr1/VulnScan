@@ -319,6 +319,9 @@ fi
 if grep -q "^GEMINI_API_KEY=." "$ENV_FILE"; then
   green "   ✓ Gemini configured"
 fi
+if grep -q "^MISTRAL_API_KEY=." "$ENV_FILE"; then
+  green "   ✓ Mistral configured"
+fi
 
 # ── Install one-click updater service ────────────────────────────────────────
 UPDATER_SCRIPT="${ROOT_DIR}/scripts/install-updater.sh"

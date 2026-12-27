@@ -15,7 +15,7 @@ from app.scan_jobs.repository import SessionFactory
 
 logger = logging.getLogger(__name__)
 
-PROVIDER_PREFERENCE = ("claude_cli", "claude_api", "azure_openai", "gemini")
+PROVIDER_PREFERENCE = ("claude_cli", "claude_api", "azure_openai", "gemini", "mistral")
 DEFAULT_MODE = "validate"
 _ACTIVE_STATUSES = ("queued", "running")
 

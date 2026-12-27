@@ -1086,6 +1086,7 @@ const _AI_ADD_TYPES = {
   openai:       { label: "OpenAI",              icon: Icons.Cloud,    models: ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "o3-mini"] },
   claude_api:   { label: "Claude API",          icon: Icons.Brain,    models: ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"] },
   gemini:       { label: "Google Gemini", hint: "free tier available", icon: Icons.Sparkles, models: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"] },
+  mistral:      { label: "Mistral AI",          icon: Icons.Sparkles, models: ["mistral-large-latest", "mistral-small-latest"] },
   azure_openai: { label: "Azure OpenAI",        icon: Icons.Cloud,    models: [] },
   openai_compat:{ label: "OpenAI-Compatible",   icon: Icons.Server,   models: [] },
   openrouter:   { label: "OpenRouter",          icon: Icons.Layers,   models: ["anthropic/claude-sonnet-4.5", "openai/gpt-4o", "google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct", "deepseek/deepseek-chat"] },
@@ -1410,7 +1411,7 @@ function AddAIProviderModal({ close, onSaved }) {
           <div>
             <label className="form-label">API key {isLocal && <span style={{color: "var(--text-3)", fontWeight: 400}}>(optional — most local LLMs don't need one)</span>}</label>
             <div style={{display: "flex", gap: 6}}>
-              <input className="form-input" type="password" value={apiKey} onChange={e => { setApiKey(e.target.value); setGeminiModels(null); }} placeholder={isLocal ? "leave empty if not required" : isGemini ? "AIza..." : "sk-..."}/>
+              <input className="form-input" type="password" value={apiKey} onChange={e => { setApiKey(e.target.value); setGeminiModels(null); }} placeholder={isLocal ? "leave empty if not required" : isGemini ? "AIza..." : providerType === "mistral" ? "key from console.mistral.ai" : "sk-..."}/>
               {isGemini && (
                 <button className="btn btn-ghost btn-sm" onClick={loadModels} disabled={!apiKey || loadingModels} title="Checks the key and lists the models it can use (costs no quota)">
                   {loadingModels ? <Icons.Refresh size={11} className="spin"/> : <Icons.Refresh size={11}/>} Load models
