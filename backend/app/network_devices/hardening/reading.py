@@ -107,6 +107,56 @@ def _fortinet_parts(root: Block) -> list[tuple[str, Block]]:
     return parts
 
 
+# ── Sophos Firewall: what app.network_devices.api wrote ─────────────────────
+
+@dataclass
+class Setting:
+    name: str
+    text: str = ""
+    children: list[Setting] = field(default_factory=list)
+
+    def child(self, name: str) -> Setting | None:
+        return next((c for c in self.children if c.name == name), None)
+
+    def values(self, path: str) -> list[str]:
+        """The text of every setting at "A/B"."""
+        found = [self]
+        for name in path.split("/"):
+            found = [c for s in found for c in s.children if c.name == name]
+        return [s.text for s in found if s.text]
+
+    def get(self, path: str) -> str:
+        return next(iter(self.values(path)), "")
+
+
+class SophosConfig:
+    _LINE = re.compile(r"( *)([\w.-]+)(?:: (.*))?$")
+    _HIDDEN = re.compile(r"# Not read: (\w+)")
+
+    def __init__(self, text: str) -> None:
+        self._records: list[Setting] = []
+        self._hidden: set[str] = set()
+        above: list[Setting] = []
+        for line in text.split("\n"):
+            if hidden := self._HIDDEN.match(line):
+                self._hidden.add(hidden[1])
+            elif found := self._LINE.match(line):
+                setting, depth = Setting(found[2], found[3] or ""), len(found[1]) // 2
+                del above[depth:]
+                (above[-1].children if above else self._records).append(setting)
+                above.append(setting)
+
+    def all(self, entity: str) -> list[Setting]:
+        return [r for r in self._records if r.name == entity]
+
+    def one(self, entity: str) -> Setting:
+        """One that exists once; empty when it is not shown."""
+        return next(iter(self.all(entity)), Setting(entity))
+
+    def is_hidden(self, entity: str) -> bool:
+        return entity in self._hidden
+
+
 # ── The others: lines, under the one that opens their block ─────────────────
 
 @dataclass(frozen=True)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from app.cve.cpe import ANY, CpeMatch
+from app.cve.cpe import ANY, Cpe, CpeMatch
 
 VersionKey = tuple[int, ...]
 
@@ -48,11 +48,39 @@ def cisco_key(text: str | None) -> VersionKey | None:
     return tuple(parts)
 
 
+# Sophos Firewall. Its API only gives the release line: "22.0.x".
+_LINE = re.compile(r"(\d+\.\d+)\.x")
+_MAINTENANCE = re.compile(r"(?:mr|maintenance_release)[-_]?(\d+)")
+_MOST_MAINTENANCE = 25  # 17.5 went to 17
+
+
+def possible_keys(text: str | None, key_of: Callable[[str | None], VersionKey | None] = version_key) -> list[VersionKey]:
+    """Every version it may be: one, or each maintenance release of a line."""
+    line = _LINE.fullmatch((text or "").strip())
+    keys = [key_of(f"{line[1]}.{n}") for n in range(_MOST_MAINTENANCE + 1)] if line else [key_of(text)]
+    return [k for k in keys if k is not None]
+
+
+def sophos_names(cpe: Cpe, installed: VersionKey) -> bool:
+    """Whether NVD names this release: it writes 17.5.9 as "17.5", update
+    "maintenance_release9", and a whole line as "17.5" with any update."""
+    named = version_key(cpe.version)
+    if named is None:
+        return False
+    release, line = (*installed, 0, 0)[:3], (*named, 0, 0)[:3]
+    if maintenance := _MAINTENANCE.match(cpe.update):
+        return release == (*line[:2], int(maintenance[1]))
+    return release[:2] == line[:2] if cpe.update == ANY and cpe.version.count(".") == 1 else release == line
+
+
 def is_affected(match: CpeMatch, installed: VersionKey,
-                key_of: Callable[[str | None], VersionKey | None] = version_key) -> bool:
+                key_of: Callable[[str | None], VersionKey | None] = version_key,
+                names: Callable[[Cpe, VersionKey], bool] | None = None) -> bool:
     """Whether this NVD entry names the installed version. One naming no
     version at all cannot tell a fixed device from a vulnerable one: no."""
     versions = match.versions
+    if versions.is_unbounded and names is not None:
+        return names(match.cpe, installed)
     if versions.is_unbounded:
         return match.cpe.version not in (ANY, "-") and key_of(match.cpe.version) == installed
     for bound, holds in (

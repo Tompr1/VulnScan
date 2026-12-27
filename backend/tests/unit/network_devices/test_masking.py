@@ -284,6 +284,50 @@ bgp 65000
 ike keychain k
  pre-shared-key address 10.0.0.1 key cipher fuite
 ''',
+    Platform.SOPHOS_SFOS: '''
+AdminSettings
+  HostnameSettings
+    HostName: fw-siege
+  PasswordComplexitySettings
+    PasswordComplexityCheck: Enable
+    PasswordComplexity
+      MinimumPasswordLength: Enable
+      MinimumPasswordLengthValue: 12
+BackupRestore
+  ScheduleBackup
+    Password: fuite
+    EncryptionPassword: fuite avec espaces
+SNMPCommunity
+  Name: fuite
+  IPAddress: 10.0.0.5
+SNMPv3User
+  Username: sup
+  AuthenticationPassword: fuite
+  EncryptionPassword: fuite
+VPNIPSecConnection
+  Configuration
+    Name: site
+    AuthenticationType: PresharedKey
+    PresharedKey: fuite
+VPNProfile
+  Phase1
+    KeyLife: 3600
+  InboundEncryptionKey: fuite
+Hotfix
+  Token: fuite
+''',
+    Platform.SOPHOS_SWITCH: '''
+username luc password fuite privilege 15
+username marie password fuite
+enable password fuite
+snmp community index 1 name fuite security noAuthUser
+snmp community name fuite security noAuthUser
+snmp user sup auth sha fuite priv AES_CFB128 fuite
+radius-server host 10.0.0.2 key fuite
+tacacs-server host 10.0.0.3 key fuite
+ip telnet service
+cli exec-timeout 10
+''',
 }
 SECRETS[Platform.FORTISWITCH] = SECRETS[Platform.FORTIOS]
 SECRETS[Platform.CISCO_IOS] = SECRETS[Platform.CISCO_IOS_XE] = '''
@@ -449,6 +493,10 @@ CONSERVE = {
     Platform.CISCO_ASA: ["password encryption aes", "password-policy minimum-length 14", "ssh 10.0.0.0 255.0.0.0 inside",
                          "snmp-server host inside 10.0.0.6 version 3 sup", "authentication pre-share", "ssh timeout 10"],
 }
+CONSERVE[Platform.SOPHOS_SFOS] = [
+    "HostName: fw-siege", "PasswordComplexityCheck: Enable", "MinimumPasswordLengthValue: 12", "IPAddress: 10.0.0.5",
+    "Username: sup", "AuthenticationType: PresharedKey", "KeyLife: 3600"]
+CONSERVE[Platform.SOPHOS_SWITCH] = ["ip telnet service", "cli exec-timeout 10"]
 CONSERVE[Platform.CISCO_IOS_XE] = CONSERVE[Platform.CISCO_IOS]
 
 

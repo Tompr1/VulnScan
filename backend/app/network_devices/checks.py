@@ -30,7 +30,7 @@ from app.db import models
 from app.network_devices import configurations
 from app.network_devices.assignment import DeviceCheckAssignment, DeviceCheckReport
 from app.network_devices.commands import Platform
-from app.network_devices.domain import DeviceKind, HostKey, Outcome, Vendor, device_host
+from app.network_devices.domain import DeviceKind, HostKey, Outcome, Vendor, device_host, uses_api
 from app.network_devices.hardening.model import grade
 from app.network_devices.identity import DeviceIdentity
 from app.scan_jobs.assignment import NETWORK_DEVICE_KEY
@@ -75,6 +75,10 @@ def iso(moment: datetime | None) -> str | None:
 
 # ── User side ───────────────────────────────────────────────────────────────
 
+def over_api(device: models.NetworkDevice) -> bool:
+    return uses_api(Vendor(device.vendor), DeviceKind(device.kind), device.ssh_port)
+
+
 def device_of(db: Session, target_id: int) -> models.NetworkDevice | None:
     return db.query(models.NetworkDevice).filter(models.NetworkDevice.target_id == target_id).first()
 
@@ -83,7 +87,7 @@ def declare(db: Session, target: models.AssetTarget, vendor: Vendor, kind: Devic
             credential_id: int | None, read_configuration: bool | None = None) -> models.NetworkDevice:
     """Creates or updates the device of a target (committed by the caller).
     The approved host key belongs to an address and a port: another port
-    forgets it. Past tests spoke of the former settings: they go.
+    forgets it, as does going from SSH to HTTPS. Past tests spoke of the former settings: they go.
     ``read_configuration``: None leaves it as it is."""
     device = device_of(db, target.id)
     if device is None:
@@ -91,7 +95,7 @@ def declare(db: Session, target: models.AssetTarget, vendor: Vendor, kind: Devic
                                       vendor=vendor.value, kind=kind.value, ssh_port=ssh_port)
         db.add(device)
         db.flush()
-    elif device.ssh_port != ssh_port:
+    elif device.ssh_port != ssh_port or over_api(device) != uses_api(vendor, kind, ssh_port):
         _forget_key(device)
         _forget_identity(db, device)
     device.vendor, device.kind, device.ssh_port = vendor.value, kind.value, ssh_port
@@ -279,6 +283,7 @@ def serialize(db: Session, device: models.NetworkDevice, now: datetime) -> dict[
         "kind": device.kind,
         "kind_label": DeviceKind(device.kind).label,
         "ssh_port": device.ssh_port,
+        "api": over_api(device),
         "credential": {"id": credential.id, "name": credential.name, "username": credential.username} if credential else None,
         "host_key": {**key.to_dict(), "approved_at": iso(device.host_key_approved_at)} if key else None,
         "last_connected_at": iso(device.last_connected_at),
@@ -369,7 +374,7 @@ def claim(db: Session, workspace_id: int, probe_id: int, now: datetime, credenti
                 continue
         return DeviceCheckAssignment(check.id, workspace_id, device_host(target.target), device.ssh_port,
                                      allowlist, key, credential, Vendor(device.vendor),
-                                     read_configuration=device.read_configuration)
+                                     read_configuration=device.read_configuration, api=over_api(device))
     return None
 
 

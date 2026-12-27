@@ -20,6 +20,51 @@ const OUTCOMES = {
   error: { tone: "err", title: "Test failed", help: "" },
 };
 
+// A device read over HTTPS (Sophos Firewall) shows a certificate, not an SSH key.
+const API_OUTCOMES = {
+  host_key_unknown: { title: "Approve this device's certificate",
+    help: "Nothing was sent to the device yet. Compare this fingerprint with the certificate your browser shows on the firewall's administration page, opened from its own network, then approve it." },
+  host_key_changed: { title: "The certificate of this device changed", approve: "Replace the approved certificate",
+    help: "The probe stopped before sending the password. Expected after a certificate renewal, a replacement or a factory reset; otherwise another machine may be answering in its place." },
+  unreachable: { help: "Check the address, the port, and that the firewall accepts HTTPS from the probe (Administration > Device access)." },
+  not_ssh: { title: "No Sophos Firewall API on this port", help: "Use the port of the web administration, 4444 unless it was changed." },
+  session_refused: { title: "API access refused", help: "The API is off by default, and only answers the addresses it is given." },
+};
+const outcomeOf = (device) => {
+  const { outcome } = device.check;
+  return OUTCOMES[outcome] && { ...OUTCOMES[outcome], ...(device.api ? API_OUTCOMES[outcome] : null) };
+};
+
+/** What identifies a device before signing in. */
+export const keyName = (device) => (device?.api ? "certificate" : "SSH key");
+
+/** A certificate's SHA-256 as browsers write it (AB:CD:…); null for an SSH key. */
+export function certificateHex(hostKey) {
+  if (hostKey?.type !== "tls-certificate") return null;
+  const bytes = atob(hostKey.fingerprint.replace(/^SHA256:/, ""));
+  return [...bytes].map(c => c.charCodeAt(0).toString(16).padStart(2, "0").toUpperCase()).join(":");
+}
+
+const SFOS_API_PORT = 4444;
+
+/** The settings form after a change; a Sophos Firewall starts on its API. */
+export function changeForm(form, field, value) {
+  const next = { ...form, [field]: value };
+  const sophos = (f) => f.vendor === "sophos" && f.kind === "firewall";
+  if (sophos(next) !== sophos(form) && String(form.ssh_port) === String(sophos(next) ? 22 : SFOS_API_PORT)) {
+    next.ssh_port = sophos(next) ? SFOS_API_PORT : 22;
+  }
+  return next;
+}
+
+/** How the device is reached with these settings, and with which account. */
+export function accessHelp({ vendor, kind, ssh_port }) {
+  if (vendor !== "sophos" || kind !== "firewall") return "Use a read-only account of the device, saved in Configuration → Credentials with the kind SSH.";
+  return String(ssh_port).trim() === "22"
+    ? "SSH: exact version and hotfix, but no configuration. Only the account “admin” of the firewall can sign in this way."
+    : "API: configuration and score, but only the release line (22.0.x). Use an administrator with a read-only profile, and allow the probe's address in the API settings of the firewall. On port 22, SSH gives the exact version instead.";
+}
+
 export const isTesting = (device) => ["queued", "running"].includes(device?.check?.status);
 
 /** What the card says of the last connection test. */
@@ -34,7 +79,7 @@ export function checkSummary(device) {
   if (!check) return { tone: "idle", title: "Not tested yet", help: "Test the connection to check the address, the port and the credential." };
   // Signed in, but the version was not read: the detail says why.
   if (check.outcome === "connected" && check.detail) return { tone: "warn", title: "Connected, version not read", help: "" };
-  return OUTCOMES[check.outcome] || { tone: "err", title: check.outcome || "Test failed", help: "" };
+  return outcomeOf(device) || { tone: "err", title: check.outcome || "Test failed", help: "" };
 }
 
 /** The key to approve, or null when there is nothing to approve. */
@@ -85,7 +130,7 @@ export function pastVersions(device) {
 export function deviceBody(target, form, admin = false) {
   const text = String(form.ssh_port ?? "").trim();
   const port = Number(text);
-  if (!/^\d+$/.test(text) || port < 1 || port > 65535) throw new Error("SSH port: a number from 1 to 65535");
+  if (!/^\d+$/.test(text) || port < 1 || port > 65535) throw new Error("Port: a number from 1 to 65535");
   return {
     target, vendor: form.vendor, kind: form.kind, ssh_port: port,
     credential_id: form.credential_id ? Number(form.credential_id) : null,
@@ -134,9 +179,9 @@ export const READ_EVERY = [
 export function deviceState(d) {
   if (isTesting(d)) return { tone: "wait", text: d.check.status === "queued" ? "Waiting for the probe…" : "Being read…" };
   if (!d.has_credential) return { tone: "warn", text: "Choose a credential" };
-  if (d.check?.outcome === "host_key_changed") return { tone: "err", text: "Its SSH key changed" };
-  if (!d.key_approved) return { tone: "warn", text: d.check ? "Approve its SSH key" : "Test the connection" };
-  if (d.check && d.check.outcome !== "connected") return { tone: "err", text: `Last attempt: ${checkSummary(d).title.toLowerCase().replace("ssh", "SSH")}` };
+  if (d.check?.outcome === "host_key_changed") return { tone: "err", text: `Its ${keyName(d)} changed` };
+  if (!d.key_approved) return { tone: "warn", text: d.check ? `Approve its ${keyName(d)}` : "Test the connection" };
+  if (d.check && d.check.outcome !== "connected") return { tone: "err", text: `Last attempt: ${checkSummary(d).title.toLowerCase().replace("ssh", "SSH").replace("sophos firewall api", "Sophos Firewall API").replace("api access", "API access")}` };
   if (d.check?.detail) return { tone: "warn", text: "Connected, version not read" };
   if (d.check?.configuration_problem) return { tone: "warn", text: "Configuration not read" };
   return { tone: "ok", text: "" };

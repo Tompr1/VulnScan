@@ -31,7 +31,9 @@ Left out on purpose:
 - ``config system console`` (FortiOS): the only way to turn the pager off
   there, but it changes the configuration. The probe answers the pager;
 - ``more system:running-config`` (ASA): shows the keys that ``show
-  running-config`` hides; ``enable``: it takes a password, and the probe signs in once.
+  running-config`` hides; ``enable``: it takes a password, and the probe signs in once;
+- the Advanced Shell of a Sophos Firewall: a root shell. Of its menu, the probe only
+  opens the Device Console (app.network_devices.shell).
 """
 from __future__ import annotations
 
@@ -54,6 +56,8 @@ class Platform(StrEnum):
     CISCO_IOS_XE = "cisco_ios_xe"
     CISCO_NXOS = "cisco_nxos"
     CISCO_ASA = "cisco_asa"
+    SOPHOS_SFOS = "sophos_sfos"
+    SOPHOS_SWITCH = "sophos_switch"
 
     @property
     def label(self) -> str:
@@ -69,12 +73,16 @@ class Platform(StrEnum):
             Platform.CISCO_IOS_XE: "Cisco IOS XE",
             Platform.CISCO_NXOS: "Cisco NX-OS (Nexus)",
             Platform.CISCO_ASA: "Cisco ASA",
+            Platform.SOPHOS_SFOS: "Sophos Firewall (SFOS)",
+            Platform.SOPHOS_SWITCH: "Sophos Switch",
         }[self]
 
     @property
     def vendor(self) -> Vendor:
         if self in (Platform.FORTIOS, Platform.FORTISWITCH):
             return Vendor.FORTINET
+        if self in (Platform.SOPHOS_SFOS, Platform.SOPHOS_SWITCH):
+            return Vendor.SOPHOS
         return Vendor.CISCO if self.value.startswith("cisco_") else Vendor.HPE_ARUBA
 
 
@@ -373,6 +381,29 @@ _CISCO_ASA = CommandSet(
     ),
 )
 
+# Its configuration is not shown here: see app.network_devices.api.
+_SOPHOS_SFOS = CommandSet(
+    commands=(
+        *_group(_V, "system diagnostics show version-info"),
+        *_group(_H, u("system ha show details"), u("system diagnostics show disk"), u("system diagnostics show memory")),
+        *_group(_T, "system hotfix show", "system diagnostics show subsystem-info", u("system diagnostics show uptime")),
+    ),
+)
+
+# From Sophos's command guide. Turning its pager off is a change of the
+# configuration ("set cli pagination off"): the probe answers it.
+_SOPHOS_SWITCH = CommandSet(
+    pager=r"--MORE--",
+    commands=(
+        *_group(_V, "show system information"),
+        *_group(_H, "show interface sfp-info", "show system utilization"),
+        *_group(_C, "show current running-config"),
+        *_group(_T, "show telnet server", "show http server status", "show ip http secure server status",
+                "show ip http session-idle-timeout", "show ssh-configurations", "show logging-server", "show sntp status",
+                "show sntp clock", "show clock", "show users", "show privilege", "show ip interface", "show interfaces"),
+    ),
+)
+
 COMMAND_SETS: dict[Platform, CommandSet] = {
     Platform.FORTIOS: _FORTIOS,
     Platform.FORTISWITCH: _FORTISWITCH,
@@ -385,12 +416,15 @@ COMMAND_SETS: dict[Platform, CommandSet] = {
     Platform.CISCO_IOS_XE: _CISCO_IOS,
     Platform.CISCO_NXOS: _CISCO_NXOS,
     Platform.CISCO_ASA: _CISCO_ASA,
+    Platform.SOPHOS_SFOS: _SOPHOS_SFOS,
+    Platform.SOPHOS_SWITCH: _SOPHOS_SWITCH,
 }
 
 _DISPLAYS = {
     Vendor.FORTINET: re.compile(r"(get|show|diagnose)( [\w+-]+)*"),
     Vendor.HPE_ARUBA: re.compile(r"(show|display)( [\w-]+)+"),
     Vendor.CISCO: re.compile(r"show( [\w-]+)+"),
+    Vendor.SOPHOS: re.compile(r"(system (diagnostics|ha|hotfix) )?show( [\w-]+)*"),
 }
 # "diagnose" also changes things: only what ends on a display is accepted.
 _DIAGNOSE = re.compile(r"diagnose .*\b(list|status|versions|show|summary|disk|full)( \d+)?")

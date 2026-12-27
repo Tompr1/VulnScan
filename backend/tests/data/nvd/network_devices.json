@@ -404,5 +404,78 @@
     "cpe23": "cpe:2.3:o:cisco:ios:15.2\\(5\\)e:*:*:*:*:*:*:*"
    }
   ]
+ },
+ {
+  "cve": "CVE-2020-12271",
+  "summary": "A SQL injection issue was found in SFOS 17.0, 17.1, 17.5, and 18.0 before 2020-04-25 on Sophos XG Firewall devices, as exploited in the wild in April 2020. This",
+  "cvss": 9.8,
+  "severity": "critical",
+  "refs": [],
+  "matches": [
+   {
+    "cpe23": "cpe:2.3:o:sophos:sfos:17.0:*:*:*:*:*:*:*"
+   },
+   {
+    "cpe23": "cpe:2.3:o:sophos:sfos:17.1:*:*:*:*:*:*:*"
+   },
+   {
+    "cpe23": "cpe:2.3:o:sophos:sfos:17.5:*:*:*:*:*:*:*"
+   },
+   {
+    "cpe23": "cpe:2.3:o:sophos:sfos:18.0:*:*:*:*:*:*:*"
+   }
+  ]
+ },
+ {
+  "cve": "CVE-2022-1040",
+  "summary": "An authentication bypass vulnerability in the User Portal and Webadmin allows a remote attacker to execute code in Sophos Firewall version v18.5 MR3 and older.",
+  "cvss": 9.8,
+  "severity": "critical",
+  "refs": [],
+  "matches": [
+   {
+    "cpe23": "cpe:2.3:o:sophos:sfos:*:*:*:*:*:*:*:*",
+    "versionEndIncluding": "18.5.3"
+   }
+  ]
+ },
+ {
+  "cve": "CVE-2022-3236",
+  "summary": "A code injection vulnerability in the User Portal and Webadmin allows a remote attacker to execute code in Sophos Firewall version v19.0 MR1 and older.",
+  "cvss": 9.8,
+  "severity": "critical",
+  "refs": [],
+  "matches": [
+   {
+    "cpe23": "cpe:2.3:a:sophos:firewall:*:*:*:*:*:*:*:*",
+    "versionEndIncluding": "19.0.1"
+   }
+  ]
+ },
+ {
+  "cve": "CVE-2024-12728",
+  "summary": "A weak credentials vulnerability potentially allows privileged system access via SSH to Sophos Firewall older than version 20.0 MR3 (20.0.3).",
+  "cvss": 9.8,
+  "severity": "critical",
+  "refs": [],
+  "matches": [
+   {
+    "cpe23": "cpe:2.3:o:sophos:firewall_firmware:*:*:*:*:*:*:*:*",
+    "versionEndExcluding": "20.0.3"
+   }
+  ]
+ },
+ {
+  "cve": "CVE-2025-6704",
+  "summary": "An arbitrary file writing vulnerability in the Secure PDF eXchange (SPX) feature of Sophos Firewall versions older than 21.0 MR2 (21.0.2)\u00a0can lead to pre-auth r",
+  "cvss": 9.8,
+  "severity": "critical",
+  "refs": [],
+  "matches": [
+   {
+    "cpe23": "cpe:2.3:o:sophos:firewall_firmware:*:*:*:*:*:*:*:*",
+    "versionEndExcluding": "21.0.2"
+   }
+  ]
  }
 ]

@@ -57,6 +57,11 @@ def _announces(word: str) -> bool:
     return word not in _NOT_SECRET and bool(_SECRET.search(word)) and not _ABOUT.search(word)
 
 
+# Sophos Firewall: "PresharedKey: x", "EncryptionPassword: x".
+_SOPHOS_LINE = re.compile(r"(\s*)([\w.-]+): (.*)$")
+_SOPHOS_SECRET = re.compile(r"passw|passphrase|secret|psk|token|credential|community|hash|key\d*$|pin$", re.IGNORECASE)
+_SOPHOS_ABOUT = re.compile(r"length|complexity|autocreation", re.IGNORECASE)
+
 # Between the word and the secret: how it is written, whose it is.
 _QUALIFIERS = frozenset((
     "ciphertext plaintext cleartext hash hashed md5 sha sha1 sha224 sha256 sha384 sha512 cipher simple enc encrypted hex "
@@ -108,7 +113,10 @@ class _Masker:
     def run(self, text: str) -> Masked:
         text = _BLOCK.sub(self._hide, text)
         lines = text.split("\n")
-        lines = self._fortinet(lines) if self._platform.vendor is Vendor.FORTINET else self._words(lines)
+        if self._platform is Platform.SOPHOS_SFOS:
+            lines = self._sophos(lines)
+        else:
+            lines = self._fortinet(lines) if self._platform.vendor is Vendor.FORTINET else self._words(lines)
         return Masked("\n".join(self._free_text(line) for line in lines), self._count)
 
     def _hide(self, *_: object) -> str:
@@ -166,7 +174,22 @@ class _Masker:
             return True
         return _announces(name) and not _BGP_COMMUNITY.fullmatch(name)
 
-    # ── HPE Aruba, Cisco: "<word> … <secret> …" ──────────────────────────────
+    # ── Sophos Firewall: "<name>: <value>", under the kind of setting ───────
+
+    def _sophos(self, lines: list[str]) -> list[str]:
+        out, entity = [], ""
+        for line in lines:
+            if line[:1] != " ":
+                entity = line.partition(":")[0]
+            found = _SOPHOS_LINE.match(line)
+            if found and found[3] not in (*_MASKS, "Enable", "Disable"):
+                community = entity == "SNMPCommunity" and found[2] == "Name"  # its name is the password
+                if community or _SOPHOS_SECRET.search(found[2]) and not _SOPHOS_ABOUT.search(found[2]):
+                    line = f"{found[1]}{found[2]}: {self._value(found[3], community)}"
+            out.append(line)
+        return out
+
+    # ── HPE Aruba, Cisco, Sophos Switch: "<word> … <secret> …" ───────────────
 
     def _words(self, lines: list[str]) -> list[str]:
         out, awaited = [], False
@@ -207,6 +230,8 @@ class _Masker:
         if self._cisco and lowered[:2] == ["snmp-server", "community"]:  # then its rights and access list
             typed = len(words) > 3 and lowered[2] in _CISCO_TYPES and lowered[3] not in ("ro", "rw", "view", "group", "ipv6")
             return {3 if typed else 2}, False
+        if self._platform is Platform.SOPHOS_SWITCH and lowered[:2] == ["snmp", "community"]:  # index <x> name <x> security <user>
+            return {i for i in range(2, len(words)) if lowered[i - 1] in ("name", "index")} or set(range(2, len(words))), False
         first, hidden = lowered[0], set(self._by_position(lowered))
         armed = seen = named = awaited = False
         snmp_user = first.startswith("snmp") and any(w in ("user", "usm-user") for w in lowered)

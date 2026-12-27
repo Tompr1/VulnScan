@@ -6,6 +6,7 @@ back, through pagers, screen redraws and login messages.
     ProCurve   redraws the line with terminal codes, asks for a key at login
     FortiOS    pages its output, may ask to accept a banner, and its prompt
                changes with the context: "fw #", "fw (global) #"
+    Sophos     a firewall opens on a menu, whose choice 4 is its command line
     ArubaOS    marks pending changes in the prompt: "(wlc) *[mynode] #"
 """
 from __future__ import annotations
@@ -21,6 +22,9 @@ _NEW_LINE = re.compile(r"\x1b\[1M\x1b\[\??\d+(?:;\d+)*[A-Za-z]\x1b\[1L|\x1bE")
 _PAGER = re.compile(r"<?-{2,} ?more ?-{2,}>?|, next page: space, next line: enter, quit: control-c", re.IGNORECASE)
 _PRESS_KEY = re.compile(r"press any key to continue\s*$", re.IGNORECASE)
 _ACCEPT = re.compile(r"\(press 'a' to accept\):\s*$", re.IGNORECASE)
+# Chosen by its name, not by its place: "7" turns the firewall off.
+_MENU = re.compile(r"^\s*(\d)\.\s+Device Console\s*$.*Select Menu Number\s*\[[\d-]+\]\s*:\s*$",
+                   re.IGNORECASE | re.MULTILINE | re.DOTALL)
 _PROMPT = re.compile(r"^[(<\[]?(\w[\w.@:\-]*).{0,80}[#>$]$")
 
 # A device may cut its answer in pieces: a prompt counts once nothing follows it.
@@ -56,14 +60,16 @@ class DeviceShell:
         self._max_output = MAX_OUTPUT
         self.prompt = ""
         self.name: str | None = None
+        self._menu_left = False
         self._prompt_like = _PROMPT
         self._read()
         # A line of a login message may look like a prompt; the real one comes back.
         self._channel.sendall(b"\n")
         self._read()
         found = _PROMPT.match(self.prompt)
-        self.name = found[1]
-        self._prompt_like = re.compile(rf"^[(<\[]?{re.escape(self.name)}(?![\w.-]).{{0,80}}[#>$]$")
+        if not self._menu_left:  # its prompt is "console>", whatever the firewall's name
+            self.name = found[1]
+        self._prompt_like = re.compile(rf"^[(<\[]?{re.escape(found[1])}(?![\w.-]).{{0,80}}[#>$]$")
 
     def allow(self, total_seconds: float, max_output: int) -> None:
         """More time from now on, and longer answers."""
@@ -97,6 +103,8 @@ class DeviceShell:
             tail = _CODES.sub("", pending[-_TAIL:])
             key = (b" " if _PAGER.search(tail) else b"\n" if _PRESS_KEY.search(tail)
                    else b"a" if _ACCEPT.search(tail) else None)
+            if key is None and not self._menu_left and (menu := _MENU.search(plain(tail))):
+                key, self._menu_left = menu[1].encode() + b"\n", True
             if key is not None:
                 # Answered once: what asked for it must not be seen again.
                 done.append(pending)

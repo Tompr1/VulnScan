@@ -47,6 +47,7 @@ from app.scanner.client_allowlists import SqlClientAllowlists
 from app.scanner.sql_resources import SqlCredentialVault
 from app.scanner.target import ScanType
 from tests.fakes import SpyCancellationSignal, SpyGraph, SpyJobQueue, SpyNotifier, StubAiTrigger, no_compliance
+from tests.sophos_api import Certificat, SophosApi
 from tests.ssh_server import Console, SshServer
 
 pytestmark = pytest.mark.integration
@@ -705,3 +706,40 @@ def test_un_rapport_incoherent_est_refuse(banc, db, rapport):
 
     assert reponse.status_code == 422
     assert banc.lire()["check"]["status"] == "running"
+
+
+# ── Sophos Firewall, par son API ────────────────────────────────────────────
+
+def test_un_pare_feu_sophos_de_l_approbation_a_la_configuration(banc, db, tmp_path):
+    certificat = Certificat(tmp_path)
+    reglages = {"AdminSettings": "<AdminSettings><HostnameSettings><HostName>fw-siege</HostName></HostnameSettings><LoginSecurity>"
+                                 "<LogoutSession>10</LogoutSession></LoginSecurity></AdminSettings>",
+                "SNMPCommunity": "<SNMPCommunity><Name>fuite</Name></SNMPCommunity>"}
+    with SophosApi(certificat, reglages) as fw:
+        device = banc.declarer(vendor="sophos", ssh_port=fw.port, read_configuration=True).json()
+        assert device["api"] is True
+        banc.tester(device["id"])
+        banc.sonde()
+        vu = banc.lire()
+        assert (vu["check"]["outcome"], vu["check"]["host_key"]) == ("host_key_unknown", certificat.empreinte.to_dict())
+        assert fw.recues == []
+
+        assert banc.approuver(device["id"], certificat.empreinte.fingerprint).status_code == 200
+        banc.tester(device["id"])
+        banc.sonde()
+
+    lu = banc.lire()
+    assert (lu["check"]["outcome"], lu["identity"]["version"], lu["identity"]["hostname"]) == ("connected", "22.0.x", "fw-siege")
+    assert len(configurations_de(banc).json()) == 1 and "fuite" not in configurations_de(banc).text
+    assert {r["secret"] for r in fw.recues} == {"bon-mdp"}
+
+    # Passer en SSH change ce qui identifie l'équipement : à approuver de nouveau.
+    ssh = banc.declarer(vendor="sophos", ssh_port=22).json()
+    assert (ssh["api"], ssh["host_key"], ssh["identity"]) == (False, None, None)
+
+
+def test_changer_de_type_au_meme_port_oublie_le_certificat(banc, db):
+    banc.declarer(vendor="sophos", ssh_port=4444)
+    approuver_directement(db)
+    assert banc.declarer(vendor="sophos", ssh_port=4444).json()["host_key"]
+    assert banc.declarer(vendor="sophos", ssh_port=4444, kind="switch").json()["host_key"] is None

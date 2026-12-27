@@ -4,7 +4,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Icons } from "./icons.jsx";
 import { networkDevicesApi, credentialsApi, canEdit, isAdmin } from "../api.js";
-import { READ_EVERY, changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, nextReadText, pastVersions, sshCredentials, withPrevious } from "./networkDevicesModel.js";
+import { READ_EVERY, changesSummary, checksByStatus, checkSummary, configurationSize, deviceBody, gapsText, gradeTone, identityLines, isTesting, keyToApprove, nextReadText, pastVersions, sshCredentials, withPrevious, accessHelp, certificateHex, changeForm, keyName } from "./networkDevicesModel.js";
 
 const TONE = { ok: "var(--ok)", warn: "var(--warn, #e8a03c)", err: "var(--err)", wait: "var(--brand)", idle: "var(--text-3)" };
 const TONE_ICON = { ok: Icons.Check, warn: Icons.Key, err: Icons.AlertTriangle, wait: Icons.Refresh, idle: Icons.Info };
@@ -68,7 +68,7 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
       <div className="card-head">
         <div>
           <div className="card-title">Network device</div>
-          <div className="card-sub">{device.vendor_label} · {device.kind_label} · SSH port {device.ssh_port}</div>
+          <div className="card-sub">{device.vendor_label} · {device.kind_label} · {device.api ? "API, port" : "SSH port"} {device.ssh_port}</div>
         </div>
         {canEdit() && (
           <div style={{display: "flex", gap: 8}}>
@@ -115,8 +115,8 @@ export function NetworkDeviceCard({ device, setDevice, edit }) {
           {device.read_configuration && <Line label="Configuration">{device.configuration_score
             ? <><Grade value={device.configuration_score.grade}/> {device.configuration_score.score}/100 · {gapsText(device.configuration_score)}</>
             : "No score yet"}</Line>}
-          <Line label="Approved SSH key">{device.host_key
-            ? <span className="mono" style={{wordBreak: "break-all"}}>{device.host_key.type} {device.host_key.fingerprint}</span>
+          <Line label={`Approved ${keyName(device)}`}>{device.host_key
+            ? <span className="mono" style={{wordBreak: "break-all"}}>{certificateHex(device.host_key) || `${device.host_key.type} ${device.host_key.fingerprint}`}</span>
             : "None yet"}</Line>
         </div>
       </div>
@@ -339,7 +339,7 @@ function Fingerprint({ label, hostKey }) {
   return (
     <div style={{marginBottom: 6}}>
       <div style={{color: "var(--text-3)", fontSize: 11.5}}>{label}</div>
-      <div className="mono" style={{color: "var(--text-0)", wordBreak: "break-all"}}>{hostKey.type} {hostKey.fingerprint}</div>
+      <div className="mono" style={{color: "var(--text-0)", wordBreak: "break-all"}}>{certificateHex(hostKey) || `${hostKey.type} ${hostKey.fingerprint}`}</div>
     </div>
   );
 }
@@ -353,7 +353,7 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
   const [credentials, setCredentials] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const update = (k, v) => setForm(f => changeForm(f, k, v));
 
   useEffect(() => {
     credentialsApi.list().then(c => setCredentials(sshCredentials(c))).catch(e => { setCredentials([]); setError(e.message); });
@@ -400,17 +400,17 @@ export function NetworkDeviceModal({ assetId, target, device, vendors, kinds, cl
               </select>
             </div>
             <div>
-              <label className="form-label" htmlFor="nd-port">SSH port</label>
+              <label className="form-label" htmlFor="nd-port">Port</label>
               <input id="nd-port" className="form-input mono" inputMode="numeric" value={form.ssh_port} onChange={e => update("ssh_port", e.target.value)}/>
             </div>
           </div>
           <div className="form-help">
-            Use a read-only account of the device, saved in Configuration → Credentials with the kind SSH.
+            {accessHelp(form)}
           </div>
           <div>
             <Choice id="nd-schedule" label="Read automatically" value={form.read_every_days}
                     options={READ_EVERY.map(o => ({ id: o.days, label: o.label }))} onChange={v => update("read_every_days", v)}/>
-            <div className="form-help">Starts once the device's SSH key is approved. A reading that fails is tried again the next day.</div>
+            <div className="form-help">Starts once the device's SSH key or certificate is approved. A reading that fails is tried again the next day.</div>
           </div>
           <div>
             <label style={{display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--text-0)"}}>

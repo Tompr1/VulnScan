@@ -46,6 +46,8 @@ class DeviceCheckAssignment:
     vendor: Vendor | None = None
     # Off unless the client's administrators turned it on. Older probes ignore it.
     read_configuration: bool = False
+    # Over HTTPS instead of SSH. Older probes ignore it, and find no SSH there.
+    api: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +61,7 @@ class DeviceCheckAssignment:
             "credential": asdict(self.credential) if self.credential else None,
             "vendor": self.vendor.value if self.vendor else None,
             "read_configuration": self.read_configuration,
+            "api": self.api,
         }
 
     @classmethod
@@ -74,6 +77,7 @@ class DeviceCheckAssignment:
             credential=ScanCredential(**credential) if credential else None,
             vendor=Vendor(data["vendor"]) if data.get("vendor") else None,
             read_configuration=data.get("read_configuration") is True,
+            api=data.get("api") is True,
         )
 
 

@@ -850,7 +850,7 @@ API: `POST /analytics/discover`, `GET /analytics/discover/jobs[/{id}]`,
 ## Network devices
 
 A target of the Assets can be declared a **network device** (Fortinet, HPE
-Aruba or Cisco; firewall, switch, router, wireless controller, access point) from its
+Aruba, Cisco or Sophos; firewall, switch, router, wireless controller, access point) from its
 page: *Set up as network device*, with an SSH port and a credential. *Test
 connection* then checks, **from the client's probe**, that the platform will be
 able to sign in, and reads **what the device is**: operating system, version and
@@ -874,7 +874,19 @@ reads the **configuration** (below).
   IOS XE: `privilege 15`, or a TACACS+ profile limited to `show`; ASA: `aaa
   authorization exec LOCAL auto-enable`; NX-OS: role `network-operator`). A
   lower one sees a few lines of the configuration: it is refused, not scored.
-- Supported: FortiOS, FortiSwitchOS, AOS-CX, AOS-S (ProCurve), ArubaOS, Aruba
+- **Sophos Firewall:** the port chooses the way in.
+  - **4444** (or any port but 22): its **XML API over HTTPS**, with an administrator whose
+    profile is read-only. Gives the configuration and its score, but only the release line
+    (`22.0.x`): CVEs and end of support that depend on the maintenance release are reported
+    apart, *to confirm*. The API is off by default: turn it on and allow the probe's address.
+    The certificate, usually self-signed, takes the place of the SSH key: someone approves
+    its fingerprint, and it is checked on every connection before the password is sent. The
+    probe only sends `<Get>` requests, for a closed list of settings.
+  - **22**: SSH, which Sophos only opens to the account `admin`. Gives the exact version and
+    the hotfix, no configuration. Of the menu, the probe only opens the *Device Console*.
+- **Sophos Switch** (CS100, CS200): SSH. **Written from Sophos's documentation, which shows
+  no example of the answers: not tried on a real switch yet, nor on a real firewall.**
+- Supported: Sophos Firewall (SFOS), Sophos Switch, FortiOS, FortiSwitchOS, AOS-CX, AOS-S (ProCurve), ArubaOS, Aruba
   Instant, HPE Comware, Cisco IOS, IOS XE, NX-OS and ASA (not IOS XR, Firepower
   Threat Defense or Meraki). The system is detected: a wrong vendor in the settings is
   reported, not followed.
@@ -919,6 +931,10 @@ gives it a score from A to F, and reports each gap as a finding with the command
   wireless: weak or open Wi-Fi networks. On Cisco: password storage, SSH version 1, Smart
   Install, VPN encryption; on ASA also administration and open policies on the Internet side
   (interfaces of security level 0). After the CIS benchmarks and the vendors' guides.
+- On Sophos Firewall also: automatic hotfixes and signatures, user portal on the Internet,
+  second factor, scheduled backup, floods and forged addresses, open, unlogged or uninspected
+  rules, IPsec profiles in use. Without a syslog server the logs are *not checked*: they may
+  go to Sophos Central, which the API does not say.
 - **Devices only show what differs from their factory settings.** When that does not settle a
   point (an account with limited rights, a factory value that changed between versions), it
   is *not checked*, does not count, and the scan says so. No score when over half is unknown.
@@ -933,8 +949,9 @@ data; the device is not contacted again. The scan (type `network_device`) report
 | Finding | Severity | Source |
 |---|---|---|
 | Known vulnerabilities of the version, in one finding (the fix is one update) | highest CVSS; critical when one is in CISA KEV | NVD catalog, CISA KEV |
-| Release no longer supported | high | endoflife.date, **FortiOS and Cisco IOS XE only** |
-| Support ending within 180 days | low | endoflife.date, **FortiOS and Cisco IOS XE only** |
+| Release no longer supported | high | endoflife.date (**FortiOS, Cisco IOS XE**), Sophos's retirement calendar |
+| Support ending within 180 days | low | same |
+| Sophos Firewall read through its API: CVEs of some maintenance releases only | medium | NVD catalog |
 | Gaps in the configuration, one finding each | critical to low | the last configuration read, when turned on |
 | What could not be checked | info | |
 
@@ -945,6 +962,8 @@ data; the device is not contacted again. The scan (type `network_device`) report
   scan says so rather than staying silent.
 - **Cisco**: NVD lists most affected releases one by one, letters included (15.2(7)E3, 17.9.4a). A
   release it has not listed yet shows no CVE: see also Cisco's own *Software Checker*.
+- **Sophos**: it also fixes vulnerabilities by hotfix, without a new version: the finding says
+  so, and the hotfix read over SSH shows next to the version. NVD holds no CVE of Sophos Switch: the scan says so.
 - *Re-scan* on such a job checks the last version read against today's data. To read the
   device again, use *Read device* on its page.
 - The findings are never sent to the AI automatically.

@@ -16,6 +16,8 @@ from app.network_devices.hardening.model import Assessment, Checked, Rule, Statu
 from app.network_devices.hardening.reading import ArubaConfig, CiscoConfig, FortinetConfig
 from app.network_devices.shell import plain
 
+# Sans serveur syslog, les journaux vont peut-être à Sophos Central : on ne sait pas.
+JAMAIS_EN_ECHEC = {Platform.SOPHOS_SFOS: ["remote_logs"]}
 VERSIONS = {Platform.AOS_S: "WC.16.10.0011", Platform.CISCO_IOS_XE: "16.12.4"}
 
 MAUVAISES = {
@@ -256,6 +258,74 @@ ssh timeout 60
 snmp-server host inside 10.0.0.5 community <masked:default> version 2c
 ssl server-version tlsv1
 logging enable
+''',
+    Platform.SOPHOS_SFOS: '''
+AdminSettings
+  LoginSecurity
+    LogoutSession: Disable
+    BlockLogin: Disable
+  PasswordComplexitySettings
+    PasswordComplexityCheck: Disable
+  LoginDisclaimer: Disable
+OTPSettings
+  otp: 1
+  otpWebAdmin: 0
+Hotfix
+  AllowAutoInstallOfHotFixes: Disable
+PatternDownload
+  AutoUpdate: Off
+BackupRestore
+  ScheduleBackup
+    BackupFrequency: Never
+Time
+  PredefinedNTPServer: Disable
+Zone
+  Name: Internet
+  Type: WAN
+  ApplianceAccess
+    AdminServices
+      HTTPS: Enable
+    OtherServices
+      UserPortal: Enable
+SNMPAgentConfiguration
+  Configuration: Enable
+SNMPCommunity
+  Name: public
+SpoofPrevention
+  SpoofPrevention: Disable
+DoSSettings
+  SYNFlood
+    Source
+      ApplyFlag: Disable
+VPNProfile
+  Name: vieux
+  AuthenticationMode: AggressiveMode
+  Phase1
+    EncryptionAlgorithm1: 3DES
+    AuthenticationAlgorithm1: MD5
+    SupportedDHGroups
+      DHGroup: 2(DH1024)
+VPNIPSecConnection
+  Configuration
+    Name: site
+    Policy: vieux
+    Status: Active
+FirewallRule
+  Name: tout
+  Status: Enable
+  NetworkPolicy
+    Action: Accept
+    LogTraffic: Disable
+    DestinationZones
+      Zone: Internet
+''',
+    Platform.SOPHOS_SWITCH: '''
+ip telnet service
+set ip http enable
+cli exec-timeout 60
+snmp community name public security noAuthUser
+snmp access lecture v2c read tout write tout
+set sntp client disabled
 ''',
 }
 
@@ -534,6 +604,115 @@ ntp server 10.0.0.1
 banner login Acces reserve
 banner login telnet 0.0.0.0 0.0.0.0 outside
 ''',
+    Platform.SOPHOS_SFOS: '''
+AdminSettings
+  LoginSecurity
+    LogoutSession: 10
+    BlockLogin: Enable
+  PasswordComplexitySettings
+    PasswordComplexityCheck: Enable
+  LoginDisclaimer: Enable
+OTPSettings
+  otp: 1
+  otpWebAdmin: 1
+Hotfix
+  AllowAutoInstallOfHotFixes: Enable
+PatternDownload
+  AutoUpdate: On
+BackupRestore
+  ScheduleBackup
+    BackupFrequency: Weekly
+Time
+  CustomNTPServer
+    NTPServer: 10.0.0.1
+Zone
+  Name: LAN
+  Type: LAN
+  ApplianceAccess
+    AdminServices
+      HTTPS: Enable
+Zone
+  Name: WAN
+  Type: WAN
+LocalServiceACL
+  RuleName: siege
+  SourceZone: WAN
+  Hosts
+    Host: siege
+  Services
+    Service: HTTPS
+  Action: accept
+SNMPAgentConfiguration
+  Configuration: Enable
+SyslogServers
+  Name: siem
+SpoofPrevention
+  SpoofPrevention: Enable
+DoSSettings
+  SYNFlood
+    Source
+      ApplyFlag: Enable
+  UDPFlood
+    Source
+      ApplyFlag: Enable
+  ICMPFlood
+    Source
+      ApplyFlag: Enable
+VPNProfile
+  Name: vieux, inutilise
+  AuthenticationMode: AggressiveMode
+  Phase1
+    EncryptionAlgorithm1: DES
+VPNProfile
+  Name: fort
+  AuthenticationMode: MainMode
+  Phase1
+    EncryptionAlgorithm1: AES256
+    AuthenticationAlgorithm1: SHA2 256
+    SupportedDHGroups
+      DHGroup: 14(DH2048)
+  Phase2
+    PFSGroup: SameAsPhase1
+VPNIPSecConnection
+  Configuration
+    Name: site
+    Policy: fort
+    Status: Active
+FirewallRule
+  Name: web
+  Status: Enable
+  NetworkPolicy
+    Action: Accept
+    LogTraffic: Enable
+    IntrusionPrevention: LAN TO WAN
+    SourceZones
+      Zone: LAN
+    DestinationZones
+      Zone: WAN
+    Services
+      Service: HTTPS
+FirewallRule
+  Name: arretee
+  Status: Disable
+  NetworkPolicy
+    Action: Accept
+FirewallRule
+  Name: refus
+  Status: Enable
+  NetworkPolicy
+    Action: Drop
+''',
+    Platform.SOPHOS_SWITCH: '''
+no ip telnet service
+set ip http disable
+ip http secure server
+cli exec-timeout 10
+ip http session-idle-timeout 10
+snmp user sup auth sha <masked> priv AES_CFB128 <masked>
+snmp access lecture v3 priv read tout write tout
+logging-server facility local0 severity informational ipv4 10.0.0.2
+set sntp client enabled
+''',
 }
 def noter(texte, platform):
     lu = Configuration.of(plain(texte), platform)
@@ -548,7 +727,7 @@ def reponses(texte, platform):
 def test_chaque_regle_sait_echouer_et_reussir(platform):
     mauvaise, bonne = noter(MAUVAISES[platform], platform), noter(BONNES[platform], platform)
 
-    assert [c.rule.id for c in mauvaise.checks if c.answer.status is not Status.FAILED] == []
+    assert [c.rule.id for c in mauvaise.checks if c.answer.status is not Status.FAILED] == JAMAIS_EN_ECHEC.get(platform, [])
     assert [(c.rule.id, c.answer) for c in bonne.checks if c.answer.status is not Status.PASSED] == []
     assert (bonne.score, grade(bonne.score)) == (100, "A") and grade(mauvaise.score) == "F"
     ids = [r.id for r in RULES[platform]]

@@ -31,7 +31,7 @@ _READER = re.compile(r"^(#config-version=.*):user=[^:]*")
 _WHOLE = {
     Platform.FORTIOS: r"config ", Platform.FORTISWITCH: r"config ",
     Platform.CISCO_IOS: r"version \d", Platform.CISCO_IOS_XE: r"version \d", Platform.CISCO_NXOS: r"version \d",
-    Platform.CISCO_ASA: r"ASA Version ",
+    Platform.CISCO_ASA: r"ASA Version ", Platform.SOPHOS_SFOS: r"AdminSettings$",
 }
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 

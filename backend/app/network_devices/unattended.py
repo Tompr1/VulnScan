@@ -62,7 +62,7 @@ def _not_ready(device: models.NetworkDevice, target: models.AssetTarget) -> str 
     if target.credential_id is None:
         return "No credential chosen"
     if checks.approved_key(device) is None:
-        return "Its SSH key is not approved yet: test the connection from its page"
+        return f"Its {'certificate' if checks.over_api(device) else 'SSH key'} is not approved yet: test the connection from its page"
     return None
 
 

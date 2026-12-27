@@ -22,11 +22,14 @@ from app.db import models
 from app.inventory.audit.base import ReferenceData
 from app.inventory.audit.cves import KnownVulnerability, summarize
 from app.inventory.audit.lifecycle import CatalogUnavailableError, SupportCycle
+from app.inventory.audit.vendor_calendar import SOPHOS_CALENDAR, SOPHOS_FIREWALL, SOPHOS_SWITCH
 from app.inventory.audit.rules import cve_severity, exploited_first
 from app.network_devices import configurations
 from app.network_devices.commands import Platform
 from app.network_devices.hardening.model import Assessment, Checked, Status, by_severity, grade
-from app.network_devices.versions import VersionKey, cisco_key, is_affected, version_key
+from app.network_devices.versions import (
+    VersionKey, cisco_key, is_affected, possible_keys, sophos_names, version_key,
+)
 from app.scanner.context import stable_fingerprint
 from app.scanner.plugins.base import Finding
 
@@ -42,8 +45,21 @@ class Product:
 
     title: str
     cpes: tuple[tuple[str, str], ...] = ()  # (vendor, product); none: NVD does not follow it by version
-    lifecycle: str | None = None  # endoflife.date product; None: it has none
+    lifecycle: str | None = None  # product of app.inventory.audit.vendor_calendar; None: it has none
     key_of: Callable[[str | None], VersionKey | None] = version_key  # how it numbers its releases
+    names: Callable[[Cpe, VersionKey], bool] | None = None  # how NVD names one release, when not by its number
+    note: str = ""  # what the version alone does not say
+
+    @property
+    def follows_every_release(self) -> bool:
+        return self.lifecycle in (SOPHOS_FIREWALL, SOPHOS_SWITCH)
+
+    @property
+    def calendar(self) -> tuple[str, str]:
+        """Who publishes its end of support, and where."""
+        if self.follows_every_release:
+            return "Sophos's retirement calendar", SOPHOS_CALENDAR
+        return "endoflife.date", f"https://endoflife.date/{self.lifecycle}"
 
 
 # Checked against NVD (December 2026). HPE Aruba's products are filed under
@@ -64,6 +80,13 @@ PRODUCTS: dict[Platform, Product] = {
     Platform.CISCO_NXOS: Product("Cisco NX-OS", (("cisco", "nx-os"),), key_of=cisco_key),
     Platform.CISCO_ASA: Product("Cisco ASA", (("cisco", "adaptive_security_appliance_software"),
                                               ("cisco", "adaptive_security_appliance")), key_of=cisco_key),
+    Platform.SOPHOS_SFOS: Product(
+        "Sophos Firewall", (("sophos", "sfos"), ("sophos", "firewall_firmware"), ("sophos", "xg_firewall_firmware"),
+                            ("sophos", "firewall")), SOPHOS_FIREWALL, names=sophos_names,
+        note="Sophos also fixes vulnerabilities by hotfix, without a new version: the hotfix installed, shown next to the "
+             "version when it could be read, may already fix some of these. Compare it with Sophos's advisories."),
+    # NVD holds no CVE of these switches.
+    Platform.SOPHOS_SWITCH: Product("Sophos Switch", lifecycle=SOPHOS_SWITCH),
 }
 
 
@@ -152,26 +175,38 @@ def _assessed(db: Session, device: models.NetworkDevice) -> tuple[Assessment | N
 
 def audit(device: ReadDevice, reference: ReferenceData, today: date) -> list[Finding]:
     product = product_of(device.platform, device.version)
-    key = product.key_of(device.version)
+    # Several when the device only gave its release line.
+    keys = possible_keys(device.version, product.key_of) if product.names else [k for k in [product.key_of(device.version)] if k]
     findings, gaps = [_identified(device)], []
 
-    if key is None:
+    if not keys:
         gaps.append(f"The version '{device.version}' cannot be compared with published ones: "
                     "neither its CVEs nor its support were checked.")
     else:
         if product.cpes:
-            vulnerabilities = known_vulnerabilities(product, key, reference)
+            vulnerabilities, possible = _sorted_out(product, keys, reference)
             if vulnerabilities:
                 findings.append(_vulnerable(device, product, vulnerabilities))
+            if possible:
+                findings.append(_to_confirm(device, product, possible))
             gaps += reference.notes
         else:
             gaps.append(f"NVD does not list the {product.title} releases each CVE affects: its CVEs were not checked. "
                         "See the vendor's security bulletins.")
         if product.lifecycle:
             try:
-                findings += _support(device, product, key, reference.lifecycle.cycles(product.lifecycle), today)
+                cycles = reference.lifecycle.cycles(product.lifecycle)
+                if len(keys) == 1:
+                    support = list(_support(device, product, keys[0], cycles, today))
+                    findings += support
+                    # Sophos lists every release: one it does not list has no known date.
+                    if product.follows_every_release and not support and not any(
+                            _line(keys[0], c) == version_key(c.name) for c in cycles):
+                        gaps.append(f"Sophos's retirement calendar does not list {device.installed}: check its end of support there.")
+                else:
+                    findings += _line_support(device, product, keys, cycles, today)
             except CatalogUnavailableError:
-                gaps.append("endoflife.date could not be read: the end of support was not checked.")
+                gaps.append(f"{product.calendar[0]} could not be read: the end of support was not checked.")
         else:
             gaps.append(f"No public source gives the end of support of {product.title}: check it with the vendor.")
     if device.configuration_problem:
@@ -189,10 +224,20 @@ def known_vulnerabilities(product: Product, installed: VersionKey, reference: Re
     keys = {Cpe("o", vendor, name).product_key for vendor, name in product.cpes}
     found = []
     for record in reference.cves.records_for(keys):
-        match = next((m for m in record.matches if m.cpe.product_key in keys and is_affected(m, installed, product.key_of)), None)
+        match = next((m for m in record.matches if m.cpe.product_key in keys and is_affected(m, installed, product.key_of, product.names)), None)
         if match is not None:
             found.append(KnownVulnerability(record, match, reference.kev.get(record.cve_id)))
     return sorted(found, key=lambda v: v.urgency)
+
+
+def _sorted_out(product: Product, keys: Sequence[VersionKey],
+                reference: ReferenceData) -> tuple[list[KnownVulnerability], list[KnownVulnerability]]:
+    """The CVEs of every version it may be, and those of some only."""
+    found = [{v.cve_id: v for v in known_vulnerabilities(product, key, reference)} for key in keys]
+    every = {cve: v for one in found for cve, v in one.items()}
+    certain = [v for cve, v in every.items() if all(cve in one for one in found)]
+    possible = [v for cve, v in every.items() if not all(cve in one for one in found)]
+    return sorted(certain, key=lambda v: v.urgency), sorted(possible, key=lambda v: v.urgency)
 
 
 def fixed_in(vulnerabilities: Sequence[KnownVulnerability], product: Product) -> str | None:
@@ -263,6 +308,7 @@ def _vulnerable(device: ReadDevice, product: Product, vulnerabilities: Sequence[
         "\n".join([
             f"{device.installed} is affected by:", *summarize(vulnerabilities, MAX_LISTED), "",
             "Found from the version alone: some of these CVEs may concern a model or a feature this device does not use.",
+            *filter(None, [product.note]),
         ]),
         exploited_first(exploited) + action,
         (
@@ -276,6 +322,44 @@ def _vulnerable(device: ReadDevice, product: Product, vulnerabilities: Sequence[
         cve=vulnerabilities[0].cve_id, cves=[v.cve_id for v in vulnerabilities],
         cvss=highest, is_kev=bool(exploited),
     )
+
+
+def _to_confirm(device: ReadDevice, product: Product, vulnerabilities: Sequence[KnownVulnerability]) -> Finding:
+    """In no list of CVEs: the device may well have none of them."""
+    count, exploited = len(vulnerabilities), [v for v in vulnerabilities if v.kev is not None]
+    fix = fixed_in(vulnerabilities, product)
+    return _finding(
+        device, "os_to_confirm", product.title,
+        f"{device.installed}: {count} {'vulnerability depends' if count == 1 else 'vulnerabilities depend'} on its exact version",
+        "medium",
+        "\n".join(["The API of the firewall only gives its release line. Some of its maintenance releases are affected by:",
+                   *summarize(vulnerabilities, MAX_LISTED), "", product.note]),
+        "Look up the exact version on the control center of the firewall"
+        + (f": {fix} or later has all of these fixes." if fix else ", and compare it with Sophos's advisories."),
+        (("To confirm", str(count)), ("Actively exploited (CISA KEV)", ", ".join(v.cve_id for v in exploited) or "none")),
+        confidence=0.4, references=[f"https://nvd.nist.gov/vuln/detail/{v.cve_id}" for v in vulnerabilities[:5]],
+    )
+
+
+def _line_support(device: ReadDevice, product: Product, keys: Sequence[VersionKey], cycles: Sequence[SupportCycle],
+                  today: date) -> Iterator[Finding]:
+    """The end of support of a release line, each maintenance release having its own."""
+    named = [(key, cycle) for cycle in cycles if (key := version_key(cycle.name))]
+    ends = {cycle for installed in keys for key, cycle in named if _line(installed, cycle) == key}
+    ended = [c for c in ends if c.is_unsupported(today)]
+    line = device.version.removesuffix(".x")
+    if ended and len(ended) == len(ends):
+        last = max((c.support_ends_on for c in ended if c.support_ends_on), default=None)
+        yield _unsupported(device, product, line, last.isoformat() if last else "over (date not published)")
+    elif ended:
+        yield _finding(
+            device, "os_support_to_confirm", f"{product.title}:{line}",
+            f"{product.title} {line}: some of its maintenance releases are no longer supported", "low",
+            "The API of the firewall only gives its release line. No longer supported: "
+            + ", ".join(sorted(c.name for c in ended)) + ".",
+            "Look up the exact version on the control center of the firewall, and update it if it is one of these.",
+            references=[product.calendar[1]],
+        )
 
 
 def _support(device: ReadDevice, product: Product, installed: VersionKey, cycles: Sequence[SupportCycle],
@@ -299,7 +383,7 @@ def _support(device: ReadDevice, product: Product, installed: VersionKey, cycles
             f"{product.title} {cycle.name} support ends in {days} day{'' if days == 1 else 's'}", "low",
             f"{product.title} {cycle.name} stops receiving security updates on {cycle.support_ends_on.isoformat()}.",
             f"Plan the upgrade to a newer {product.title} release before that date.",
-            (("End of support", cycle.support_ends_on.isoformat()),), references=[_lifecycle_url(product)],
+            (("End of support", cycle.support_ends_on.isoformat()),), references=[product.calendar[1]],
         )
 
 
@@ -316,12 +400,8 @@ def _unsupported(device: ReadDevice, product: Product, line: str, end: str) -> F
         f"{product.title} {line} no longer receives security updates: vulnerabilities found since the end of its support "
         "will never be fixed on this device.",
         f"Upgrade the device to a supported {product.title} release, or replace it if the hardware cannot run one.",
-        (("End of support", end),), references=[_lifecycle_url(product)],
+        (("End of support", end),), references=[product.calendar[1]],
     )
-
-
-def _lifecycle_url(product: Product) -> str:
-    return f"https://endoflife.date/{product.lifecycle}"
 
 
 def _incomplete(device: ReadDevice, gaps: Sequence[str]) -> Finding:
