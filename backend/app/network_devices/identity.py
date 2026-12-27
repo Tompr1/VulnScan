@@ -77,8 +77,9 @@ def uptime_seconds(text: str | None) -> int | None:
 # ── The first command: which system is it? ──────────────────────────────────
 
 def identify(output: str) -> DeviceIdentity | None:
-    """From ``get system status``, ``show version`` or ``display version``."""
-    for reader in (_fortinet, _aos_cx, _wireless, _aos_s, _comware, _cisco_ios, _cisco_nxos, _cisco_asa):
+    """From the first commands of app.network_devices.drivers."""
+    for reader in (_fortinet, _aos_cx, _wireless, _aos_s, _comware, _cisco_ios, _cisco_nxos, _cisco_asa, _sophos_sfos,
+                   _sophos_switch):
         identity = reader(output)
         if identity is not None:
             return identity
@@ -177,6 +178,37 @@ def _cisco_asa(output: str) -> DeviceIdentity | None:
         Platform.CISCO_ASA, version, model=_find(r"^Hardware:\s+([^\s,]+)", output),
         serial_number=_find(r"^Serial Number:[ \t]*(\S+)", output),
         hostname=up[1] if up else None, uptime_seconds=uptime_seconds(up[2]) if up else None,
+    )
+
+
+def _sophos_sfos(output: str) -> DeviceIdentity | None:
+    # Firmware Version: SFOS 21.0.1 MR-1-Build277. The third number is the maintenance release's.
+    found = re.search(r"^\s*Firmware Version\s*:?\s*SFOS\s+(\d+\.\d+(?:\.\d+)?)(?:[ -]+(?:GA|MR)[\w-]*?-Build ?(\w+))?",
+                      output, re.MULTILINE | re.IGNORECASE)
+    if found is None:
+        return None
+    # Sophos also fixes vulnerabilities between two versions, by hotfix.
+    hotfix = _find(r"^\s*Hot ?fix tag\s*:[ \t]*(HF[\w.]+)", output)
+    return DeviceIdentity(
+        Platform.SOPHOS_SFOS, found[1], ", ".join(filter(None, (found[2], hotfix and f"hotfix {hotfix}"))) or None,
+        _find(r"^\s*(?:Appliance )?Model\s*:[ \t]*(\S+)", output), _find(r"^\s*Serial Number\s*:[ \t]*(\S+)", output),
+    )
+
+
+def _sophos_switch(output: str) -> DeviceIdentity | None:
+    """``show system information``. Sophos documents the command, not what it
+    shows: only the labels are looked for, wherever they are."""
+    model = _find(r"\b(CS\d{3}-\d+\w*)", output)
+    if model is None and not re.search(r"\bsophos\b", output, re.IGNORECASE):
+        return None
+    version = _find(r"^\s*(?:Firmware|Software)(?: Version)?\s*[:=][ \t]*v?(\d+(?:\.\d+)+)", output)
+    if version is None:
+        return None
+    return DeviceIdentity(
+        Platform.SOPHOS_SWITCH, version, model=model,
+        serial_number=_find(r"^\s*(?:Hardware |System |Device )?Serial (?:Number|No\.?)\s*[:=][ \t]*(\S+)", output),
+        hostname=_find(r"^\s*(?:System|Switch|Device) Name\s*[:=][ \t]*(\S.*?)[ \t]*$", output),
+        uptime_seconds=uptime_seconds(_find(r"^\s*(?:System )?Up ?Time\s*[:=][ \t]*(.+)$", output)),
     )
 
 

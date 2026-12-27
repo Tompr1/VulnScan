@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from app.network_devices.commands import Platform
 from app.network_devices.domain import Vendor
-from app.network_devices.hardening import aruba, cisco, fortinet
+from app.network_devices.hardening import aruba, cisco, fortinet, sophos
 from app.network_devices.hardening.model import Assessment, Checked, Rule
-from app.network_devices.hardening.reading import ArubaConfig, AsaConfig, CiscoConfig, FortinetConfig, LineConfig
+from app.network_devices.hardening.reading import ArubaConfig, AsaConfig, CiscoConfig, FortinetConfig, LineConfig, SophosConfig
 
 RULES: dict[Platform, tuple[Rule, ...]] = {
     Platform.FORTIOS: fortinet.FORTIOS_RULES,
@@ -19,6 +19,8 @@ RULES: dict[Platform, tuple[Rule, ...]] = {
     Platform.CISCO_IOS_XE: cisco.IOS_XE_RULES,
     Platform.CISCO_NXOS: cisco.NXOS_RULES,
     Platform.CISCO_ASA: cisco.ASA_RULES,
+    Platform.SOPHOS_SFOS: sophos.SFOS_RULES,
+    Platform.SOPHOS_SWITCH: sophos.SWITCH_RULES,
 }
 
 
@@ -28,9 +30,13 @@ def assess(text: str, platform: Platform, version: str) -> Assessment:
     return Assessment(tuple(Checked(rule, rule.check(config)) for rule in RULES[platform]))
 
 
-def _read(text: str, platform: Platform, version: str) -> FortinetConfig | LineConfig:
+def _read(text: str, platform: Platform, version: str) -> FortinetConfig | SophosConfig | LineConfig:
     if platform.vendor is Vendor.FORTINET:
         return FortinetConfig(text)
+    if platform is Platform.SOPHOS_SFOS:
+        return SophosConfig(text)
+    if platform is Platform.SOPHOS_SWITCH:
+        return LineConfig(text, version)
     if platform is Platform.CISCO_ASA:
         return AsaConfig(text, version)
     return (CiscoConfig if platform.vendor is Vendor.CISCO else ArubaConfig)(text, version)

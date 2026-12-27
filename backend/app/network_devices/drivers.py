@@ -17,7 +17,7 @@ from app.network_devices.commands import (
     FORTIOS_LEAVE_GLOBAL,
     Platform,
 )
-from app.network_devices.configuration import Configuration
+from app.network_devices.configuration import Configuration, NotAConfiguration
 from app.network_devices.domain import Vendor
 from app.network_devices.identity import DeviceIdentity, details, identify
 
@@ -28,6 +28,7 @@ _FIRST: dict[Vendor, tuple[str, ...]] = {
     Vendor.FORTINET: ("get system status",),
     Vendor.HPE_ARUBA: ("show version", "display version"),
     Vendor.CISCO: ("show version",),
+    Vendor.SOPHOS: ("system diagnostics show version-info", "show system information"),
 }
 
 # field missing -> commands that may show it, in order.
@@ -46,6 +47,8 @@ _NEXT: dict[Platform, tuple[tuple[str, tuple[str, ...]], ...]] = {
     Platform.CISCO_IOS_XE: (("serial_number", ("show inventory",)),),
     Platform.CISCO_NXOS: (("serial_number", ("show inventory",)),),
     Platform.CISCO_ASA: (("serial_number", ("show inventory",)),),
+    Platform.SOPHOS_SFOS: (),
+    Platform.SOPHOS_SWITCH: (),
 }
 
 # What shows the whole configuration. On FortiOS, what differs from the factory
@@ -62,6 +65,7 @@ _CONFIGURATION: dict[Platform, str] = {
     Platform.CISCO_IOS_XE: "show running-config",
     Platform.CISCO_NXOS: "show running-config",
     Platform.CISCO_ASA: "show running-config",
+    Platform.SOPHOS_SWITCH: "show current running-config",
 }
 
 _ALLOWED = frozenset(
@@ -101,6 +105,9 @@ def read_identity(shell: Shell, declared: Vendor) -> DeviceIdentity | None:
 def read_configuration(shell: Shell, platform: Platform) -> Configuration:
     """The configuration, its secrets masked. After :func:`read_identity`,
     which turned the pager off. Raises NotAConfiguration, or OSError."""
+    if platform not in _CONFIGURATION:
+        raise NotAConfiguration("a Sophos Firewall does not show it over SSH. Its API does, to a read-only account: "
+                                "set the port of its web administration (4444) instead of 22")
     return Configuration.of(run(shell, _CONFIGURATION[platform]), platform)
 
 

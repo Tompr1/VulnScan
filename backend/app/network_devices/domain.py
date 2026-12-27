@@ -13,16 +13,20 @@ from typing import Any
 from app.scanner.target import InvalidTargetError, ScanTarget
 
 DEFAULT_SSH_PORT = 22
+# The host key of a device read over HTTPS: its certificate's fingerprint.
+TLS_CERTIFICATE = "tls-certificate"
 
 
 class Vendor(StrEnum):
     FORTINET = "fortinet"
     HPE_ARUBA = "hpe_aruba"
     CISCO = "cisco"
+    SOPHOS = "sophos"
 
     @property
     def label(self) -> str:
-        return {Vendor.FORTINET: "Fortinet", Vendor.HPE_ARUBA: "HPE Aruba", Vendor.CISCO: "Cisco"}[self]
+        return {Vendor.FORTINET: "Fortinet", Vendor.HPE_ARUBA: "HPE Aruba", Vendor.CISCO: "Cisco",
+                Vendor.SOPHOS: "Sophos"}[self]
 
 
 class DeviceKind(StrEnum):
@@ -37,6 +41,13 @@ class DeviceKind(StrEnum):
         return self.value.replace("_", " ").capitalize()
 
 
+def uses_api(vendor: Vendor, kind: DeviceKind, port: int) -> bool:
+    """Whether a device is read over HTTPS instead of SSH. A Sophos Firewall
+    has both, and its SSH is always on port 22: exact version, but only for
+    its "admin" account; its API: the configuration, for a read-only one."""
+    return vendor is Vendor.SOPHOS and kind is DeviceKind.FIREWALL and port != DEFAULT_SSH_PORT
+
+
 class Outcome(StrEnum):
     """How a connection test ended."""
 
@@ -45,7 +56,7 @@ class Outcome(StrEnum):
     HOST_KEY_UNKNOWN = "host_key_unknown"
     HOST_KEY_CHANGED = "host_key_changed"
     UNREACHABLE = "unreachable"
-    NOT_SSH = "not_ssh"
+    NOT_SSH = "not_ssh"  # or not the HTTPS API expected there
     AUTH_FAILED = "auth_failed"
     SESSION_REFUSED = "session_refused"
     CREDENTIAL_UNUSABLE = "credential_unusable"
@@ -65,7 +76,8 @@ _FINGERPRINT = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 
 @dataclass(frozen=True)
 class HostKey:
-    """An SSH host key as OpenSSH shows it: its type and SHA-256 fingerprint."""
+    """An SSH host key as OpenSSH shows it: its type and SHA-256 fingerprint.
+    For HTTPS, the certificate's."""
 
     type: str
     fingerprint: str

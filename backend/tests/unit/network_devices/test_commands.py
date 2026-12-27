@@ -15,7 +15,9 @@ def test_chaque_systeme_a_ses_commandes():
 
 @pytest.mark.parametrize("systeme", Platform)
 def test_version_et_configuration_reposent_sur_une_commande_confirmee(systeme):
-    for but in (Purpose.VERSION, Purpose.CONFIG):
+    # La configuration d'un pare-feu Sophos se lit par son API.
+    buts = [Purpose.VERSION] + [Purpose.CONFIG] * (systeme is not Platform.SOPHOS_SFOS)
+    for but in buts:
         assert COMMAND_SETS[systeme].of(but)[0].confirmed
     assert COMMAND_SETS[systeme].of(Purpose.HARDWARE) and COMMAND_SETS[systeme].of(Purpose.STATE)
 

@@ -10,7 +10,7 @@ installed version inside the range.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.cve.version_cmp import parse
@@ -41,6 +41,8 @@ class Cpe:
     vendor: str
     product: str
     version: str = ANY
+    # "maintenance_release9": only the network devices read it (app.network_devices.versions).
+    update: str = field(default=ANY, compare=False, repr=False)
 
     @classmethod
     def parse(cls, cpe23: str | None) -> Cpe | None:
@@ -48,7 +50,8 @@ class Cpe:
         fields = (cpe23 or "").split(":")
         if len(fields) < 6 or fields[0] != "cpe" or not fields[3] or not fields[4]:
             return None
-        return cls(part=fields[2], vendor=fields[3].lower(), product=fields[4].lower(), version=fields[5] or ANY)
+        return cls(part=fields[2], vendor=fields[3].lower(), product=fields[4].lower(), version=fields[5] or ANY,
+                   update=(fields[6] if len(fields) > 6 else "").lower() or ANY)
 
     def to_cpe23(self) -> str:
         """The ``cpe:2.3:…`` name of the fields kept here (the others are ANY)."""

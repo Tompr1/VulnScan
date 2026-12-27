@@ -14,8 +14,8 @@ from app.cve.catalogs import cve_catalog
 from app.cve.kev import kev_catalog
 from app.cve.sql_catalog import SqlSyncStateStore
 from app.inventory.audit.base import ReferenceData
-from app.inventory.audit.catalog import EndOfLifeDateCatalog
 from app.inventory.audit.lifecycle import SupportCatalog
+from app.inventory.audit.vendor_calendar import SupportCatalogs
 from app.inventory.linux.advisories import SqlLinuxAdvisories
 
 NVD_IMPORT_RUNNING = "The NVD history import is still running: CVEs older than the last 120 days may be missing until it completes."
@@ -25,7 +25,7 @@ NO_KEV_DATASET = ("No CISA KEV dataset is loaded: actively exploited CVEs are no
 
 def load_reference_data(
     session_factory: Callable[[], Session],
-    lifecycle: Callable[[], SupportCatalog] = EndOfLifeDateCatalog,
+    lifecycle: Callable[[], SupportCatalog] = SupportCatalogs,
 ) -> ReferenceData:
     kev = kev_catalog(session_factory)
     notes = []

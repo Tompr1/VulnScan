@@ -73,6 +73,7 @@ class FleetDevice:
             "id": d.id, "asset_id": self.target.asset_id, "folder": self.folder, "target": self.target.target,
             "name": self.name, "vendor_label": Vendor(d.vendor).label, "kind_label": DeviceKind(d.kind).label,
             "has_credential": self.target.credential_id is not None,
+            "api": checks.over_api(d),
             "key_approved": checks.approved_key(d) is not None,
             "read_every_days": d.read_every_days,
             "next_read_at": checks.iso(d.next_read_at) if d.read_every_days else None,
@@ -152,8 +153,10 @@ def _last_scans(db: Session, workspace_id: int) -> dict[tuple[int | None, str], 
         scan, rule = by_id[f.job_id], (f.plugin_id or "").removeprefix(_PREFIX)
         if rule == "os_vulnerable":
             scan.vulnerable = f.id
+        elif rule == "os_to_confirm":
+            scan.unchecked = True
         elif rule == "audit_incomplete":
-            scan.unchecked = bool(_CVES_UNCHECKED.search(f.description or ""))
+            scan.unchecked |= bool(_CVES_UNCHECKED.search(f.description or ""))
         if f.severity in SEVERITIES:
             scan.findings.append(DeviceFinding(rule, f.title or "", f.severity, f.remediation or "", bool(f.is_kev)))
     return scans
