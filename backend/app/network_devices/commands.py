@@ -29,7 +29,9 @@ Left out on purpose:
 - ``show tech``, ``execute tac report``: minutes of load, and everything at once;
 - ``diagnose debug``, packet captures, tests: they act on the device;
 - ``config system console`` (FortiOS): the only way to turn the pager off
-  there, but it changes the configuration. The probe answers the pager.
+  there, but it changes the configuration. The probe answers the pager;
+- ``more system:running-config`` (ASA): shows the keys that ``show
+  running-config`` hides; ``enable``: it takes a password, and the probe signs in once.
 """
 from __future__ import annotations
 
@@ -48,6 +50,10 @@ class Platform(StrEnum):
     ARUBAOS = "arubaos"
     ARUBA_INSTANT = "aruba_instant"
     COMWARE = "comware"
+    CISCO_IOS = "cisco_ios"
+    CISCO_IOS_XE = "cisco_ios_xe"
+    CISCO_NXOS = "cisco_nxos"
+    CISCO_ASA = "cisco_asa"
 
     @property
     def label(self) -> str:
@@ -59,11 +65,17 @@ class Platform(StrEnum):
             Platform.ARUBAOS: "ArubaOS (wireless controllers)",
             Platform.ARUBA_INSTANT: "Aruba Instant (access points)",
             Platform.COMWARE: "HPE Comware",
+            Platform.CISCO_IOS: "Cisco IOS",
+            Platform.CISCO_IOS_XE: "Cisco IOS XE",
+            Platform.CISCO_NXOS: "Cisco NX-OS (Nexus)",
+            Platform.CISCO_ASA: "Cisco ASA",
         }[self]
 
     @property
     def vendor(self) -> Vendor:
-        return Vendor.FORTINET if self in (Platform.FORTIOS, Platform.FORTISWITCH) else Vendor.HPE_ARUBA
+        if self in (Platform.FORTIOS, Platform.FORTISWITCH):
+            return Vendor.FORTINET
+        return Vendor.CISCO if self.value.startswith("cisco_") else Vendor.HPE_ARUBA
 
 
 class Purpose(StrEnum):
@@ -302,6 +314,65 @@ _COMWARE = CommandSet(
     ),
 )
 
+# IOS and IOS XE share their commands. "terminal length" is of the session only.
+_CISCO_IOS = CommandSet(
+    session=("terminal length 0",),
+    commands=(
+        *_group(_V, "show version", "show boot", u("show install summary")),
+        *_group(_H, "show inventory", "show module", "show switch detail", "show license", "show platform", "show redundancy",
+                "show switch virtual", "show file systems", "show environment power all"),
+        *_group(_C, "show running-config", u("show startup-config")),
+        *_group(_S, "show running-config interface", "show running-config partition access-list",
+                "show running-config partition route-map"),
+        *_group(_T, "show ip http server status", u("show ip ssh"), u("show line"), u("show vstack config"),
+                u("show control-plane host open-ports"), "show users", u("show privilege"), u("show aaa servers"),
+                u("show login"), "show crypto pki certificates", "show logging", "show clock", u("show ntp status"),
+                u("show ntp associations"), "show archive", "show ip access-lists", "show ipv6 access-lists",
+                "show ip dhcp snooping binding", u("show port-security"), "show dot1x all", "show authentication sessions",
+                "show spanning-tree", "show vtp status", "show vlan", "show vrf", "show ip interface brief",
+                "show ipv6 interface brief", "show interfaces status", "show ip route", "show ip arp",
+                "show etherchannel summary", "show cdp neighbors detail", "show lldp neighbors detail",
+                "show ip bgp summary", "show ip ospf neighbor", "show standby brief", "show ap summary"),
+        *_group(_T, "show snmp community", "show snmp user", "show snmp group", "show tacacs", u("show radius server-group all")),
+    ),
+)
+
+_CISCO_NXOS = CommandSet(
+    session=("terminal length 0",),
+    commands=(
+        *_group(_V, "show version", u("show boot"), u("show install active")),
+        *_group(_H, "show inventory", "show module", "show environment", "show hostname", "show license usage", "show vdc",
+                "show fex", "show interface transceiver"),
+        *_group(_C, "show running-config", u("show startup-config")),
+        *_group(_S, u("show running-config aaa"), u("show running-config security"), u("show running-config snmp"),
+                u("show running-config ntp"), u("show running-config interface")),
+        *_group(_T, "show feature", u("show ssh server"), u("show telnet server"), u("show nxapi"), u("show user-account"),
+                u("show role"), u("show users"), u("show password strength-check"), u("show logging server"), "show clock",
+                u("show ntp peer-status"), u("show copp status"), "show access-lists", "show vlan", "show vrf", "show vpc",
+                "show port-channel summary", "show spanning-tree root", "show interface status", "show interface brief",
+                "show ip interface brief", "show ip route", "show ip arp", "show cdp neighbors detail",
+                "show lldp neighbors detail", "show ip bgp summary", "show ip ospf neighbor", "show hsrp all"),
+        *_group(_T, u("show snmp community"), u("show snmp user"), u("show snmp host"), u("show tacacs-server"), u("show radius-server")),
+    ),
+)
+
+_CISCO_ASA = CommandSet(
+    session=("terminal pager 0",),
+    pager=r"<--- More --->",
+    commands=(
+        *_group(_V, "show version", u("show bootvar")),
+        *_group(_H, "show inventory", "show module", "show failover", u("show mode"), u("show context"), "show license all"),
+        *_group(_C, "show running-config"),
+        *_group(_S, "show running-config access-group", "show running-config crypto ikev1", "show running-config crypto map",
+                "show running-config tunnel-group", u("show running-config aaa"), u("show running-config ssl"),
+                u("show running-config logging")),
+        *_group(_T, u("show ssh"), u("show asp table socket"), u("show ssl"), u("show curpriv"), u("show aaa-server"),
+                u("show crypto ca certificates"), u("show clock"), u("show ntp status"), "show logging", "show interface ip brief",
+                u("show nameif"), "show route", u("show arp"), "show access-list", "show nat", "show crypto ikev1 sa detail",
+                "show crypto ipsec sa", "show vpn-sessiondb", u("show threat-detection rate")),
+    ),
+)
+
 COMMAND_SETS: dict[Platform, CommandSet] = {
     Platform.FORTIOS: _FORTIOS,
     Platform.FORTISWITCH: _FORTISWITCH,
@@ -310,11 +381,16 @@ COMMAND_SETS: dict[Platform, CommandSet] = {
     Platform.ARUBAOS: _ARUBAOS,
     Platform.ARUBA_INSTANT: _ARUBA_INSTANT,
     Platform.COMWARE: _COMWARE,
+    Platform.CISCO_IOS: _CISCO_IOS,
+    Platform.CISCO_IOS_XE: _CISCO_IOS,
+    Platform.CISCO_NXOS: _CISCO_NXOS,
+    Platform.CISCO_ASA: _CISCO_ASA,
 }
 
 _DISPLAYS = {
     Vendor.FORTINET: re.compile(r"(get|show|diagnose)( [\w+-]+)*"),
     Vendor.HPE_ARUBA: re.compile(r"(show|display)( [\w-]+)+"),
+    Vendor.CISCO: re.compile(r"show( [\w-]+)+"),
 }
 # "diagnose" also changes things: only what ends on a display is accepted.
 _DIAGNOSE = re.compile(r"diagnose .*\b(list|status|versions|show|summary|disk|full)( \d+)?")

@@ -42,6 +42,9 @@ def test_tout_le_catalogue_ne_fait_qu_afficher(systeme, commande):
     (Platform.ARUBAOS, "encrypt disable"), (Platform.ARUBAOS, "show license passphrase"),
     (Platform.ARUBA_INSTANT, "show running-config no-encrypt"), (Platform.COMWARE, "system-view"),
     (Platform.COMWARE, "reset saved-configuration"),
+    (Platform.CISCO_IOS, "configure terminal"), (Platform.CISCO_IOS_XE, "write memory"), (Platform.CISCO_IOS, "show tech-support"),
+    (Platform.CISCO_IOS, "show running-config | redirect tftp://10.0.0.1/x"), (Platform.CISCO_NXOS, "copy running-config startup-config"),
+    (Platform.CISCO_ASA, "more system:running-config"), (Platform.CISCO_ASA, "enable"), (Platform.CISCO_ASA, "clear configure all"),
 ])
 def test_ce_qui_agit_ou_revele_les_secrets_est_refuse(systeme, texte):
     assert not is_read_only(systeme, texte)

@@ -107,7 +107,7 @@ def _fortinet_parts(root: Block) -> list[tuple[str, Block]]:
     return parts
 
 
-# ── HPE Aruba: lines, under the one that opens their block ──────────────────
+# ── The others: lines, under the one that opens their block ─────────────────
 
 @dataclass(frozen=True)
 class Line:
@@ -115,10 +115,13 @@ class Line:
     block: str  # the line it is under, "" at the top
 
 
-class ArubaConfig:
+class LineConfig:
+    # A banner and the character that ends it: its words are no settings.
+    _BANNER = re.compile(r"banner (?:motd|exec) (.)(.*)")
+
     def __init__(self, text: str, version: str) -> None:
         self.version = version
-        self.lines = list(_aruba_lines(text))
+        self.lines = list(self._read(text))
 
     def having(self, pattern: str, block: str = "") -> list[Line]:
         """The lines a pattern matches from their start, in the blocks a
@@ -139,26 +142,41 @@ class ArubaConfig:
                 found[line.block].append(line.text)
         return found
 
+    def _nested(self, raw: str, block: str) -> bool:
+        return raw[:1].isspace()
 
-_OPENS = re.compile(r"(?:wlan|aaa|ap|user-role|interface|ip access-list|web-server|vrrp|cli-session|mgmt)\b")
+    def _read(self, text: str) -> Iterator[Line]:
+        block, banner_ends = "", None
+        for raw in text.split("\n"):
+            stripped = raw.strip()
+            if banner_ends is not None:
+                if banner_ends in raw:
+                    banner_ends = None
+                continue
+            if stripped in ("", "!", "#", "exit", "quit"):
+                block = "" if stripped in ("!", "#") else block
+                continue
+            nested = self._nested(raw, block)
+            if not nested:
+                block = stripped
+            yield Line(stripped, block if nested else "")
+            opening = self._BANNER.match(stripped)
+            if opening and opening[1] not in opening[2]:
+                banner_ends = opening[1]
 
 
-def _aruba_lines(text: str) -> Iterator[Line]:
-    block, banner_ends = "", None
-    for raw in text.split("\n"):
-        stripped = raw.strip()
-        if banner_ends is not None:  # its words are no settings
-            if banner_ends in raw:
-                banner_ends = None
-            continue
-        if stripped in ("", "!", "#", "exit", "quit"):
-            block = "" if stripped in ("!", "#") else block
-            continue
+class ArubaConfig(LineConfig):
+    _OPENS = re.compile(r"(?:wlan|aaa|ap|user-role|interface|ip access-list|web-server|vrrp|cli-session|mgmt)\b")
+
+    def _nested(self, raw: str, block: str) -> bool:
         # ArubaOS may show the lines of a block at the margin, up to its "!".
-        nested = raw[:1].isspace() or (bool(block) and block.startswith("wlan ") and not _OPENS.match(stripped))
-        if not nested:
-            block = stripped
-        yield Line(stripped, block if nested else "")
-        opening = re.match(r"banner (?:motd|exec) (.)(.*)", stripped)
-        if opening and opening[1] not in opening[2]:
-            banner_ends = opening[1]
+        return raw[:1].isspace() or (block.startswith("wlan ") and not self._OPENS.match(raw.strip()))
+
+
+class CiscoConfig(LineConfig):
+    # IOS shows the end of a banner as the two characters "^C".
+    _BANNER = re.compile(r"banner (?:motd|exec|login|incoming|prompt-timeout|slip-ppp) (\^C|.)(.*)")
+
+
+class AsaConfig(LineConfig):
+    _BANNER = re.compile(r"(?!)")  # one command per line of the banner

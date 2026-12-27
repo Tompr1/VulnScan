@@ -13,10 +13,10 @@ from app.network_devices.commands import Platform
 from app.network_devices.configuration import Configuration
 from app.network_devices.hardening.assessment import RULES, assess
 from app.network_devices.hardening.model import Assessment, Checked, Rule, Status, failed, grade, unknown, PASSED
-from app.network_devices.hardening.reading import ArubaConfig, FortinetConfig
+from app.network_devices.hardening.reading import ArubaConfig, CiscoConfig, FortinetConfig
 from app.network_devices.shell import plain
 
-VERSIONS = {Platform.AOS_S: "WC.16.10.0011"}
+VERSIONS = {Platform.AOS_S: "WC.16.10.0011", Platform.CISCO_IOS_XE: "16.12.4"}
 
 MAUVAISES = {
     Platform.FORTIOS: '''
@@ -173,6 +173,89 @@ line vty 0 63
 #
  snmp-agent community read public
  snmp-agent community write autre
+''',
+    Platform.CISCO_IOS: '''
+version 15.2
+no service password-encryption
+no aaa new-model
+enable password 7 <masked>
+username jean privilege 15 password 7 <masked>
+crypto isakmp policy 10
+ encr 3des
+ group 2
+ip http server
+ip http secure-server
+vstack director 10.0.0.1
+snmp-server community <masked:default> RW
+line con 0
+line vty 0 4
+ no login
+ exec-timeout 0 0
+ transport input all
+line vty 5 15
+ login local
+ exec-timeout 60 0
+ transport input telnet ssh
+end
+''',
+    Platform.CISCO_IOS_XE: '''
+version 15.2
+no service password-encryption
+no aaa new-model
+enable password 7 <masked>
+username jean privilege 15 password 7 <masked>
+crypto isakmp policy 10
+ encr 3des
+ group 2
+ip http server
+ip http secure-server
+vstack director 10.0.0.1
+snmp-server community <masked:default> RW
+line con 0
+line vty 0 4
+ no login
+ exec-timeout 0 0
+ transport input all
+line vty 5 15
+ login local
+ exec-timeout 60 0
+ transport input telnet ssh
+end
+''',
+    Platform.CISCO_NXOS: '''
+version 10.4(5) Bios:version 01.11
+feature telnet
+feature nxapi
+nxapi http port 80
+no password strength-check
+snmp-server community <masked:default> group network-admin
+line vty
+''',
+    Platform.CISCO_ASA: '''
+ASA Version 9.12(4)67
+interface GigabitEthernet0/0
+ nameif outside
+ security-level 0
+interface GigabitEthernet0/1
+ nameif inside
+ security-level 100
+access-list ENTRANT extended permit ip any any
+access-group ENTRANT in interface outside
+crypto ipsec ikev1 transform-set VIEUX esp-3des esp-md5-hmac
+crypto map M 1 set ikev1 transform-set VIEUX
+crypto ikev1 enable outside
+crypto ikev1 policy 10
+ encryption 3des
+ group 2
+telnet 10.0.0.0 255.0.0.0 inside
+http server enable
+http server idle-timeout 600
+http 0.0.0.0 0.0.0.0 outside
+ssh 0.0.0.0 0.0.0.0 inside
+ssh timeout 60
+snmp-server host inside 10.0.0.5 community <masked:default> version 2c
+ssl server-version tlsv1
+logging enable
 ''',
 }
 
@@ -339,6 +422,118 @@ wlan ssid-profile siege
 line vty 0 63
  authentication-mode scheme
 ''',
+    Platform.CISCO_IOS: '''
+version 17.12
+service password-encryption
+security passwords min-length 14
+aaa new-model
+aaa authentication login default local
+enable secret 9 <masked>
+username jean privilege 15 secret 9 <masked>
+login block-for 120 attempts 5 within 60
+crypto isakmp policy 10
+ encr aes 256
+ hash sha256
+ group 14
+no ip http server
+ip http secure-server
+ip http access-class ipv4 ADMIN
+no vstack
+ip ssh version 2
+logging host 10.0.0.2
+ntp server 10.0.0.1
+banner login ^C
+ip http server
+Accès réservé ^C
+line con 0
+ exec-timeout 5 0
+line vty 0 4
+ access-class ADMIN in vrf-also
+ exec-timeout 10 0
+ transport input ssh
+line vty 5 15
+ transport input none
+end
+''',
+    Platform.CISCO_IOS_XE: '''
+version 17.12
+service password-encryption
+security passwords min-length 14
+aaa new-model
+aaa authentication login default local
+enable secret 9 <masked>
+username jean privilege 15 secret 9 <masked>
+login block-for 120 attempts 5 within 60
+crypto isakmp policy 10
+ encr aes 256
+ hash sha256
+ group 14
+no ip http server
+ip http secure-server
+ip http access-class ipv4 ADMIN
+no vstack
+ip ssh version 2
+logging host 10.0.0.2
+ntp server 10.0.0.1
+banner login ^C
+ip http server
+Accès réservé ^C
+line con 0
+ exec-timeout 5 0
+line vty 0 4
+ access-class ADMIN in vrf-also
+ exec-timeout 10 0
+ transport input ssh
+line vty 5 15
+ transport input none
+end
+''',
+    Platform.CISCO_NXOS: '''
+version 10.4(5) Bios:version 01.11
+no feature telnet
+feature nxapi
+nxapi https port 443
+login block-for 120 attempts 5 within 60
+snmp-server user sup network-operator auth sha <masked> priv <masked> localizedkey
+logging server 10.0.0.2
+ntp server 10.0.0.1 use-vrf management
+line vty
+  exec-timeout 10
+  access-class ADMIN in
+''',
+    Platform.CISCO_ASA: '''
+ASA Version 9.18(4)
+interface GigabitEthernet0/0
+ nameif outside
+ security-level 0
+access-list ENTRANT extended permit tcp any host 10.0.0.8 eq https
+access-list ENTRANT extended permit ip any any inactive
+access-list SORTANT extended permit ip any any
+access-group ENTRANT in interface outside
+access-group SORTANT in interface inside
+crypto ipsec ikev1 transform-set INUTILISE esp-3des esp-md5-hmac
+crypto ikev1 am-disable
+crypto ikev1 enable outside
+crypto ikev1 policy 10
+ encryption aes-256
+ hash sha
+ group 14
+aaa authentication ssh console LOCAL
+aaa authentication http console LOCAL
+aaa local authentication attempts max-fail 5
+http server enable
+http 10.0.0.0 255.0.0.0 inside
+ssh 10.0.0.0 255.0.0.0 inside
+ssh timeout 10
+password-policy minimum-length 14
+snmp-server host inside 10.0.0.5 version 3 sup
+ssl server-version tlsv1.2
+logging enable
+logging host inside 10.0.0.2
+ntp server 10.0.0.1
+banner login Acces reserve
+banner login telnet 0.0.0.0 0.0.0.0 outside
+''',
 }
 def noter(texte, platform):
     lu = Configuration.of(plain(texte), platform)
@@ -405,6 +600,24 @@ def test_ce_qu_un_compte_limite_ne_voit_pas_n_est_pas_un_manque():
                        'set action accept\nnext\nend', "policy_open", "passed"),
     (Platform.FORTIOS, 'config system interface\nedit "l"\nconfig ipv6\nset ip6-allowaccess telnet\nend\nnext\nend', "telnet", "failed"),
     (Platform.COMWARE, "sysname a\nline aux 0\n authentication-mode none\nline vty 0 4", "remote_authentication", "passed"),
+    # Cisco : ce que la configuration tait n'est affirmé que si la valeur d'usine est connue.
+    (Platform.CISCO_IOS, "version 15.2\nline vty 0 4\n login", "telnet", "unknown"),
+    (Platform.CISCO_IOS, "version 15.2\nline vty 0 4\n login", "http", "unknown"),
+    (Platform.CISCO_IOS, "version 15.2\nline vty 0 4\n login", "smart_install", "unknown"),
+    (Platform.CISCO_IOS, "version 15.2\nline vty 0 4\n login", "idle_timeout", "passed"),
+    (Platform.CISCO_IOS, "version 15.2\nline vty 0 4\n login", "ssh_version", "failed"),
+    (Platform.CISCO_IOS, "version 15.2\nline vty 0 4\n no exec-timeout", "idle_timeout", "failed"),
+    (Platform.CISCO_IOS, "version 15.2\nhostname a\nend", "trusted_hosts", "unknown"),
+    (Platform.CISCO_IOS, "version 15.2\naaa new-model\naaa authentication login VTY none\nline vty 0 4\n login authentication VTY",
+     "remote_authentication", "failed"),
+    (Platform.CISCO_IOS, "version 15.2\naaa new-model\naaa authentication login CON none\nline vty 0 4", "remote_authentication", "passed"),
+    (Platform.CISCO_IOS, "version 15.2\nsnmp-server community <masked> view v RW 5\nend", "snmp_write", "failed"),
+    (Platform.CISCO_IOS, "version 15.2\nsnmp-server community <masked> RO RW-LISTE\nend", "snmp_write", "passed"),
+    (Platform.CISCO_NXOS, "version 9.3(5)\nfeature nxapi\nline vty", "http", "unknown"),
+    (Platform.CISCO_NXOS, "version 9.3(5)\ninterface mgmt0\n  ip access-group ADMIN in", "trusted_hosts", "passed"),
+    (Platform.CISCO_ASA, "ASA Version 9.12\nhostname a\nnames", "tls", "unknown"),
+    (Platform.CISCO_ASA, "ASA Version 9.12\nsnmp-server community <masked>\nnames", "snmp_default", "unknown"),
+    (Platform.CISCO_ASA, "ASA Version 9.12\nhostname a\nnames", "vpn_aggressive", "passed"),
 ], ids=str)
 def test_cas_particuliers(platform, texte, regle, attendu):
     assert reponses(texte, platform)[regle] == attendu
@@ -420,6 +633,27 @@ def test_deux_domaines_virtuels_sont_lus_separement():
 def test_les_lignes_d_une_banniere_ne_sont_pas_des_reglages():
     config = ArubaConfig("banner motd ^\ntelnet server vrf default\n^\nhostname a", "10.13")
     assert not config.has("telnet server") and config.has("hostname a")
+    config = CiscoConfig("banner login ^C\nip http server\n5^3\nip http server ^C\nhostname a", "17.9.4")
+    assert not config.has("ip http") and config.has("hostname a")
+
+
+@pytest.mark.parametrize("version, attendu", [("16.12.4", "unknown"), ("17.3.1", "passed")])
+def test_smart_install_n_existe_plus_sur_ios_xe_17(version, attendu):
+    note = assess("version 17.3\nhostname a", Platform.CISCO_IOS_XE, version)
+    assert next(c.answer.status.value for c in note.checks if c.rule.id == "smart_install") == attendu
+
+
+def test_les_lieux_d_un_cisco():
+    ios = {c.rule.id: c.answer.places for c in noter(MAUVAISES[Platform.CISCO_IOS], Platform.CISCO_IOS).checks}
+    asa = {c.rule.id: c.answer.places for c in noter(MAUVAISES[Platform.CISCO_ASA], Platform.CISCO_ASA).checks}
+
+    assert ios["telnet"] == ("line vty 0 4", "line vty 5 15")
+    assert ios["idle_timeout"] == ("line vty 0 4: never closed", "line vty 5 15: 60 minutes")
+    assert ios["password_storage"] == ("username jean", "enable password")
+    assert ios["trusted_hosts"] == ("line vty 0 4", "line vty 5 15", "web administration")
+    assert asa["wan_administration"] == ("http 0.0.0.0 0.0.0.0 outside",) and len(asa["trusted_hosts"]) == 2
+    assert asa["policy_open"] == ("access-list ENTRANT",)
+    assert asa["vpn_ciphers"] == ("crypto ikev1 policy 10", "transform-set VIEUX")
 
 
 def test_les_vraies_configurations_ont_les_trous_attendus():
@@ -434,6 +668,10 @@ def test_les_vraies_configurations_ont_les_trous_attendus():
         "trusted_hosts", "idle_timeout", "password_policy", "login_attempts", "snmp_write", "snmp_v3", "ssh_algorithms", "banner"}
     assert trous("arubainstant#IAP515_8.10.0.6_VWLC") == {"trusted_hosts", "snmp_v3"}
     assert trous("fortigate#FortiGate-91G_7.4.7") == {"wan_administration", "two_factor", "password_policy", "banner"}
+    assert trous("ios#C9200L-24P-4G_17.09.04a") == {
+        "password_policy", "login_attempts", "snmp_default", "snmp_write", "snmp_v3", "remote_logs", "time"}
+    assert trous("ios#asr920_16.8.1b") == {"trusted_hosts", "ssh_version"}
+    assert trous("asa#5512_9.12-4-67_single-context") == {"idle_timeout", "password_policy", "login_attempts", "remote_logs"}
     assert "snmp_default" in trous("procurve#2930M-48G-PoE+_JL322A_WC.16.11.0028")
 
 

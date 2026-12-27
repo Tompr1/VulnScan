@@ -78,7 +78,7 @@ def uptime_seconds(text: str | None) -> int | None:
 
 def identify(output: str) -> DeviceIdentity | None:
     """From ``get system status``, ``show version`` or ``display version``."""
-    for reader in (_fortinet, _aos_cx, _wireless, _aos_s, _comware):
+    for reader in (_fortinet, _aos_cx, _wireless, _aos_s, _comware, _cisco_ios, _cisco_nxos, _cisco_asa):
         identity = reader(output)
         if identity is not None:
             return identity
@@ -135,6 +135,51 @@ def _comware(output: str) -> DeviceIdentity | None:
     return DeviceIdentity(Platform.COMWARE, found[1], found[2], model, uptime_seconds=uptime)
 
 
+def _cisco_ios(output: str) -> DeviceIdentity | None:
+    """IOS and IOS XE. Not IOS XR, another system."""
+    # Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.0(2)SE11, RELEASE SOFTWARE (fc3)
+    found = _find(r"^(?:Cisco IOS Software|IOS \(tm\)).*?\bVersion ([^\s,]+)", output)
+    xe = _find(r"^Cisco IOS[ -]XE Software, Version ([^\s,]+)", output)
+    if not (found or xe):
+        return None
+    is_xe = xe or re.search(r"\bIOS[ -]XE\b", output, re.IGNORECASE)
+    version = xe or found
+    if is_xe:  # 17.09.04a and 03.06.05.E, which NVD and Cisco also write 17.9.4a and 3.6.5E
+        version = re.sub(r"\b0+(?=\d)", "", re.sub(r"\.(?=[A-Za-z])", "", version))
+    up = re.search(r"^(\S+) uptime is (.+)$", output, re.MULTILINE)
+    return DeviceIdentity(
+        Platform.CISCO_IOS_XE if is_xe else Platform.CISCO_IOS, version,
+        # cisco C9200L-24P-4G (ARM64) processor with …
+        model=_find(r"^cisco (\S+) \([^)\n]*\)(?: processor| with)", output),
+        serial_number=_find(r"^System serial number\s*:[ \t]*(\S+)", output) or _find(r"^Processor board ID (\S+)", output),
+        hostname=up[1] if up else None, uptime_seconds=uptime_seconds(up[2]) if up else None,
+    )
+
+
+def _cisco_nxos(output: str) -> DeviceIdentity | None:
+    # "NXOS: version 10.4(5) [Maintenance Release]", "system: version 7.3(13)N1(1)" before Nexus 9000.
+    version = _find(r"^\s*(?:NXOS|system):\s+version (\S+)", output)
+    if version is None or "Nexus Operating System" not in output:
+        return None
+    return DeviceIdentity(
+        Platform.CISCO_NXOS, version, model=_find(r"^\s*cisco (Nexus.*?) Chassis\b", output),
+        serial_number=_find(r"^\s*Processor Board ID (\S+)", output), hostname=_find(r"^\s*Device name:[ \t]*(\S+)", output),
+        uptime_seconds=uptime_seconds(_find(r"^\s*Kernel uptime is (.+)$", output)),
+    )
+
+
+def _cisco_asa(output: str) -> DeviceIdentity | None:
+    version = _find(r"^Cisco Adaptive Security Appliance Software Version (\S+)", output)
+    if version is None or "Threat Defense" in output:  # Firepower shows the ASA it is made from
+        return None
+    up = re.search(r"^(\S+) up (\d.*)$", output, re.MULTILINE)
+    return DeviceIdentity(
+        Platform.CISCO_ASA, version, model=_find(r"^Hardware:\s+([^\s,]+)", output),
+        serial_number=_find(r"^Serial Number:[ \t]*(\S+)", output),
+        hostname=up[1] if up else None, uptime_seconds=uptime_seconds(up[2]) if up else None,
+    )
+
+
 # ── The next commands: what is still missing ────────────────────────────────
 
 def details(output: str) -> dict[str, Any]:
@@ -150,7 +195,8 @@ def details(output: str) -> dict[str, Any]:
                   or _find(r"^\s*DEVICE_NAME\s*:[ \t]*(\S.*?)\s*$", output)),
         # The first one: that of the chassis, or of the stack's first member.
         "serial_number": _find(r"(?:Chassis Serial Nbr|Serial Number|System Serial#|DEVICE_SERIAL_NUMBER)"
-                               r"[ \t]*:[ \t]*([^\s:]+)", output),
+                               r"[ \t]*:[ \t]*([^\s:]+)", output)
+                         or _find(r"^PID:.*\bSN:[ \t]*(\S+)", output),  # Cisco "show inventory"
         # FortiOS "get system performance status" | AOS-CX, AOS-S (its line goes on with the memory)
         "uptime_seconds": uptime_seconds(_find(r"^\s*Up ?Time\s*:[ \t]*(.+?)(?:\s+Memory\b.*)?$", output)),
     }

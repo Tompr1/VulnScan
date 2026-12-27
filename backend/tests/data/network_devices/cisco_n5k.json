@@ -1,0 +1,14 @@
+{
+ "source": "ytti/oxidized spec/model/data/nxos#N5548_7.3.13#simulation.yaml",
+ "greeting": "\r\n\r\nCisco Nexus Operating System (NX-OS) Software\r\nTAC support: http://www.cisco.com/tac\r\nCopyright (c) 2002-2023, Cisco Systems, Inc. All rights reserved.\r\nThe copyrights to certain works contained in this software are\r\nowned by other third parties and used and distributed under\r\nlicense. Certain components of this software are licensed under\r\nthe GNU General Public License (GPL) version 2.0 or the GNU\r\nLesser General Public License (LGPL) Version 2.1. A copy of each\r\nsuch license is available at\r\nhttp://www.opensource.org/licenses/gpl-2.0.php and\r\nhttp://www.opensource.org/licenses/lgpl-2.1.php\r\n\rTEST-12345# ",
+ "dialogue": [
+  [
+   "terminal length 0\n",
+   "terminal length 0\r\n\rTEST-12345# "
+  ],
+  [
+   "show version\n",
+   "show version\r\nCisco Nexus Operating System (NX-OS) Software\r\nTAC support: http://www.cisco.com/tac\r\nDocuments: http://www.cisco.com/en/US/products/ps9372/tsd_products_support_series_home.html\r\nCopyright (c) 2002-2023, Cisco Systems, Inc. All rights reserved.\r\nThe copyrights to certain works contained herein are owned by\r\nother third parties and are used and distributed under license.\r\nSome parts of this software are covered under the GNU Public\r\nLicense. A copy of the license is available at\r\nhttp://www.gnu.org/licenses/gpl.html.\r\n\r\nSoftware\r\n  BIOS:      version 3.6.0\r\n  Power Sequencer Firmware: \r\n             Module 1: v3.0\r\n             Module 2: v2.0\r\n  Microcontroller Firmware:        version v1.2.0.1\r\n  QSFP Microcontroller Firmware:   \r\n             Module not detected\r\n  CXP Microcontroller Firmware:   \r\n             Module not detected\r\n  kickstart: version 7.3(13)N1(1)\r\n  system:    version 7.3(13)N1(1)\r\n  BIOS compile time:       05/09/2012\r\n  kickstart image file is: bootflash:///n5000-uk9-kickstart.7.3.13.N1.1.bin\r\n  kickstart compile time:  2/7/2023 2:00:00 [02/07/2023 13:42:03]\r\n  system image file is:    bootflash:///n5000-uk9.7.3.13.N1.1.bin\r\n  system compile time:     2/7/2023 2:00:00 [02/07/2023 16:03:19]\r\n\r\n\r\nHardware\r\n  cisco Nexus5548 Chassis (\"O2 32X10GE/Modular Universal Platform Supervisor\")\r\n  Intel(R) Xeon(R) CPU         with 8253792 kB of memory.\r\n  Processor Board ID FOC00000001\r\n\r\n  Device name: TEST-12345\r\n  bootflash:    2007040 kB\r\n\r\nKernel uptime is 68 day(s), 19 hour(s), 44 minute(s), 42 second(s)\r\n\r\nLast reset at 132520 usecs after  Mon Jan 19 00:53:59 2026\r\n\r\n  Reason: Disruptive upgrade\r\n  System version: 7.3(9)N1(1)\r\n  Service: \r\n\r\nplugin\r\n  Core Plugin, Ethernet Plugin\r\n\r\nActive Package(s)\r\n\rTEST-12345# "
+  ]
+ ]
+}

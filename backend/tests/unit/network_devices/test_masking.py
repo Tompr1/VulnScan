@@ -23,7 +23,7 @@ def test_configurations_de_vrais_equipements(cas):
     lu = Configuration.of(plain(cas["output"]), platform)
 
     assert [s for s in cas["secrets"] if s.strip('"') in lu.text.replace("<masked:default>", "")] == []
-    assert lu.masked > 0
+    assert lu.masked > 0 or not cas["secrets"]
     assert mask(lu.text, platform).text == lu.text  # remasquer ne change rien
     assert lu.checked(platform) is lu
 
@@ -286,6 +286,146 @@ ike keychain k
 ''',
 }
 SECRETS[Platform.FORTISWITCH] = SECRETS[Platform.FORTIOS]
+SECRETS[Platform.CISCO_IOS] = SECRETS[Platform.CISCO_IOS_XE] = '''
+version 17.9
+service password-encryption
+security passwords min-length 14
+enable secret 9 $9$fuite
+enable password 7 fuite
+enable password level 15 7 fuite
+username jean privilege 15 password 0 fuite MotDePasse password fuite
+username anne privilege 15 secret 9 fuite
+username luc password 7 fuite
+aaa server radius dynamic-author
+ client 10.0.0.1 server-key 7 fuite
+radius server r1
+ address ipv4 10.0.0.1 auth-port 1812 acct-port 1813
+ key 7 fuite
+ pac key 7 fuite
+tacacs-server host 10.0.0.2 key 7 fuite
+radius-server key fuite
+key chain ospf
+ key 1
+  key-string 7 fuite
+crypto isakmp policy 10
+ encr aes 256
+ authentication pre-share
+ group 14
+crypto isakmp key 6 fuite address 10.0.0.9
+crypto isakmp key fuite address 0.0.0.0 0.0.0.0
+crypto isakmp client configuration group vpn
+ key fuite
+crypto ikev2 keyring k
+ peer p
+  pre-shared-key local fuite
+  pre-shared-key remote 6 fuite
+crypto pki trustpoint t
+ password 7 fuite
+interface Tunnel0
+ ip nhrp authentication fuite
+ tunnel key 123456
+interface GigabitEthernet1
+ ip ospf message-digest-key 1 md5 7 fuite
+ ip ospf authentication-key 7 fuite
+ standby 1 authentication fuite
+ standby 1 authentication text fuite
+ standby 2 authentication md5 key-string 7 fuite timeout 30
+ vrrp 1 authentication text fuite
+ glbp 1 authentication md5 key-string fuite
+ ppp chap password 7 fuite
+ ppp pap sent-username jean password 7 fuite
+ isis password fuite
+ cts manual
+  sap pmk fuite mode-list gcm-encrypt
+router bgp 65000
+ neighbor 10.0.0.3 password 7 fuite
+ neighbor 10.0.0.3 send-community both
+mpls ldp neighbor 10.0.0.4 password fuite
+ntp authentication-key 1 md5 fuite 7
+snmp-server community fuite RW 5
+snmp-server community fuite view tout RO ADMIN
+snmp-server community 7 fuite RO
+snmp-server host 10.0.0.5 fuite
+snmp-server host 10.0.0.5 version 2c fuite bgp
+snmp-server host 10.0.0.5 vrf Mgmt informs version 2c fuite
+snmp-server host 10.0.0.5 traps version 1 fuite
+snmp-server enable traps snmp authentication linkdown
+ip ftp password 7 fuite
+ip http client password 7 fuite
+archive
+ path ftp://jean:fuite@10.0.0.6/conf
+wlan w 1 w
+ security wpa psk set-key ascii 0 fuite avec fuite
+line vty 0 4
+ password 7 fuite
+ exec-timeout 10 0
+ transport input ssh
+ip ssh version 2
+!
+banner login ^C password: fuite ^C
+'''
+SECRETS[Platform.CISCO_NXOS] = '''
+version 10.4(5) Bios:version 01.11
+feature nxapi
+no password strength-check
+username admin password 5 $5$fuite role network-admin
+username jean passphrase lifetime 99999 warntime 7 gracetime 3
+snmp-server user admin network-admin auth md5 0xfuite priv 0xfuite localizedkey
+snmp-server user sup network-operator auth sha 0xfuite priv aes-128 0xfuite localizedV2key
+snmp-server community fuite group network-admin
+snmp-server community fuite group network-operator
+snmp-server host 10.0.0.1 traps version 2c fuite
+snmp-server host 10.0.0.1 use-vrf management
+radius-server host 10.0.0.2 key 7 "fuite" authentication accounting
+tacacs-server key 7 "fuite"
+key chain ospf
+  key 1
+    key-string 7 fuite
+ntp authentication-key 1 md5 fuite 7
+interface Vlan10
+  ip ospf authentication-key 3 fuite
+  hsrp 1
+    authentication md5 key-chain ospf
+  hsrp 2
+    authentication text fuite
+  hsrp 3
+    authentication fuite
+router bgp 65000
+  neighbor 10.0.0.3
+    password 3 fuite
+line vty
+  exec-timeout 10
+'''
+SECRETS[Platform.CISCO_ASA] = '''
+ASA Version 9.12(4)67
+hostname fw
+enable password $sha512$5000$fuite== pbkdf2
+passwd fuite encrypted
+password encryption aes
+password-policy minimum-length 14
+username jean password fuite nt-encrypted privilege 15
+username anne password $sha512$5000$fuite pbkdf2 privilege 15
+aaa-server R (inside) host 10.0.0.1
+ key fuite
+ radius-common-pw fuite
+aaa-server L (inside) host 10.0.0.2
+ ldap-login-password fuite
+ ldap-login-dn cn=lecture
+tunnel-group 10.0.0.9 ipsec-attributes
+ ikev1 pre-shared-key fuite
+ ikev2 remote-authentication pre-shared-key fuite
+ ikev2 local-authentication pre-shared-key 0 fuite
+failover key fuite
+failover ipsec pre-shared-key fuite
+snmp-server community fuite
+snmp-server host inside 10.0.0.5 community fuite version 2c
+snmp-server host inside 10.0.0.6 version 3 sup
+ssh 10.0.0.0 255.0.0.0 inside
+ssh timeout 10
+ntp authentication-key 1 md5 fuite
+crypto ikev1 policy 10
+ authentication pre-share
+'''
 
 # Ce que le diagnostic devra lire : jamais masqué.
 CONSERVE = {
@@ -298,7 +438,18 @@ CONSERVE = {
     Platform.ARUBAOS: ["opmode wpa2-psk-aes", "authentication pre-share", "loginsession timeout 30"],
     Platform.ARUBA_INSTANT: ["opmode wpa2-psk-aes", "name vc"],
     Platform.COMWARE: ["authentication-mode scheme", "service-type ssh", "local-user admin class manage"],
+    Platform.CISCO_IOS: ["service password-encryption", "security passwords min-length 14", "enable password 7 <masked>",
+                         "username luc password 7 <masked>", "username anne privilege 15 secret 9 <masked>",
+                         "authentication pre-share", "encr aes 256", "snmp-server community <masked> RW 5",
+                         "snmp-server community <masked> view tout RO ADMIN", "snmp-server community 7 <masked> RO",
+                         "neighbor 10.0.0.3 send-community both", "snmp-server enable traps snmp authentication linkdown",
+                         "exec-timeout 10 0", "ip ssh version 2", "key chain ospf"],
+    Platform.CISCO_NXOS: ["no password strength-check", "snmp-server community <masked> group network-admin",
+                          "snmp-server host 10.0.0.1 use-vrf management", "exec-timeout 10"],
+    Platform.CISCO_ASA: ["password encryption aes", "password-policy minimum-length 14", "ssh 10.0.0.0 255.0.0.0 inside",
+                         "snmp-server host inside 10.0.0.6 version 3 sup", "authentication pre-share", "ssh timeout 10"],
 }
+CONSERVE[Platform.CISCO_IOS_XE] = CONSERVE[Platform.CISCO_IOS]
 
 
 @pytest.mark.parametrize("platform", Platform, ids=lambda p: p.value)
@@ -323,6 +474,25 @@ def test_une_communaute_par_defaut_reste_reperable(platform, ligne, attendu):
     assert mask(ligne, platform).text == attendu
 
 
+@pytest.mark.parametrize("platform, ligne", [
+    (Platform.CISCO_IOS_XE, "mgmtuser username ap password 0 {} secret 0 {}"),
+    (Platform.CISCO_IOS, "username jean password 0 {} privilege 15"), (Platform.CISCO_IOS, "username jean password {} privilege 15"),
+    (Platform.CISCO_ASA, "username jean password {} pbkdf2 privilege 15"),
+    (Platform.CISCO_NXOS, "username jean password 0 {} role network-admin"),
+    (Platform.AOS_CX, "radius-server host 10.0.0.1 key plaintext {} vrf mgmt"),
+    (Platform.AOS_CX, "snmp-server host 10.0.0.3 trap version v2c community {} vrf mgmt"),
+    (Platform.AOS_S, "radius-server host 10.0.0.2 key {} acct-port 1813"), (Platform.ARUBAOS, "mgmt-user admin root {}"),
+    (Platform.COMWARE, "password simple {} role x"),
+])
+@pytest.mark.parametrize("secret", ["MotDePASSWORD1", "MySecret", "token-42", "fw-key"])
+def test_un_secret_qui_ressemble_a_un_mot_cle_est_masque(platform, ligne, secret):
+    assert secret not in mask(ligne.replace("{}", secret), platform).text
+
+
+def test_un_secret_cisco_qui_est_un_mot_cle():
+    assert mask("username jean password 0 password role x", Platform.CISCO_NXOS).text.startswith("username jean password 0 <masked>")
+
+
 def test_une_cle_coupee_ou_un_guillemet_jamais_ferme_ne_laisse_rien():
     assert "fuite" not in mask("x\n-----BEGIN RSA PRIVATE KEY-----\nfuite\nfuite", Platform.AOS_CX).text
     assert "fuite" not in mask('config a\n    set password "fuite\nfuite\nfuite', Platform.FORTIOS).text
@@ -345,6 +515,10 @@ def test_ce_qui_bouge_tout_seul_est_retire():
     (Platform.FORTIOS, ""), (Platform.FORTIOS, "Unknown action 0\nCommand fail. Return code 1\n"),
     (Platform.FORTIOS, "a\nb\nc\nd\n"), (Platform.AOS_CX, "Invalid input: running-config\nfuite\nfuite\nfuite"),
     (Platform.ARUBAOS, "\n% Invalid input detected at '^' marker.\n\n\n"), (Platform.COMWARE, "Permission denied.\n"),
+    (Platform.CISCO_IOS, "                 ^\n% Invalid input detected at '^' marker.\n\n"),
+    (Platform.CISCO_IOS_XE, "Command authorization failed.\n\n"), (Platform.CISCO_ASA, "ERROR: % Invalid input detected at '^' marker.\n"),
+    # Un compte de faible privilège ne voit que ces lignes, sans avertissement.
+    (Platform.CISCO_IOS, "Building configuration...\n\nCurrent configuration : 57 bytes\n!\nboot-start-marker\nboot-end-marker\n!\nend\n"),
 ])
 def test_un_refus_n_est_pas_une_configuration(platform, reponse):
     with pytest.raises(NotAConfiguration) as refus:

@@ -26,7 +26,7 @@ from app.inventory.audit.rules import cve_severity, exploited_first
 from app.network_devices import configurations
 from app.network_devices.commands import Platform
 from app.network_devices.hardening.model import Assessment, Checked, Status, by_severity, grade
-from app.network_devices.versions import VersionKey, is_affected, version_key
+from app.network_devices.versions import VersionKey, cisco_key, is_affected, version_key
 from app.scanner.context import stable_fingerprint
 from app.scanner.plugins.base import Finding
 
@@ -43,6 +43,7 @@ class Product:
     title: str
     cpes: tuple[tuple[str, str], ...] = ()  # (vendor, product); none: NVD does not follow it by version
     lifecycle: str | None = None  # endoflife.date product; None: it has none
+    key_of: Callable[[str | None], VersionKey | None] = version_key  # how it numbers its releases
 
 
 # Checked against NVD (December 2026). HPE Aruba's products are filed under
@@ -58,6 +59,11 @@ PRODUCTS: dict[Platform, Product] = {
                                                       ("hp", "instantos"), ("hpe", "instantos"))),
     # NVD files Comware's CVEs under each switch model, without its releases.
     Platform.COMWARE: Product("Comware"),
+    Platform.CISCO_IOS: Product("Cisco IOS", (("cisco", "ios"),), key_of=cisco_key),
+    Platform.CISCO_IOS_XE: Product("Cisco IOS XE", (("cisco", "ios_xe"),), "cisco-ios-xe", cisco_key),
+    Platform.CISCO_NXOS: Product("Cisco NX-OS", (("cisco", "nx-os"),), key_of=cisco_key),
+    Platform.CISCO_ASA: Product("Cisco ASA", (("cisco", "adaptive_security_appliance_software"),
+                                              ("cisco", "adaptive_security_appliance")), key_of=cisco_key),
 }
 
 
@@ -146,7 +152,7 @@ def _assessed(db: Session, device: models.NetworkDevice) -> tuple[Assessment | N
 
 def audit(device: ReadDevice, reference: ReferenceData, today: date) -> list[Finding]:
     product = product_of(device.platform, device.version)
-    key = version_key(device.version)
+    key = product.key_of(device.version)
     findings, gaps = [_identified(device)], []
 
     if key is None:
@@ -183,17 +189,17 @@ def known_vulnerabilities(product: Product, installed: VersionKey, reference: Re
     keys = {Cpe("o", vendor, name).product_key for vendor, name in product.cpes}
     found = []
     for record in reference.cves.records_for(keys):
-        match = next((m for m in record.matches if m.cpe.product_key in keys and is_affected(m, installed)), None)
+        match = next((m for m in record.matches if m.cpe.product_key in keys and is_affected(m, installed, product.key_of)), None)
         if match is not None:
             found.append(KnownVulnerability(record, match, reference.kev.get(record.cve_id)))
     return sorted(found, key=lambda v: v.urgency)
 
 
-def fixed_in(vulnerabilities: Sequence[KnownVulnerability]) -> str | None:
+def fixed_in(vulnerabilities: Sequence[KnownVulnerability], product: Product) -> str | None:
     """The version fixing every one of them; None when NVD does not give
     the fix of one (it may only give the last version affected)."""
     fixes = [v.match.versions.end_excluding for v in vulnerabilities]
-    return max(fixes, key=version_key) if fixes and all(fixes) else None
+    return max(fixes, key=product.key_of) if fixes and all(fixes) else None
 
 
 # ── Findings ────────────────────────────────────────────────────────────────
@@ -245,7 +251,7 @@ def _vulnerable(device: ReadDevice, product: Product, vulnerabilities: Sequence[
     if exploited:
         title += f", {len(exploited)} actively exploited"
     scores = [v.record.cvss for v in vulnerabilities if v.record.cvss is not None]
-    highest, fix = max(scores, default=None), fixed_in(vulnerabilities)
+    highest, fix = max(scores, default=None), fixed_in(vulnerabilities, product)
     action = (f"Update {product.title} to {fix} or later." if fix else
               f"Update {product.title} to the latest release the vendor recommends for this model "
               "(each CVE names its fixed release).")

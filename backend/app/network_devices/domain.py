@@ -18,10 +18,11 @@ DEFAULT_SSH_PORT = 22
 class Vendor(StrEnum):
     FORTINET = "fortinet"
     HPE_ARUBA = "hpe_aruba"
+    CISCO = "cisco"
 
     @property
     def label(self) -> str:
-        return {Vendor.FORTINET: "Fortinet", Vendor.HPE_ARUBA: "HPE Aruba"}[self]
+        return {Vendor.FORTINET: "Fortinet", Vendor.HPE_ARUBA: "HPE Aruba", Vendor.CISCO: "Cisco"}[self]
 
 
 class DeviceKind(StrEnum):

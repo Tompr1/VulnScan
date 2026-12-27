@@ -9,6 +9,7 @@ device would have the CVE. Here a bound that cannot be read matches nothing.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from app.cve.cpe import ANY, CpeMatch
 
@@ -30,12 +31,30 @@ def version_key(text: str | None) -> VersionKey | None:
     return tuple(numbers)
 
 
-def is_affected(match: CpeMatch, installed: VersionKey) -> bool:
+# 15.2(7)E3, 17.9.4a, 9.12(4)67, 7.3(13)N1(1). NVD writes 15.2\\(7\\)e3, and 9.12.4.67 for an ASA.
+_CISCO = re.compile(r"\d+\.\d+(?:[.()]|\d|[a-z])*", re.IGNORECASE)
+_LETTERS = 1_000_000  # above any number: a letter is never taken for one
+
+
+def cisco_key(text: str | None) -> VersionKey | None:
+    """:func:`version_key` for Cisco. The letters of a release train (E, M,
+    SE…) tell it from another; they do not say which came first."""
+    text = (text or "").strip().replace("\\", "").lower()
+    if not _CISCO.fullmatch(text):
+        return None
+    parts = [int(p) if p.isdigit() else _LETTERS + int.from_bytes(p.encode()) for p in re.findall(r"\d+|[a-z]+", text)]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def is_affected(match: CpeMatch, installed: VersionKey,
+                key_of: Callable[[str | None], VersionKey | None] = version_key) -> bool:
     """Whether this NVD entry names the installed version. One naming no
     version at all cannot tell a fixed device from a vulnerable one: no."""
     versions = match.versions
     if versions.is_unbounded:
-        return match.cpe.version not in (ANY, "-") and version_key(match.cpe.version) == installed
+        return match.cpe.version not in (ANY, "-") and key_of(match.cpe.version) == installed
     for bound, holds in (
         (versions.start_including, lambda key: installed >= key),
         (versions.start_excluding, lambda key: installed > key),
@@ -43,7 +62,7 @@ def is_affected(match: CpeMatch, installed: VersionKey) -> bool:
         (versions.end_excluding, lambda key: installed < key),
     ):
         if bound:
-            key = version_key(bound)
+            key = key_of(bound)
             if key is None or not holds(key):
                 return False
     return True

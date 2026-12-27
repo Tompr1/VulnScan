@@ -27,6 +27,7 @@ logger = logging.getLogger("v0cday.network_devices")
 _FIRST: dict[Vendor, tuple[str, ...]] = {
     Vendor.FORTINET: ("get system status",),
     Vendor.HPE_ARUBA: ("show version", "display version"),
+    Vendor.CISCO: ("show version",),
 }
 
 # field missing -> commands that may show it, in order.
@@ -41,6 +42,10 @@ _NEXT: dict[Platform, tuple[tuple[str, tuple[str, ...]], ...]] = {
     Platform.ARUBAOS: (("serial_number", ("show inventory",)), ("hostname", ("show hostname",))),
     Platform.ARUBA_INSTANT: (("serial_number", ("show activate status",)),),
     Platform.COMWARE: (("serial_number", ("display device manuinfo",)),),
+    Platform.CISCO_IOS: (("serial_number", ("show inventory",)),),
+    Platform.CISCO_IOS_XE: (("serial_number", ("show inventory",)),),
+    Platform.CISCO_NXOS: (("serial_number", ("show inventory",)),),
+    Platform.CISCO_ASA: (("serial_number", ("show inventory",)),),
 }
 
 # What shows the whole configuration. On FortiOS, what differs from the factory
@@ -53,6 +58,10 @@ _CONFIGURATION: dict[Platform, str] = {
     Platform.ARUBAOS: "show running-config",
     Platform.ARUBA_INSTANT: "show running-config",
     Platform.COMWARE: "display current-configuration",
+    Platform.CISCO_IOS: "show running-config",
+    Platform.CISCO_IOS_XE: "show running-config",
+    Platform.CISCO_NXOS: "show running-config",
+    Platform.CISCO_ASA: "show running-config",
 }
 
 _ALLOWED = frozenset(
@@ -80,11 +89,12 @@ def run(shell: Shell, command: str) -> str:
 def read_identity(shell: Shell, declared: Vendor) -> DeviceIdentity | None:
     """What the device is, or None when it is no system known here. The
     declared vendor is tried first, not trusted: people pick the wrong one."""
-    for vendor in sorted(Vendor, key=lambda v: v is not declared):
-        for command in _FIRST[vendor]:
-            identity = identify(run(shell, command))
-            if identity is not None:
-                return _complete(shell, identity)
+    vendors = sorted(Vendor, key=lambda v: v is not declared)
+    # Vendors share some of these commands: each is sent once.
+    for command in dict.fromkeys(command for vendor in vendors for command in _FIRST[vendor]):
+        identity = identify(run(shell, command))
+        if identity is not None:
+            return _complete(shell, identity)
     return None
 
 

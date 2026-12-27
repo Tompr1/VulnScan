@@ -425,6 +425,30 @@ def test_la_configuration_est_notee_sans_que_les_constats_la_citent(banc, db):
     assert not db.query(models.Finding).filter(models.Finding.job_id == relance.id, models.Finding.plugin_id.like("%config%")).count()
 
 
+def test_un_commutateur_cisco_de_bout_en_bout(banc, db):
+    """Session enregistrée sur un Catalyst 9200L : lecture, CVE, note, et aucun secret en base."""
+    donnees = Path(__file__).parents[1] / "data/network_devices"
+    session = json.loads((donnees / "cisco_c9200l.json").read_text())
+    cas = next(c for c in json.loads((donnees / "configurations.json").read_text()) if c["source"].startswith("ios#C9200L"))
+    dialogue = [*session["dialogue"], ("show running-config\n", cas["output"])]
+    with SshServer([CLE], console=Console(session["greeting"], dialogue, "LAB-SW123_9200L#")) as sw:
+        assert banc.declarer(ssh_port=sw.port, vendor="cisco", kind="switch", read_configuration=True).status_code == 200
+        approuver_directement(db)
+        banc.tester(banc.lire()["id"])
+        banc.sonde()
+
+    vu = banc.lire()
+    assert (vu["identity"]["platform_label"], vu["identity"]["version"], vu["identity"]["other_vendor"]) == ("Cisco IOS XE", "17.9.4a", None)
+    executer(banc, banc.file.scans[-1])
+    db.expire_all()
+    constats = {f.plugin_id.removeprefix("network_device."): f for f in db.query(models.Finding).filter_by(job_id=banc.file.scans[-1])}
+    assert {"os_vulnerable", "config.snmp_default", "config.snmp_write"} <= set(constats)
+    assert constats["os_vulnerable"].title == "Cisco IOS XE 17.9.4a has 1 known vulnerability"
+    assert banc.lire()["configuration_score"]["grade"] == "E"
+    [gardee] = configurations.kept(db, db.query(models.NetworkDevice).one())
+    assert [s for s in cas["secrets"] if s in configurations.text_of(gardee)] == []
+
+
 def test_une_configuration_refusee_est_dite_par_le_scan(banc, db):
     banc.declarer(read_configuration=True)
     approuver_directement(db)
@@ -564,7 +588,7 @@ def test_une_cible_connue_par_ses_scans_est_enregistree(banc, db):
 
 @pytest.mark.parametrize("corps, statut", [
     ({"target": "10.0.0.0/24"}, 400), ({"target": "10.9.9.9"}, 404), ({"credential_id": 31}, 404),
-    ({"vendor": "cisco"}, 422), ({"ssh_port": 0}, 422),
+    ({"vendor": "inconnu"}, 422), ({"ssh_port": 0}, 422),
 ])
 def test_declarations_refusees(banc, db, corps, statut):
     assert banc.declarer(**corps).status_code == statut

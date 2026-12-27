@@ -18,7 +18,7 @@ import paramiko
 _CODES = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|[()][A-Z0-9]|[=>78DM])")
 # ProCurve scrolls instead of sending a new line: "\e[1M … \e[1L", or "\eE".
 _NEW_LINE = re.compile(r"\x1b\[1M\x1b\[\??\d+(?:;\d+)*[A-Za-z]\x1b\[1L|\x1bE")
-_PAGER = re.compile(r"-{2,} ?more ?-{2,}|, next page: space, next line: enter, quit: control-c", re.IGNORECASE)
+_PAGER = re.compile(r"<?-{2,} ?more ?-{2,}>?|, next page: space, next line: enter, quit: control-c", re.IGNORECASE)
 _PRESS_KEY = re.compile(r"press any key to continue\s*$", re.IGNORECASE)
 _ACCEPT = re.compile(r"\(press 'a' to accept\):\s*$", re.IGNORECASE)
 _PROMPT = re.compile(r"^[(<\[]?(\w[\w.@:\-]*).{0,80}[#>$]$")
