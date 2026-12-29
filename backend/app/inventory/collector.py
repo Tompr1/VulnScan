@@ -29,12 +29,26 @@ SourceFactory = Callable[[EntraAppCredentials], InventorySource]
 
 _MAX_STATUS_MESSAGE = 1000
 
+# A sync sends one request per detected app: at most 4 per second, and more
+# patience than an interactive call. 2,000 apps take at least 8 min 20, to
+# keep under SCAN_JOB_TIMEOUT (25 min by default), which kills the job.
+_SYNC_MIN_INTERVAL_SECONDS = 0.25
+_SYNC_MAX_RETRIES = 8
+
 
 class ConnectionNotFoundError(LookupError):
     pass
 
 
 def intune_source(credentials: EntraAppCredentials) -> InventorySource:
+    """For the background sync."""
+    return IntuneSource(
+        GraphClient(credentials, max_retries=_SYNC_MAX_RETRIES, min_interval=_SYNC_MIN_INTERVAL_SECONDS)
+    )
+
+
+def interactive_intune_source(credentials: EntraAppCredentials) -> InventorySource:
+    """For the connection test: a user is waiting, so it gives up sooner."""
     return IntuneSource(GraphClient(credentials))
 
 

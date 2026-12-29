@@ -39,8 +39,8 @@ class FakeGraph:
         return route(request) if _takes_request(route) else route()
 
     def client(self, **kwargs) -> GraphClient:
-        return GraphClient(CREDENTIALS, http=httpx.Client(transport=httpx.MockTransport(self)),
-                           sleep=self.sleeps.append, **kwargs)
+        options = {"sleep": self.sleeps.append, "jitter": lambda: 1.0, **kwargs}
+        return GraphClient(CREDENTIALS, http=httpx.Client(transport=httpx.MockTransport(self)), **options)
 
     def graph_calls(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.url.host == "graph.microsoft.com"]
