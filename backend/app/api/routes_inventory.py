@@ -25,7 +25,7 @@ from app.db import models
 from app.db.session import SessionLocal
 from app.identity.collector import DirectorySourceFactory, entra_directory_source
 from app.inventory.alerts import AlertSettings
-from app.inventory.collector import SourceFactory, credentials_of, intune_source
+from app.inventory.collector import SourceFactory, credentials_of, interactive_intune_source
 from app.inventory.domain import Platform
 from app.inventory.intune.graph_client import GraphError
 from app.inventory.repository import SqlInventoryReadModel
@@ -40,7 +40,7 @@ OSQUERY_MANAGED = "The osquery agents are managed in Settings > osquery agents"
 
 
 def get_inventory_source_factory() -> SourceFactory:
-    return intune_source
+    return interactive_intune_source
 
 
 def get_directory_source_factory() -> DirectorySourceFactory:

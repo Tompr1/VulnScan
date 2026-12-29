@@ -5,7 +5,9 @@ Minimal Microsoft Graph client (application permissions, read-only).
   token is cached until shortly before it expires.
 - Paging: follows ``@odata.nextLink``.
 - Throttling: 429 / 503 / 504 are retried after ``Retry-After`` seconds
-  (Intune throttles per tenant), with an exponential fallback.
+  (Intune throttles per tenant), with an exponential, slightly random
+  fallback. ``min_interval`` spaces the requests of a long collection so it
+  stays under the limit in the first place.
 - Errors are turned into explicit exceptions whose message says what to fix
   (wrong secret, missing admin consent, missing licence…), since they are
   shown to the user. Each call names the permission it needs, so a 403
@@ -15,6 +17,7 @@ The HTTP layer is an injected ``httpx.Client``: tests plug a MockTransport.
 """
 from __future__ import annotations
 
+import random
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -29,6 +32,7 @@ REQUIRED_PERMISSION = "DeviceManagementManagedDevices.Read.All"
 
 _RETRYABLE = {429, 503, 504}
 _TOKEN_REFRESH_MARGIN_SECONDS = 120
+_MAX_BACKOFF_SECONDS = 60.0
 
 
 class GraphError(RuntimeError):
@@ -66,12 +70,19 @@ class GraphClient:
         max_retries: int = 4,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        min_interval: float = 0.0,
+        jitter: Callable[[], float] = lambda: random.uniform(0.75, 1.0),
     ) -> None:
+        """``min_interval``: seconds between the starts of two Graph requests.
+        ``jitter``: factor applied to a delay Graph did not choose."""
         self._credentials = credentials
         self._http = http or httpx.Client(timeout=60)
         self._max_retries = max_retries
         self._monotonic = monotonic
         self._sleep = sleep
+        self._min_interval = min_interval
+        self._jitter = jitter
+        self._last_request_at: float | None = None
         self._token: str | None = None
         self._token_expires_at = 0.0
 
@@ -97,7 +108,9 @@ class GraphClient:
     def _request(self, url: str, params: Mapping[str, Any] | None, permission: str) -> dict[str, Any]:
         token_refreshed = False
         for attempt in range(self._max_retries + 1):
-            response = self._http.get(url, params=params, headers={"Authorization": f"Bearer {self._access_token()}"})
+            token = self._access_token()
+            self._pace()
+            response = self._http.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
             if response.status_code == 401 and not token_refreshed:
                 self._token = None  # expired or revoked: get a new one, once
                 token_refreshed = True
@@ -105,10 +118,28 @@ class GraphClient:
             if response.status_code in _RETRYABLE:
                 if attempt == self._max_retries:
                     break
-                self._sleep(_retry_delay(response, attempt))
+                self._sleep(self._retry_delay(response, attempt))
                 continue
             return _json_or_raise(response, permission)
-        raise GraphError(f"Microsoft Graph is still throttling after {self._max_retries} retries: {url}")
+        problem = "throttling" if response.status_code == 429 else "unavailable"
+        raise GraphError(
+            f"Microsoft Graph is still {problem} (HTTP {response.status_code}) after {self._max_retries} retries: {url}"
+        )
+
+    def _pace(self) -> None:
+        if self._min_interval <= 0:
+            return
+        if self._last_request_at is not None:
+            wait = self._last_request_at + self._min_interval - self._monotonic()
+            if wait > 0:
+                self._sleep(wait)
+        self._last_request_at = self._monotonic()
+
+    def _retry_delay(self, response: httpx.Response, attempt: int) -> float:
+        try:
+            return max(0.0, float(response.headers.get("Retry-After", "")))
+        except ValueError:
+            return min(_MAX_BACKOFF_SECONDS, float(2**attempt)) * self._jitter()
 
     def _access_token(self) -> str:
         if self._token and self._monotonic() < self._token_expires_at:
@@ -129,13 +160,6 @@ class GraphClient:
         self._token = body["access_token"]
         self._token_expires_at = self._monotonic() + float(body.get("expires_in", 3600)) - _TOKEN_REFRESH_MARGIN_SECONDS
         return self._token
-
-
-def _retry_delay(response: httpx.Response, attempt: int) -> float:
-    try:
-        return max(0.0, float(response.headers.get("Retry-After", "")))
-    except ValueError:
-        return float(2**attempt)
 
 
 def _json_body(response: httpx.Response) -> dict[str, Any]:

@@ -75,6 +75,52 @@ def test_sans_retry_after_les_reessais_s_espacent_exponentiellement():
     assert graph.sleeps == [1.0, 2.0]
 
 
+def test_sans_retry_after_l_attente_est_plafonnee_a_une_minute():
+    graph = FakeGraph({("GET", DEVICES): [httpx.Response(429)]})
+
+    with pytest.raises(GraphError):
+        graph.client(max_retries=8).get("/deviceManagement/managedDevices")
+
+    assert graph.sleeps == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+
+def test_l_alea_ne_s_applique_qu_aux_delais_que_graph_n_a_pas_fixes():
+    graph = FakeGraph({("GET", DEVICES): [
+        httpx.Response(429, headers={"Retry-After": "90"}), httpx.Response(429), graph_page([]),
+    ]})
+
+    graph.client(jitter=lambda: 0.75).get("/deviceManagement/managedDevices")
+
+    assert graph.sleeps == [90.0, 1.5]
+
+
+def test_les_requetes_sont_espacees_de_l_intervalle_minimal():
+    clock = FakeClock()
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock.advance(seconds)
+
+    graph = FakeGraph({("GET", DEVICES): graph_page([])})
+    client = graph.client(monotonic=clock.monotonic, sleep=sleep, min_interval=0.25)
+
+    client.get("/deviceManagement/managedDevices")
+    client.get("/deviceManagement/managedDevices")
+    clock.advance(1)  # already spaced: no wait
+    client.get("/deviceManagement/managedDevices")
+
+    assert sleeps == [0.25]
+
+
+@pytest.mark.parametrize(("status", "problem"), [(429, "throttling"), (503, "unavailable"), (504, "unavailable")])
+def test_l_erreur_finale_donne_le_code_http(status, problem):
+    graph = FakeGraph({("GET", DEVICES): [httpx.Response(status)]})
+
+    with pytest.raises(GraphError, match=rf"{problem} \(HTTP {status}\) after 2 retries"):
+        graph.client(max_retries=2).get("/deviceManagement/managedDevices")
+
+
 def test_une_limitation_persistante_finit_par_une_erreur():
     graph = FakeGraph({("GET", DEVICES): [httpx.Response(429, headers={"Retry-After": "1"})]})
 
