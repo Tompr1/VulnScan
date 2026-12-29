@@ -61,8 +61,11 @@ class SqlCveCatalog:
             for batch in _batches(list(latest)):
                 db.query(models.CveCpeMatch).filter(models.CveCpeMatch.cve_id.in_(batch)).delete(synchronize_session=False)
                 db.query(models.CveEntry).filter(models.CveEntry.cve_id.in_(batch)).delete(synchronize_session=False)
+            # The models declare no relationship(), so SQLAlchemy does not order
+            # these inserts: the CVEs must exist before the matches referencing them.
+            db.add_all([_entry_row(cve) for cve in latest.values()])
+            db.flush()
             for cve in latest.values():
-                db.add(_entry_row(cve))
                 db.add_all(_match_rows(cve))
             db.commit()
 
