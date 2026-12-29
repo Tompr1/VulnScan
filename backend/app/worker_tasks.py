@@ -245,11 +245,10 @@ _DS_CANONICAL = {
 
 _NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
-# NVD can no longer serve resultsPerPage=2000 within any sane timeout: measured
-# from this host, a 2000-item page did not complete in 155s while a 200-item
-# page took 9.8s. Smaller pages mean more requests, but they are the only size
-# that finishes.
-_NVD_PAGE_SIZE = int(os.environ.get("NVD_PAGE_SIZE", "200"))
+# The NVD maximum. Its speed varies: a 2000-item page once did not complete in
+# 155s, but took 1.3s to 5.8s when measured again on 2026-12-29, about 3x faster
+# overall than pages of 200. If pages time out, lower NVD_PAGE_SIZE in .env.
+_NVD_PAGE_SIZE = int(os.environ.get("NVD_PAGE_SIZE", "2000"))
 _NVD_PAGE_TIMEOUT = int(os.environ.get("NVD_PAGE_TIMEOUT", "120"))
 # How long a half-finished run stays resumable before its window is
 # treated as too stale to keep extending.
