@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 
 import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.cve.catalogs import CompositeCveCatalog, cve_catalog
 from app.cve.cpe import Cpe
@@ -41,6 +44,30 @@ def test_une_cve_mise_a_jour_remplace_ses_anciennes_configurations(catalog):
     matches = catalog.records_for({("acme", "tool")})[0].matches
     assert [m.versions.end_excluding for m in matches] == ["3.0"]
     assert catalog.count() == 1
+
+
+@pytest.fixture
+def strict_session_factory():
+    """Foreign keys checked at every statement, as in production. The shared
+    ``session_factory`` ignores them (SQLite) or defers them to the commit."""
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
+    for model in (models.CveEntry, models.CveCpeMatch):
+        model.__table__.create(engine)
+    yield sessionmaker(bind=engine, autoflush=False)
+    engine.dispose()
+
+
+def test_les_cve_sont_inserees_avant_leurs_configurations(strict_session_factory):
+    catalog = SqlCveCatalog(strict_session_factory)
+    page = [nvd("CVE-1999-0095", cpe_match("eric_allman", "sendmail", "5.58")),
+            nvd("CVE-1999-0082", cpe_match("ftp", "ftp"), cpe_match("ftpcd", "ftpcd"))]
+
+    catalog.upsert(page)
+    catalog.upsert(page)  # replacing them respects the foreign keys too
+
+    assert catalog.count() == 2
+    assert [r.cve_id for r in catalog.records_for({("eric_allman", "sendmail")})] == ["CVE-1999-0095"]
 
 
 def test_un_editeur_rachete_est_retrouve_sous_son_nom_canonique(catalog):
