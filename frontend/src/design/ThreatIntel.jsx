@@ -232,6 +232,11 @@ export function ThreatIntel({ client = false, openDevice, openJob } = {}) {
             <Icons.AlertTriangle size={13}/> {error}
           </div>
         )}
+        {results.cves.some(c => c.from_history) && (
+          <div style={{padding: "10px 16px", color: "var(--text-3)", fontSize: 12, borderBottom: "1px solid var(--line)"}}>
+            <Icons.Info size={11}/> Found in the full NVD history: this CVE is not in the recent NVD dataset (last 120 days). The severity filter is not applied.
+          </div>
+        )}
         <CVETable rows={results.cves} loading={loading} onSelect={setSelected} fleet={client}
                   emptyText={client && filters.on_fleet
                     ? "None of the CVEs matching these filters is on this client's fleet."
@@ -253,8 +258,8 @@ export function ThreatIntel({ client = false, openDevice, openJob } = {}) {
 function StatsRow({ stats, loading }) {
   if (loading || !stats) {
     return (
-      <div style={{display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginTop: 14}}>
-        {[1,2,3,4].map(i => (
+      <div style={{display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 12, marginTop: 14}}>
+        {[1,2,3,4,5].map(i => (
           <div key={i} style={{background: "var(--surface-0)", border: "1px solid var(--line)", borderRadius: 10, padding: 16, height: 88}}>
             <div style={{height: 12, width: "60%", background: "var(--surface-2)", borderRadius: 3, opacity: 0.6}}/>
             <div style={{height: 24, width: "40%", marginTop: 8, background: "var(--surface-2)", borderRadius: 3, opacity: 0.6}}/>
@@ -265,6 +270,7 @@ function StatsRow({ stats, loading }) {
   }
 
   const tiles = [
+    { label: "Total CVEs in database", value: stats.history_cves,      hint: stats.history_complete ? "Full NVD history, search by CVE-ID" : "NVD history import not finished" },
     { label: "CVEs in catalog",       value: stats.total_cves,         hint: `${(stats.datasets_loaded||[]).join(" + ") || "no datasets"} loaded` },
     { label: "CISA KEV listed",       value: stats.kev_count,          hint: `${stats.new_kev_7d || 0} added in last 7 days`, accent: "var(--brand)" },
     { label: "KEV due within 7 days", value: stats.kev_due_within_7d,  hint: "Federal SLA approaching",                       accent: "#e8a03c" },
@@ -272,7 +278,7 @@ function StatsRow({ stats, loading }) {
   ];
 
   return (
-    <div style={{display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginTop: 14}}>
+    <div style={{display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 12, marginTop: 14}}>
       {tiles.map(t => (
         <div key={t.label} style={{
           background: "var(--surface-0)", border: "1px solid var(--line)",

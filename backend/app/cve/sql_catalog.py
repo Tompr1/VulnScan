@@ -100,6 +100,15 @@ class SqlSyncStateStore:
             db.commit()
 
 
+def catalog_record(db: Session, cve_id: str) -> CveRecord | None:
+    """One CVE of the full NVD history, with its CPE matches."""
+    entry = db.get(models.CveEntry, cve_id)
+    if entry is None:
+        return None
+    rows = db.query(models.CveCpeMatch).filter(models.CveCpeMatch.cve_id == cve_id).order_by(models.CveCpeMatch.id)
+    return _record_of(entry, [_match_of(row) for row in rows])
+
+
 def _batches(items: Sequence) -> Iterator[list]:
     iterator = iter(items)
     while batch := list(islice(iterator, _BATCH)):
