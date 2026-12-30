@@ -8,6 +8,10 @@ The fusion is done once per change of the datasets, by the datasets worker
 (``rebuild``), and stored in the ``threat_intel_cves`` table; the API only
 queries that table (``query``, ``detail``, ``stats``).
 
+The NVD dataset holds the CVEs published in the last 120 days. An older CVE
+looked up by its identifier is read from the full NVD history kept in the
+database (``_from_history``).
+
 It used to be an in-memory cache of the API process with a 5-minute TTL:
 every expiry reloaded ~150 MB of JSON inside a request, holding the GIL, so
 the whole API stalled for 4 s per rebuild, and each request landing after the
@@ -26,7 +30,9 @@ from sqlalchemy import case, delete, func, insert, or_
 from sqlalchemy.orm import Session
 
 from app.core.platform_settings import get_platform_setting, set_platform_setting
+from app.cve.ids import cve_ids_in
 from app.cve.reference_datasets import REFRESH_LOCK_KEY, latest_dataset_path
+from app.cve.sql_catalog import catalog_record
 from app.db import models
 from app.threat_intel import exposure
 
@@ -366,6 +372,42 @@ def _like(text: str) -> str:
     return f"%{escaped}%"
 
 
+def _from_history(db: Session, text: str) -> models.ThreatIntelCve | None:
+    """The CVE ``text`` identifies, read from the full NVD history, when the
+    NVD dataset does not hold it (older than its 120 days).
+
+    None for any other text, and for a CVE of the dataset: its row is used as
+    is. A row without severity comes from CISA KEV alone: the history completes
+    it. The returned row is not attached to the session, so never saved."""
+    cve_id = (text or "").strip().upper()
+    if cve_ids_in(cve_id) != {cve_id}:
+        return None
+    known = db.get(T, cve_id)
+    if known is not None and known.severity:
+        return None
+    record = catalog_record(db, cve_id)
+    if record is None:
+        return None
+
+    rec = merge_sources([record.to_flattened()], None, None, None)[0][cve_id]
+    if known is not None:
+        details = _details(known)
+        rec.update({
+            "vendor": known.vendor or rec["vendor"],
+            "product": known.product or rec["product"],
+            "epss": known.epss,
+            "epss_percentile": known.epss_percentile,
+            "kev": known.kev,
+            "kev_added": _iso(known.kev_added),
+            "kev_due": _iso(known.kev_due),
+            "ransomware": known.ransomware,
+            "kev_notes": details.get("kev_notes") or "",
+            "vendor_advisories": details.get("vendor_advisories") or {},
+            "refs": list(dict.fromkeys([*rec["refs"], *(details.get("refs") or [])])),
+        })
+    return T(**_row(rec))
+
+
 def query(
     db: Session,
     *,
@@ -385,8 +427,26 @@ def query(
 ) -> dict[str, Any]:
     """``fleet_workspace``: the open client, whose fleet each CVE is
     counted on (``affected``); ``on_fleet_only`` keeps only the CVEs found on
-    it (app.threat_intel.exposure)."""
+    it (app.threat_intel.exposure).
+
+    Searching the identifier of a CVE older than the NVD dataset finds it in
+    the full NVD history, whatever its severity; the other filters apply."""
     today = today or date.today()
+    old = _from_history(db, q)
+    if (
+        old is not None
+        and (old.kev or not kev_only)
+        and (old.ransomware or not ransomware_only)
+        and (min_epss is None or (old.epss or 0.0) >= min_epss)
+        and (min_cvss is None or (old.cvss or 0.0) >= min_cvss)
+    ):
+        affected = {} if fleet_workspace is None else exposure.affected_counts(db, fleet_workspace, [old.cve])
+        if not on_fleet_only or fleet_workspace is None or affected:
+            found = {**_summarise(old, today), "from_history": True}
+            if fleet_workspace is not None:
+                found["affected"] = affected.get(old.cve, 0)
+            return {"total": 1, "page": 1, "per_page": max(1, min(per_page, 200)), "total_pages": 1, "cves": [found]}
+
     score = _score_column(today)
     rows = db.query(
         T.cve, T.summary, T.cvss, T.severity, T.vendor, T.product, T.epss, T.epss_percentile,
@@ -465,14 +525,18 @@ def _summarise(r: Any, today: date) -> dict:
     }
 
 
+def _details(rec: models.ThreatIntelCve) -> dict[str, Any]:
+    try:
+        return json.loads(rec.details_json or "{}")
+    except ValueError:
+        return {}
+
+
 def detail(db: Session, cve_id: str, today: date | None = None) -> dict[str, Any] | None:
-    rec = db.get(T, (cve_id or "").strip().upper())
+    rec = _from_history(db, cve_id) or db.get(T, (cve_id or "").strip().upper())
     if rec is None:
         return None
-    try:
-        details = json.loads(rec.details_json or "{}")
-    except ValueError:
-        details = {}
+    details = _details(rec)
     out = _summarise(rec, today or date.today())
     out["summary"] = rec.summary or ""
     out.update({
@@ -502,8 +566,12 @@ def stats(db: Session, today: date | None = None) -> dict[str, Any]:
         count(T.severity == "high"),
     ).one()
     info = _build_info(db)
+    sync = db.get(models.CveSyncState, "nvd")
     return {
         "total_cves": int(row[0]),
+        # The full NVD history, and whether its first import is over.
+        "history_cves": db.query(func.count(models.CveEntry.cve_id)).scalar() or 0,
+        "history_complete": bool(sync and sync.full_import_completed_at),
         "kev_count": int(row[1]),
         "kev_due_within_7d": int(row[2]),
         "ransomware_count": int(row[3]),

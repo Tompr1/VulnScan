@@ -38,7 +38,7 @@ def stats(
 
 @router.get("/cves")
 def list_cves(
-    q: str = Query("", description="Free-text search (CVE-ID / vendor / product / summary)"),
+    q: str = Query("", description="Free-text search (CVE-ID / vendor / product / summary); a full CVE-ID is also looked up in the NVD history"),
     severity: Optional[str] = Query(None, description="Comma-separated: critical,high,medium,low"),
     kev_only: bool = Query(False),
     ransomware_only: bool = Query(False),

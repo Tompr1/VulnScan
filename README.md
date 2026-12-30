@@ -489,7 +489,9 @@ A unified CVE-centric view at **Intelligence → Threat Intel** that fuses NVD +
 **Sort by:** threat score / CVSS / EPSS / KEV due date / KEV added date
 **Detail drawer:** severity card, exploitation card, description, CISA KEV notes, vendor/product, affected CPEs, references
 
-**Stat tiles:** CVEs in catalog · CISA KEV listed · KEV due in 7 days · Ransomware-known
+**Older CVEs:** the page lists the CVEs published in the last 120 days, plus CISA KEV. Searching a full CVE-ID also finds older ones in the NVD history kept in Postgres, whatever the severity filter (no EPSS unless listed in CISA KEV)
+
+**Stat tiles:** Total CVEs in database (NVD history) · CVEs in catalog · CISA KEV listed · KEV due in 7 days · Ransomware-known
 
 ### 2. Dataset Browser
 
